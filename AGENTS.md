@@ -25,6 +25,14 @@ You are one of two roles in the protocol:
 - **Reviewer agent** - reviews diffs with isolated context, seeking
   counterexamples; never merges. Full contract: `docs/rules.md`.
 
+As the developer agent you launch the review yourself, and you
+launch it alone: once CI is green on the pushed head, `make review
+PR=N` starts one isolated headless reviewer session per commit
+(context isolation by construction, `docs/rules.md`). There is no
+third actor to wait for - the reviewer sessions are children of the
+driver, not a separate session somebody else runs - and the merge
+that follows on a clean verdict (`make merge-pr PR=N`) is yours.
+
 If you are unsure which role this session assigns you, stop and ask.
 
 ## The working day
