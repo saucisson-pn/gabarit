@@ -77,6 +77,12 @@ the review driver, the rest are the developer's honesty rules:
 5. a re-read of the escalation list against the diff shows no
    constitutional file touched without an approved escalation - if it
    does, the escalation comes **before** the review, never after.
+   One sanctioned exception: a new draft ADR numbered from 0100,
+   drafted inside the pull request with its index entry, is the
+   template's own path for ADR-worthy decisions (see "What you never
+   do" below); it is not an escalation violation, the review
+   proceeds on it, and its acceptance is the separate driver step of
+   ADR-0011 - never a merge precondition.
 
 "Pending CI means the review waits" is served by an **active** wait:
 `gh pr checks <N> --watch --fail-fast` blocks until CI concludes on
