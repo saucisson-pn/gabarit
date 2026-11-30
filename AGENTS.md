@@ -101,7 +101,12 @@ requires ALL of:
 
 1. CI green on the PR head,
 2. the review report contains **zero BLOCKING findings**,
-3. the change is not on the escalation list.
+3. the change is not on the escalation list - with the one sanctioned
+   exception stated where it applies: a new draft ADR numbered from
+   0100, drafted inside the pull request with its index entry, is not
+   an escalation violation. It merges in `draft` status; the backing
+   issue carries `needs-human` to track acceptance, which is the
+   separate driver step of ADR-0011 and never a merge precondition.
 
 The merge driver refuses anything else, and `main` is merged by the
 human only. The reviewer session never merges.
