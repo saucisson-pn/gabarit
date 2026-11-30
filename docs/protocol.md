@@ -96,7 +96,10 @@ driver merges only when **all three** hold:
 1. CI is green on the PR head,
 2. the review report contains **zero BLOCKING findings** and was
    written for THIS pull request and its CURRENT head,
-3. the change is not on the escalation list.
+3. the change is not on the escalation list - with the sanctioned
+   exception of a new draft ADR numbered from 0100, drafted inside
+   the pull request (see the review preconditions above): it is not
+   an escalation violation and merges in `draft` status.
 
 The reviewer session never merges: it writes the report; the merge
 driver reads it. If any criterion is unmet, the PR waits: stalled PRs
