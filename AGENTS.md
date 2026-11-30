@@ -74,6 +74,26 @@ If you are unsure which role this session assigns you, stop and ask.
   audits the day's cards in `docs/worklog/` and their pull requests,
   and merges `daily` into `main`.
 
+## How a session ends
+
+A session ends in exactly one of these states, each on the record:
+
+1. **Merged** - the pull request is merged through `make merge-pr`,
+   then the session is cleared.
+2. **Iterating** - findings are being addressed within the 3-attempt
+   budget; this is continuation, not an end: a session never ends
+   mid-loop on a pull request it can still advance.
+3. **Blocked** - the structured `needs-human` comment is posted, the
+   label applied, `make notify` sent.
+4. **Out of budget** - the attempt or time budget is spent; the state
+   is named honestly on the pull request or issue (what ran, what
+   did not, what the next session resumes).
+
+Any other ending is a protocol violation, not a state: "waiting for
+CI" is served by the active watch inside the session, and "left for
+the human" without a `needs-human` label and a structured comment is
+a session nobody resumes.
+
 ## Merge criteria (codified - not vibes)
 
 Merging a pull request into `daily` (you do it, via `make merge-pr`)
