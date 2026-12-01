@@ -67,8 +67,7 @@ def commit_touches_worklog(*, commit_sha: str) -> bool:
     """Tell whether the commit's own diff carries the worklog directory."""
     changed_paths = run_git(arguments=["show", "--name-only", "--format=", commit_sha])
     return any(
-        line.strip().startswith(WORKLOG_DIRECTORY_PREFIX)
-        for line in changed_paths.splitlines()
+        line.strip().startswith(WORKLOG_DIRECTORY_PREFIX) for line in changed_paths.splitlines()
     )
 
 
@@ -84,9 +83,7 @@ def fetch_merged_pull_request_numbers(*, repository_slug: str) -> list[int] | No
         ]
     )
     if completed_process.returncode != EXIT_CODE_SUCCESS:
-        print(
-            f"Warning: could not list merged pull requests: {completed_process.stderr.strip()}"
-        )
+        print(f"Warning: could not list merged pull requests: {completed_process.stderr.strip()}")
         return None
     payload = json.loads(completed_process.stdout)
     if not isinstance(payload, list):
@@ -139,9 +136,7 @@ def collect_pull_request_subjects(*, repository_slug: str) -> set[str] | None:
             pull_request_number=pull_request_number,
         )
         if pull_request_subjects is None:
-            print(
-                f"Warning: could not fetch the commits of pull request #{pull_request_number}."
-            )
+            print(f"Warning: could not fetch the commits of pull request #{pull_request_number}.")
             return None
         subjects.update(pull_request_subjects)
     return subjects
@@ -193,8 +188,7 @@ def run(*, arguments: argparse.Namespace) -> int:
     base_ref = resolve_base_ref(tag_names=tag_names)
     if base_ref is None:
         print(
-            "Error: no daily-YYYY-MM-DD restore point found - run"
-            " `make day-start` first.",
+            "Error: no daily-YYYY-MM-DD restore point found - run `make day-start` first.",
             file=sys.stderr,
         )
         return EXIT_CODE_PROTOCOL_FAILURE
@@ -209,8 +203,7 @@ def run(*, arguments: argparse.Namespace) -> int:
     pull_request_subjects = collect_pull_request_subjects(repository_slug=repository_slug)
     if pull_request_subjects is None:
         print(
-            "Error: the merged-pull-request fetch refused - the audit"
-            " does not pass silently.",
+            "Error: the merged-pull-request fetch refused - the audit does not pass silently.",
             file=sys.stderr,
         )
         return EXIT_CODE_PROTOCOL_FAILURE
@@ -227,7 +220,6 @@ def run(*, arguments: argparse.Namespace) -> int:
         )
         return EXIT_CODE_CRITERIA_UNMET
     print(
-        f"audit-cards: {len(window_commits)} change(s) since {base_ref},"
-        " every one accounted for."
+        f"audit-cards: {len(window_commits)} change(s) since {base_ref}, every one accounted for."
     )
     return EXIT_CODE_SUCCESS
