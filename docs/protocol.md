@@ -100,7 +100,8 @@ driver merges only when **all three** hold:
 3. the change is not on the escalation list - with the sanctioned
    exception of a new draft ADR numbered from 0100, drafted inside
    the pull request (see the review preconditions above): it is not
-   an escalation violation and merges in `draft` status.
+   an escalation violation and merges in `draft` status, the feature
+   behind a flag, default off (engineering-rules N1).
 
 The reviewer session never merges: it writes the report; the merge
 driver reads it. If any criterion is unmet, the PR waits: stalled PRs
