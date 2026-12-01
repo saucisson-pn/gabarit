@@ -52,14 +52,10 @@ def test_comment_posted_after_session_start_counts_as_evidence() -> None:
 def test_stale_or_unparseable_comments_are_not_evidence() -> None:
     """Stale, missing or malformed timestamps fail closed: no evidence."""
     stale: list[dict[str, object]] = [{"created_at": "2026-12-01T02:59:00Z"}]
-    assert not has_comment_since(
-        comments=stale, started_at="2026-12-01T03:00:00+00:00"
-    )
+    assert not has_comment_since(comments=stale, started_at="2026-12-01T03:00:00+00:00")
     malformed: list[dict[str, object]] = [
         {"created_at": "not a timestamp"},
         {"body": "no timestamp at all"},
     ]
-    assert not has_comment_since(
-        comments=malformed, started_at="2026-12-01T03:00:00+00:00"
-    )
+    assert not has_comment_since(comments=malformed, started_at="2026-12-01T03:00:00+00:00")
     assert not has_comment_since(comments=[], started_at="not a timestamp either")
