@@ -205,9 +205,7 @@ def extract_landed_issue_claims(*, goal_text: str) -> list[int]:
 
 def fetch_issue_state(*, repository_slug: str, issue_number: int) -> str | None:
     """Fetch the item's state through gh; None means the fetch refused."""
-    completed_process = try_gh(
-        arguments=["api", f"repos/{repository_slug}/issues/{issue_number}"]
-    )
+    completed_process = try_gh(arguments=["api", f"repos/{repository_slug}/issues/{issue_number}"])
     if completed_process.returncode != EXIT_CODE_SUCCESS:
         return None
     payload = json.loads(completed_process.stdout)
@@ -246,8 +244,7 @@ def verify_goal_evidence(
             findings.append(
                 goal_evidence_finding(
                     evidence=(
-                        f"cited path `{cited_path}` exists neither in the"
-                        " head tree nor in the diff"
+                        f"cited path `{cited_path}` exists neither in the head tree nor in the diff"
                     ),
                 )
             )
