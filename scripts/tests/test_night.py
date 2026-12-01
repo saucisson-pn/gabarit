@@ -13,6 +13,7 @@ from scripts.night import (
 
 if TYPE_CHECKING:
     import pytest
+from scripts.night import SESSION_OUTPUT_FORMAT, build_session_command
 
 
 def test_session_command_uses_text_output() -> None:
@@ -85,3 +86,39 @@ def test_dependency_skip_reason_accepts_closed_dependencies(
     )
     assert dependency_skip_reason(repository_slug="o/r", issue={"body": "Depends on: #12"}) is None
     assert dependency_skip_reason(repository_slug="o/r", issue={"body": "Nothing here."}) is None
+def test_classify_orphan_branches_picks_claimed_branches_without_pull_requests() -> None:
+    """A claimed issue with a branch and no pull request is an orphan."""
+    orphans = night.classify_orphan_branches(
+        branch_names=["daily", "main", "feat/6", "feat/14", "fix/3-suffix", "feature/9"],
+        open_pull_request_head_refs=["feat/14"],
+        claimed_issue_numbers={3, 6, 9},
+    )
+    assert orphans == [("feat/6", 6), ("fix/3-suffix", 3)]
+
+
+def test_classify_orphan_branches_ignores_unclaimed_issues() -> None:
+    """A branch of an issue nobody claimed is live work, not an orphan."""
+    orphans = night.classify_orphan_branches(
+        branch_names=["feat/6"],
+        open_pull_request_head_refs=[],
+        claimed_issue_numbers=set(),
+    )
+    assert orphans == []
+
+
+def test_classify_orphan_branches_ignores_branches_with_any_open_pull_request() -> None:
+    """A branch carried by an open pull request belongs to the recovery path."""
+    orphans = night.classify_orphan_branches(
+        branch_names=["feat/6"],
+        open_pull_request_head_refs=["feat/6"],
+        claimed_issue_numbers={6},
+    )
+    assert orphans == []
+
+
+def test_render_orphan_branch_line_names_branch_issue_and_audit() -> None:
+    """The line carries the branch, its backing issue, and the audit owner."""
+    line = night.render_orphan_branch_line(branch_name="feat/6", backing_issue_number=6)
+    assert "feat/6" in line
+    assert "#6" in line
+    assert "morning audit" in line
