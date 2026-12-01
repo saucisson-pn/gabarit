@@ -55,9 +55,12 @@ that a human always stands between "the agents believe it works" and
    session), then merges via `make merge-pr PR=N` (see the criteria
    below).
 5. **End of day** - freeze merges, `make smoke-test`, then the
-   human tests, audits the day's cards in `docs/worklog/` and their
-   pull requests (one card per pull request or direct commit, none
-   missing), and merges `daily` into `main`.
+   human tests, runs `make audit-cards` (it lists every commit on
+   `daily` since the morning restore point that is neither covered by
+   a merged pull request nor carrying its worklog card, issue #22),
+   audits the day's cards in `docs/worklog/` and their pull requests
+   (one card per pull request or direct commit, none missing), and
+   merges `daily` into `main`.
 6. **Mutation testing** runs on `daily` at EOD (`make mutate`, workflow
    `mutation.yml`) - surviving mutants become issues.
 
