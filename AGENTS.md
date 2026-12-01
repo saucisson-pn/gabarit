@@ -76,13 +76,14 @@ If you are unsure which role this session assigns you, stop and ask.
 
 ## How a session ends
 
-A session ends in exactly one of these states, each on the record:
+A session ends in one of these states, each on the record:
 
 1. **Merged** - the pull request is merged through `make merge-pr`,
    then the session is cleared.
 2. **Iterating** - findings are being addressed within the 3-attempt
-   budget; this is continuation, not an end: a session never ends
-   mid-loop on a pull request it can still advance.
+   budget; the pull request stays open and the next session resumes
+   it. This is continuation, not a verdict: nothing here satisfies
+   the merge criteria.
 3. **Blocked** - the structured `needs-human` comment is posted, the
    label applied, `make notify` sent.
 4. **Out of budget** - the attempt or time budget is spent; the state
@@ -104,7 +105,8 @@ requires ALL of:
 3. the change is not on the escalation list - with the one sanctioned
    exception stated where it applies: a new draft ADR numbered from
    0100, drafted inside the pull request with its index entry, is not
-   an escalation violation. It merges in `draft` status; the backing
+   an escalation violation. It merges in `draft` status, the feature
+   behind a flag, default off (engineering-rules N1); the backing
    issue carries `needs-human` to track acceptance, which is the
    separate driver step of ADR-0011 and never a merge precondition.
 
