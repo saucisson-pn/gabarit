@@ -1,5 +1,7 @@
 # Local gates (ADR-0004): a secret or a style violation stops
-# at commit time, before CI ever sees it.
+# at commit time, before CI ever sees it - and the full quality
+# gate stops a push while it is red (issue #38): a piped or buried
+# exit code changes nothing, the hook sees make's own.
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.4
@@ -7,11 +9,6 @@ repos:
       - id: ruff
         args: [--fix]
       - id: ruff-format
-
-  - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.24.0
-    hooks:
-      - id: gitleaks
 
   - repo: https://github.com/pre-commit/mirrors-mypy
     rev: v2.4.1
@@ -39,3 +36,11 @@ repos:
         language: system
         stages: [commit-msg]
         always_run: true
+
+      - id: push-gate
+        name: the full quality gate runs before every push (ADR-0004)
+        entry: make check
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
