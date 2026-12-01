@@ -9,7 +9,7 @@ The template ships the **protocol** (constitution, decisions, review
 and merge drivers) and the **tools**, no product code: your coding
 agent (Vibe Code or any other) creates the product code per instance,
 in the language of your choice, under the same rules. All development
-artifacts are **in English**: code, comments, documents, commit
+artifacts are in **English**: code, comments, documents, commit
 messages. Alongside the protocol ships the **`notify` tool**
 (`tools/notify/`): the contact channel of the agent protocol, and the
 worked example of every rule.
@@ -33,7 +33,7 @@ uv run notify send --severity question --message "Need a decision on X." --issue
 ## What is in the box
 
 | Area              | Where                                                        |
-| ----------------- | ------------------------------------------------------------ |
+| ------------------ | ------------------------------------------------------------ |
 | Constitution      | `AGENTS.md` - the short contract every session re-reads      |
 | Working protocol  | `docs/protocol.md` - day/night cycles, merge gates, escalation |
 | Code rules        | `docs/rules.md` - architecture, style, review checklist, reviewer contract |
@@ -82,7 +82,9 @@ architecture and style rules (ADR-0001).
    required `check` and `security` status checks, linear history,
    force pushes forbidden on both - `daily` is never rewritten
    (ADR-0005); no auto-merge, no reviewer check - ADR-0006).
-5. `uv run pre-commit install`.
+5. `make install` - the environment and every local gate hook:
+   commit-time, commit-msg, and pre-push: every `git push` runs
+   `make check` first and a red gate refuses the push (issue #38).
 6. Dependabot is active through `.github/dependabot.yml`
    (ADR-0013): nothing to install, no account to create. There is no
    release machinery to enable (ADR-0009): a build is its commit SHA,

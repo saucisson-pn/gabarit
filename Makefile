@@ -18,7 +18,8 @@ help: ## List available targets with their description.
 
 install: ## Install the environment and the pre-commit hooks.
 	$(UV) sync --locked
-	$(UV) run pre-commit install --hook-type pre-commit --hook-type commit-msg
+	$(UV) run pre-commit install --hook-type pre-commit --hook-type commit-msg \
+		--hook-type pre-push
 
 lint: ## Lint every file (Ruff, ADR-0002/0004).
 	$(UV) run ruff check .
@@ -34,7 +35,6 @@ adr-sequence: ## Fail on a broken ADR series: duplicates, gaps, misnamed files (
 
 audit-cards: ## List the card-less changes on daily since the morning restore point (issue #22).
 	$(PYTHON) -m scripts audit-cards
-
 
 typecheck: ## Run the reference type checker (mypy strict, ADR-0003).
 	$(UV) run mypy tools/notify/src tools/notify/tests scripts
@@ -52,7 +52,6 @@ security: ## Secret scan of the whole history (gitleaks, ADR-0004).
 
 build: ## Build the wheel and the sdist (ADR-0001).
 	$(UV) build
-
 day-start: ## Tag the morning restore point on `daily` (docs/protocol.md).
 	git tag "$(DAY_TAG)"
 
@@ -76,10 +75,8 @@ merge-pr: ## Merge pull request PR=N into daily after review and CI (ADR-0005).
 
 probe-merge: ## Replay this branch onto BASE=origin/daily, probe each commit (ADR-0008 N5/H5).
 	$(PYTHON) -m scripts probe-merge --base-ref "$(BASE)"
-
 night: ## Run the unattended loop: ISSUES="12,13,14", MILESTONES="3,4", or auto-discovery when empty (ADR-0007).
 	$(PYTHON) -m scripts night --issues "$(ISSUES)" --milestones "$(MILESTONES)"
-
 clean: ## Remove caches, build outputs and mutation cache.
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .mutmut-cache htmlcov \
 		build dist .coverage coverage.xml .review
