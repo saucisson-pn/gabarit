@@ -22,9 +22,13 @@ contract exactly:
 3. Every commit green (`make probe-merge` passes), full `make check`
    green on the final state.
 4. Open the pull request via
-   `gh pr create --base daily --title "..." --body-file ...`, the
-   worklog card from the template committed on the branch first
-   (`worklog: PR #N`).
+   `gh pr create --base daily --title "..." --body-file ...` FIRST -
+   the card needs its number: the pull request number does not exist
+   before the pull request does. Then write the worklog card from the
+   template with the REAL pull request number
+   (`docs/worklog/<date>-pr-<N>.md`) and commit it on the branch as
+   its own commit (`worklog: PR #N`), before any review: never
+   pre-number a card, never edit it after the review starts (N6).
 5. Push, then block on `gh pr checks <N> --watch --fail-fast` -
    the active CI wait (ADR-0006). NEVER end the session "waiting for
    CI": nobody will resume you. Exit 0, then `make review PR=N`; a
