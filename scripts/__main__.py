@@ -10,6 +10,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from scripts import (
+    adr_sequence,
     english,
     license_gate,
     merge,
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
 
 
 COMMAND_MODULES = (
+    adr_sequence,
     merge,
     probe,
     review,

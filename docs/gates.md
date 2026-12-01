@@ -20,6 +20,7 @@ reason exists to split them.
 | Gate id | Flavor(s) | What it enforces |
 | ------- | --------- | ---------------- |
 | english-only | agnostic | G4: repository artifacts are English |
+| adr-sequence | agnostic | Decision series unique and gap-free (docs/rules.md) |
 | ruff-lint | agnostic | Lint (python ecosystem, CI step) |
 | ruff-format | agnostic | Format check (python ecosystem) |
 | mypy-strict | python | Strict static typing of the package and tools |
