@@ -28,6 +28,10 @@ allowlist = [
     "fmt",
     "fold",
     "gh",
+    # The unattended loop's pull-request write path: approved by the
+    # permission rules, never by classifier judgment (issue #28,
+    # ADR-0006, ADR-0007).
+    "gh pr create",
     "git add",
     "git branch",
     "git checkout",
