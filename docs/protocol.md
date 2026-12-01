@@ -142,19 +142,22 @@ implied. It contains:
   existed, with the ADR or issue comment that decided it.
 - **Known limitations**: what remains unhandled and why.
 
-The worklog card is written from `docs/worklog/_template.md` when
-the pull request opens (`docs/worklog/<date>-pr-<N>.md`, committed on
-the branch as `worklog: PR #N`); it is written once and never edited
-after the review starts. A direct commit on `daily` (revert protocol,
+The worklog card is written from `docs/worklog/_template.md` right
+after the pull request opens, with its real number
+(`docs/worklog/<date>-pr-<N>.md`, its own commit on the branch,
+`worklog: PR #N`); it is written once and never edited after the
+review starts. A direct commit on `daily` (revert protocol,
 docs-only fix) carries its entry from `docs/worklog/_template.md` in
 the same commit.
 
 ### After the pull request
 
 1. Push the branch, open the pull request via
-   `gh pr create --base daily --title "..." --body-file ...` (the
-   worklog card rides the branch), then wait **actively**, one
-   command at a time:
+   `gh pr create --base daily --title "..." --body-file ...`, then
+   write the worklog card with the pull request's real number and
+   commit it as its own `worklog: PR #N` commit on the branch - the
+   card never pre-numbers, and a branch with no pull request has no
+   number to carry - then wait **actively**, one command at a time:
 
    ```console
    gh pr checks <N> --watch --fail-fast
