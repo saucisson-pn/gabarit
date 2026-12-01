@@ -9,7 +9,8 @@ DAY_TAG := daily-$(shell date +%F)
 
 .DEFAULT_GOAL := help
 .PHONY: help install lint format typecheck imports test check security build \
-        english-only adr-sequence day-start smoke-test mutate notify review merge-pr \
+        english-only adr-sequence audit-cards day-start smoke-test mutate notify review merge-pr \
+
         probe-merge night clean
 
 help: ## List available targets with their description.
@@ -31,6 +32,10 @@ english-only: ## Fail on French artifacts over the repository (ADR-0008 G4/N4).
 
 adr-sequence: ## Fail on a broken ADR series: duplicates, gaps, misnamed files (issue #21).
 	$(PYTHON) -m scripts adr-sequence
+
+audit-cards: ## List the card-less changes on daily since the morning restore point (issue #22).
+	$(PYTHON) -m scripts audit-cards
+
 
 typecheck: ## Run the reference type checker (mypy strict, ADR-0003).
 	$(UV) run mypy tools/notify/src tools/notify/tests scripts
