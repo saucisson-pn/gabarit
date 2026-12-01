@@ -15,6 +15,9 @@ gates:
   - id: english-only
     flavor: agnostic
     enabled: true
+  - id: adr-sequence
+    flavor: agnostic
+    enabled: true
   - id: ruff-lint
     flavor: agnostic
     enabled: true

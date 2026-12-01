@@ -9,7 +9,7 @@ DAY_TAG := daily-$(shell date +%F)
 
 .DEFAULT_GOAL := help
 .PHONY: help install lint format typecheck imports test check security build \
-        english-only day-start smoke-test mutate notify review merge-pr \
+        english-only adr-sequence day-start smoke-test mutate notify review merge-pr \
         probe-merge night clean
 
 help: ## List available targets with their description.
@@ -29,6 +29,9 @@ format: ## Format every file in place (Ruff).
 english-only: ## Fail on French artifacts over the repository (ADR-0008 G4/N4).
 	$(PYTHON) -m scripts english-only
 
+adr-sequence: ## Fail on a broken ADR series: duplicates, gaps, misnamed files (issue #21).
+	$(PYTHON) -m scripts adr-sequence
+
 typecheck: ## Run the reference type checker (mypy strict, ADR-0003).
 	$(UV) run mypy tools/notify/src tools/notify/tests scripts
 
@@ -38,7 +41,7 @@ imports: ## Verify the onion layer contract (import-linter, ADR-0002).
 test: ## Run the full test suite with the coverage floor (ADR-0004).
 	$(UV) run pytest
 
-check: english-only lint typecheck imports test ## Full quality gate: run before reporting work.
+check: english-only adr-sequence lint typecheck imports test ## Full quality gate: run before reporting work.
 
 security: ## Secret scan of the whole history (gitleaks, ADR-0004).
 	gitleaks git --no-banner --redact .
