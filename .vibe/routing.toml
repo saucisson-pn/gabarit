@@ -32,3 +32,36 @@ mechanical_profile = "mechanical"
 mechanical_labels = ["area:devops", "area:content", "type:harness"]
 # Everything else routes balanced.
 default_profile = "balanced"
+
+[review]
+# The review is the merge gate: hard labels or hard paths force the core
+# profile, and only a pull request whose EVERY touched path matches the
+# mechanical patterns reviews on the cheap profile - doubt stays core.
+core_profile = "core"
+mechanical_profile = "mechanical"
+hard_labels = [
+    "area:kernel",
+    "area:auth",
+    "type:adr",
+    "type:migration",
+    "priority:high",
+    "needs-human",
+]
+hard_path_patterns = [
+    "src/domain/*",
+    "src/application/*",
+    "server/*",
+    "auth*",
+    "*migration*",
+    ".github/workflows/*",
+]
+mechanical_path_patterns = [
+    "docs/*",
+    "*.md",
+    ".github/*",
+    "*.toml",
+    "*.json",
+    "*.yaml",
+    "*.yml",
+    "*.lock",
+]
