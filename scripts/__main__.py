@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from scripts import (
     adr_sequence,
+    audit_cards,
     english,
     license_gate,
     merge,
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
 
 COMMAND_MODULES = (
     adr_sequence,
+    audit_cards,
     merge,
     probe,
     review,
