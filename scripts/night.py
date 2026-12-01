@@ -641,9 +641,7 @@ def fetch_branch_names(*, repository_slug: str) -> list[str] | None:
     if not isinstance(payload, list):
         print("Warning: the branches payload is unexpected.")
         return None
-    raw_names: list[object] = [
-        entry.get("name") for entry in payload if isinstance(entry, dict)
-    ]
+    raw_names: list[object] = [entry.get("name") for entry in payload if isinstance(entry, dict)]
     return [name for name in raw_names if isinstance(name, str)]
 
 
@@ -657,17 +655,11 @@ def fetch_open_pull_request_head_refs(*, repository_slug: str) -> list[str] | No
     completed_process = try_gh(
         arguments=[
             "api",
-            (
-                f"repos/{repository_slug}/pulls?state=open"
-                f"&per_page={OPEN_PULL_REQUESTS_PAGE_SIZE}"
-            ),
+            (f"repos/{repository_slug}/pulls?state=open&per_page={OPEN_PULL_REQUESTS_PAGE_SIZE}"),
         ]
     )
     if completed_process.returncode != EXIT_CODE_SUCCESS:
-        print(
-            f"Warning: could not list open pull requests:"
-            f" {completed_process.stderr.strip()}"
-        )
+        print(f"Warning: could not list open pull requests: {completed_process.stderr.strip()}")
         return None
     payload = json.loads(completed_process.stdout)
     if not isinstance(payload, list):
@@ -762,11 +754,7 @@ def report_orphan_branches(*, repository_slug: str, journal: NightJournal) -> No
     branch_names = fetch_branch_names(repository_slug=repository_slug)
     open_head_refs = fetch_open_pull_request_head_refs(repository_slug=repository_slug)
     claimed_issue_numbers = fetch_claimed_open_issue_numbers(repository_slug=repository_slug)
-    if (
-        branch_names is None
-        or open_head_refs is None
-        or claimed_issue_numbers is None
-    ):
+    if branch_names is None or open_head_refs is None or claimed_issue_numbers is None:
         journal.record(
             line="Orphan-branch report skipped - a fetch refused; the trace names it.",
             text="orphan-branch report skipped: a fetch refused",
@@ -779,8 +767,7 @@ def report_orphan_branches(*, repository_slug: str, journal: NightJournal) -> No
     )
     journal.log(
         text=(
-            f"orphan-branch report: {len(orphans)} orphan(s)"
-            f" over {len(branch_names)} branch(es)"
+            f"orphan-branch report: {len(orphans)} orphan(s) over {len(branch_names)} branch(es)"
         ),
     )
     for branch_name, backing_issue_number in orphans:
