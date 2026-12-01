@@ -36,8 +36,9 @@ that a human always stands between "the agents believe it works" and
    every session - the goal-drift guard.
 2. **Triage gate** - an issue enters the loop only with acceptance
    criteria (the `task` template enforces them), an assignable branch
-   name, and no unresolved dependency on a `blocked` issue. Otherwise:
-   label `blocked`, comment why, move on.
+   name, and no open dependency: every `Depends on: #N` line of its
+   body names a closed item. Otherwise: label `blocked`, comment why
+   naming the dependency, move on.
 3. **Work** - one issue at a time, branch `feat/<issue>` or
    `fix/<issue>` from `daily`, small pull requests (target < 500
    changed lines), and commits one idea each: every commit message
