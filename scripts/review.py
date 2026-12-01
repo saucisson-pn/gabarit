@@ -15,6 +15,13 @@ commit does, and the reviewer judges the diff against that stated
 intent. Nothing else enters the prompt: context isolation is
 enforced by construction, not by prompt discipline.
 
+Before the per-commit sessions run, the driver verifies the pull
+request goal's own mechanical claims: every backticked path-like
+token the goal cites must exist in the head tree, and every "lands
+with issue #N" claim must name a closed item - a violated or
+unverifiable claim is one BLOCKING finding in the aggregated report,
+fail closed, whatever the commits look like (issue #20).
+
 Every count is recomputed locally (never trusted from a session);
 the aggregated report (one section per commit, plus totals) is what
 the merge driver gates on, bound to this pull request and this head
@@ -30,6 +37,7 @@ subprocess, never an HTTP client (ADR-0001).
 """
 
 import json
+import re
 import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -59,6 +67,11 @@ ENGINEERING_RULES_DOCUMENT_PATH = REPOSITORY_ROOT / "docs/engineering-rules.md"
 DECISIONS_DIRECTORY_PATH = REPOSITORY_ROOT / "docs/decisions"
 SECTION_SEPARATOR = "\n\n---\n\n"
 NO_DESCRIPTION_TEXT = "No pull request description was provided."
+BACKTICKED_TOKEN_RE = re.compile(r"`([^`\n]+)`")
+PATH_LIKE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]{1,12}$")
+LANDED_CLAIM_RE = re.compile(r"land(?:s|ed)? with issue #(\d+)", re.IGNORECASE)
+GOAL_EVIDENCE_FILE = "pull-request-goal.md"
+GOAL_FINDING_RULE = "evidence-truthfulness (issue #20)"
 SHORT_SHA_LENGTH = 12
 EXIT_CODE_FAILURE = EXIT_CODE_CRITERIA_UNMET  # local alias: a bundle component is missing
 EXIT_CODE_PRECONDITIONS_UNMET = 3  # the review never started: not a verdict, not an attempt
@@ -168,6 +181,91 @@ def write_pr_goal(*, goal_text: str, review_directory: Path) -> None:
     (review_directory / "pull-request-goal.md").write_text(goal_text, encoding="utf-8")
 
 
+def extract_cited_paths(*, goal_text: str) -> list[str]:
+    """Return the goal's backticked path-like tokens, deduplicated.
+
+    A path-like token carries a file extension: branch names
+    (``feat/6``) and commands (``make check``) are not file claims.
+    """
+    cited_paths: set[str] = set()
+    for match in BACKTICKED_TOKEN_RE.finditer(goal_text):
+        token = match.group(1).strip()
+        if PATH_LIKE_TOKEN_RE.match(token):
+            cited_paths.add(token)
+    return sorted(cited_paths)
+
+
+def extract_landed_issue_claims(*, goal_text: str) -> list[int]:
+    """Return the issue numbers the goal claims as already landed."""
+    claimed_numbers: set[int] = set()
+    for match in LANDED_CLAIM_RE.finditer(goal_text):
+        claimed_numbers.add(int(match.group(1)))
+    return sorted(claimed_numbers)
+
+
+def fetch_issue_state(*, repository_slug: str, issue_number: int) -> str | None:
+    """Fetch the item's state through gh; None means the fetch refused."""
+    completed_process = try_gh(
+        arguments=["api", f"repos/{repository_slug}/issues/{issue_number}"]
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        return None
+    payload = json.loads(completed_process.stdout)
+    state = payload.get("state") if isinstance(payload, dict) else None
+    return state if isinstance(state, str) else None
+
+
+def goal_evidence_finding(*, evidence: str) -> session.ReviewFinding:
+    """Build one BLOCKING goal-evidence finding; the merge driver gates on it."""
+    return session.ReviewFinding(
+        severity=session.FindingSeverity.BLOCKING,
+        file=GOAL_EVIDENCE_FILE,
+        line=1,
+        rule=GOAL_FINDING_RULE,
+        evidence=evidence,
+    )
+
+
+def verify_goal_evidence(
+    *,
+    goal_text: str,
+    repository_slug: str,
+) -> list[session.ReviewFinding]:
+    """Verify the goal's mechanical claims; every miss is BLOCKING.
+
+    The reviewer session sees only its bundle, so it cannot check a
+    claim about another item; the driver can, and a goal citing a path
+    the head tree does not carry, or claiming an open item as landed,
+    is false evidence whatever the commits look like. An unverifiable
+    claim blocks too: fail closed, never a benefit of the doubt.
+    """
+    findings: list[session.ReviewFinding] = []
+    tracked_files = {line for line in run_git(arguments=["ls-files"]).splitlines() if line}
+    for cited_path in extract_cited_paths(goal_text=goal_text):
+        if cited_path not in tracked_files:
+            findings.append(
+                goal_evidence_finding(
+                    evidence=(
+                        f"cited path `{cited_path}` exists neither in the"
+                        " head tree nor in the diff"
+                    ),
+                )
+            )
+    for issue_number in extract_landed_issue_claims(goal_text=goal_text):
+        issue_state = fetch_issue_state(repository_slug=repository_slug, issue_number=issue_number)
+        if issue_state == "closed":
+            continue
+        findings.append(
+            goal_evidence_finding(
+                evidence=(
+                    f"claims as landed issue #{issue_number}, whose state is"
+                    f" {issue_state if issue_state is not None else 'unverifiable'}"
+                ),
+            )
+        )
+    return findings
+
+
 def list_commit_shas(*, base_ref: str) -> list[str]:
     """List the branch's own commits over the base, oldest first.
 
@@ -225,13 +323,18 @@ def finding_payload(*, finding: session.ReviewFinding) -> dict[str, object]:
     }
 
 
-def render_report_payload(*, commit_reviews: Sequence[CommitReview]) -> dict[str, object]:
+def render_report_payload(
+    *,
+    commit_reviews: Sequence[CommitReview],
+    goal_findings: Sequence[session.ReviewFinding],
+) -> dict[str, object]:
     """Aggregate the per-commit reports; the merge driver gates on the totals."""
     all_findings = [
         finding for commit_review in commit_reviews for finding in commit_review.findings
-    ]
+    ] + list(goal_findings)
     total_counts = session.count_by_severity(findings=all_findings)
     return {
+        "goal_findings": [finding_payload(finding=finding) for finding in goal_findings],
         "commits": [
             {
                 "sha": commit_review.sha,
@@ -251,11 +354,15 @@ def render_report_payload(*, commit_reviews: Sequence[CommitReview]) -> dict[str
     }
 
 
-def render_review_comment(*, commit_reviews: Sequence[CommitReview]) -> str:
-    """Render the aggregated comment: one block per reviewed commit."""
+def render_review_comment(
+    *,
+    commit_reviews: Sequence[CommitReview],
+    goal_findings: Sequence[session.ReviewFinding],
+) -> str:
+    """Render the aggregated comment: goal evidence, one block per commit."""
     all_findings = [
         finding for commit_review in commit_reviews for finding in commit_review.findings
-    ]
+    ] + list(goal_findings)
     total_counts = session.count_by_severity(findings=all_findings)
     comment_parts: list[str] = []
     comment_parts.append("## Reviewer agent report")
@@ -266,6 +373,15 @@ def render_review_comment(*, commit_reviews: Sequence[CommitReview]) -> str:
         f" **TO-FIX** {total_counts[session.FindingSeverity.TO_FIX]},"
         f" **SUGGESTION** {total_counts[session.FindingSeverity.SUGGESTION]}."
     )
+    if goal_findings:
+        comment_parts.append("")
+        comment_parts.append(
+            session.render_commit_section(
+                commit_label="Pull request goal evidence (driver-verified)",
+                findings=goal_findings,
+                counts=session.count_by_severity(findings=goal_findings),
+            )
+        )
     for commit_review in commit_reviews:
         comment_parts.append("")
         comment_parts.append(
@@ -393,6 +509,12 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         head_sha=head_sha,
         review_directory=REVIEW_DIRECTORY,
     )
+    goal_findings = verify_goal_evidence(goal_text=goal_text, repository_slug=repository_slug)
+    if goal_findings:
+        print(
+            f"Pull request goal: {len(goal_findings)} BLOCKING evidence"
+            " finding(s) - the merge driver will refuse."
+        )
     decisions = collect_decisions()
     print(
         f"Reviewing PR #{arguments.pr_number} against {base_ref}:"
@@ -438,11 +560,14 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             f" {counts[session.FindingSeverity.SUGGESTION]} SUGGESTION."
         )
     (REVIEW_DIRECTORY / "review-report.json").write_text(
-        json.dumps(render_report_payload(commit_reviews=commit_reviews), indent=2),
+        json.dumps(
+            render_report_payload(commit_reviews=commit_reviews, goal_findings=goal_findings),
+            indent=2,
+        ),
         encoding="utf-8",
     )
     (REVIEW_DIRECTORY / "review-comment.md").write_text(
-        render_review_comment(commit_reviews=commit_reviews),
+        render_review_comment(commit_reviews=commit_reviews, goal_findings=goal_findings),
         encoding="utf-8",
     )
     post_review_comment(
@@ -451,7 +576,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     )
     all_findings = [
         finding for commit_review in commit_reviews for finding in commit_review.findings
-    ]
+    ] + list(goal_findings)
     if session.count_by_severity(findings=all_findings)[session.FindingSeverity.BLOCKING] > 0:
         return EXIT_CODE_CRITERIA_UNMET
     return EXIT_CODE_SUCCESS
