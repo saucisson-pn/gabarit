@@ -36,9 +36,14 @@ Then:
    - Every commit green (`make probe-merge` passes), full `make check`
      green on the final state.
    - Open the pull request via
-     `gh pr create --base daily --title "..." --body-file ...`, the
-     worklog card from the template committed on the branch first
-     (`worklog: PR #N`).
+     `gh pr create --base daily --title "..." --body-file ...` FIRST -
+     the card needs its number: the pull request number does not
+     exist before the pull request does.
+   - Then write the worklog card from the template with the REAL pull
+     request number (`docs/worklog/<date>-pr-<N>.md`) and commit it on
+     the branch as its own commit (`worklog: PR #N`), before any
+     review: never pre-number a card, never edit it after the review
+     starts (N6).
 4. If you picked a PULL REQUEST (recovery), resume it:
    - Check out its head branch, then diagnose where it stands:
      `gh pr checks <N> --watch` (nonzero exit names the red checks,
