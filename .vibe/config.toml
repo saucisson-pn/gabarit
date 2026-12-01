@@ -98,3 +98,33 @@ denylist = [
     "sudo",
     "rm -rf /",
 ]
+
+# ---------------------------------------------------------------------------
+# Model presets (ADR-0014): the shared vocabulary of the routing tables and
+# the session cost exports. Aliases are data: scripts and .vibe/routing.toml
+# refer to `large` and `small`, never to a provider model ID.
+#
+# Prices are USD per million tokens, mirrored from
+# https://docs.mistral.ai/inference/pricing (retrieved 2026-12-01). They are
+# data with a refresh duty, not law: Mistral's pricing page is the source,
+# and a price change there is a routine edit here, not an ADR.
+#
+# The `name` values must match the provider's current model IDs: verify them
+# against the CLI's model list (`/model`) on the machine before the first
+# run (ADR-0014, verification step).
+# ---------------------------------------------------------------------------
+
+[[models]]
+name = "mistral-large-latest"
+alias = "large"
+display_name = "Mistral Large 4"
+input_price = 0.7
+cached_input_price = 0.07
+output_price = 2.1
+
+[[models]]
+name = "mistral-small-latest"
+alias = "small"
+display_name = "Mistral Small 4"
+input_price = 0.15
+output_price = 0.6
