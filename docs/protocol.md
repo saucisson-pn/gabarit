@@ -296,6 +296,15 @@ at 3 a.m. costs one issue, not the night.
 - The loop applies the triage gate before each session: issues labeled
   `blocked`, `needs-human`, or `night-claimed`, and issues without
   acceptance criteria, are skipped and reported.
+- A dependency block is `blocked`, never `needs-human`: an item whose
+  prerequisite is not on `daily` yet (a missing scaffold, an unmerged
+  base feature) resolves itself when the prerequisite merges - the
+  session labels it `blocked` and names the blocker in the structured
+  comment. The `needs-human` queue (N7) carries decisions only.
+- Dependency-bot pull requests (Dependabot) are outside the night:
+  recovery takes `feat/N` and `fix/N` branches only - a bot branch
+  names no backing issue - and the bots own their own auto-merge
+  policy (ADR-0013); no unattended session ever works or merges one.
 - In auto-discovery the loop re-derives the worklist before every
   session and stops when no unclaimed item remains, when the session
   budget (`NIGHT_MAX_SESSIONS`) is spent, or when a session claims
