@@ -44,7 +44,12 @@ that a human always stands between "the agents believe it works" and
    changed lines), and commits one idea each: every commit message
    explains what the commit does, and `make probe-merge` proves every
    commit green on the fast fronts before the branch is pushed. Rebase
-   on `daily` before opening.
+   on `daily` before opening. The open Dependabot pull requests belong
+   to the same day's work (ADR-0013): after the directive's issues,
+   each one goes through the ordinary path - CI green on the head,
+   `make review PR=N`, then `make merge-pr PR=N` - oldest first. The
+   unattended loop never picks them (ADR-0007, issue #8); the day
+   owns the queue.
 4. **Review and merge into `daily`** - once CI is green on the pushed
    head, the developer agent runs `make review PR=N` (local reviewer
    session), then merges via `make merge-pr PR=N` (see the criteria

@@ -47,6 +47,10 @@ If you are unsure which role this session assigns you, stop and ask.
   pin - the human arbitrated upstream, propagation is mechanical.
 - One issue at a time, one branch per issue (`feat/<issue>` or
   `fix/<issue>` from `daily`), pull requests under ~500 lines.
+- The open Dependabot pull requests are part of the day's worklist:
+  after the directive's issues, each one goes through the ordinary
+  review-and-merge path, oldest first (ADR-0013). The night never
+  picks them; the day owns the queue.
 - One session context per pull request: after each merge, clear the
   session (`/clear` in the Vibe Code CLI, a new session elsewhere). The
   residue of a previous issue rationalizes the next one; the
