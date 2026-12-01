@@ -97,6 +97,7 @@ PROMPTS_DIRECTORY_NAME = ".night/sessions"
 RUN_DIRECTORY_FORMAT = "%Y%m%d-%H%M%S"
 NIGHT_HEAD_BRANCH_PATTERN = re.compile(r"^(?:feat|fix)/(\d+)(?:-.*)?$")
 TRIAGE_SKIP_LABELS = ("blocked", "needs-human", CLAIM_LABEL_NAME)
+DEPENDENCY_LINE_PATTERN = re.compile(r"^\s*depends on:\s*#(\d+)\s*$", re.IGNORECASE)
 
 
 def parse_issue_list(*, raw_issue_list: str) -> list[int]:
@@ -205,6 +206,46 @@ def triage_issue(*, issue: dict[str, object]) -> str | None:
     return None
 
 
+def extract_dependency_numbers(*, body: object) -> list[int]:
+    """Extract the machine-readable dependency lines of an issue body.
+
+    A dependency is a body line of the exact shape ``Depends on: #12``
+    (case-insensitive). The night loop reads these lines and skips an
+    issue whose dependency is still open, instead of letting a session
+    discover the dead end at 3 a.m. Prose mentions do not match: only
+    a line that is nothing but the declaration counts.
+    """
+    if not isinstance(body, str):
+        return []
+    dependency_numbers: list[int] = []
+    for line in body.splitlines():
+        match = DEPENDENCY_LINE_PATTERN.match(line)
+        if match is not None:
+            dependency_numbers.append(int(match.group(1)))
+    return dependency_numbers
+
+
+def dependency_skip_reason(*, repository_slug: str, issue: dict[str, object]) -> str | None:
+    """Tell whether an issue waits on an open dependency; a reason means: skip.
+
+    Every dependency declared in the body must be a closed item on the
+    record; an open one parks the issue, and an unfetchable one fails
+    closed - a dependency nobody can check is not a satisfied
+    dependency.
+    """
+    body = issue.get("body")
+    for dependency_number in extract_dependency_numbers(body=body):
+        dependency = fetch_issue(
+            repository_slug=repository_slug,
+            issue_number=dependency_number,
+        )
+        if dependency is None:
+            return f"its dependency #{dependency_number} could not be checked"
+        if dependency.get("state") != "closed":
+            return f"it depends on open item #{dependency_number}"
+    return None
+
+
 def render_issue_section(*, issue: dict[str, object], issue_number: int) -> str:
     """Render the issue (title and body) as the prompt's issue section."""
     title = issue.get("title", "")
@@ -240,10 +281,17 @@ def fetch_candidate_issues(
             continue
         if triage_issue(issue=issue) is not None:
             continue
-        if not milestone_matches(item=issue, milestone_numbers=milestone_numbers):
-            continue
         issue_number = issue.get("number")
         if not isinstance(issue_number, int):
+            continue
+        dependency_reason = dependency_skip_reason(
+            repository_slug=repository_slug,
+            issue=issue,
+        )
+        if dependency_reason is not None:
+            print(f"Warning: skipping issue #{issue_number}: {dependency_reason}.")
+            continue
+        if not milestone_matches(item=issue, milestone_numbers=milestone_numbers):
             continue
         candidates.append((issue_number, issue))
     candidates.sort(key=lambda candidate: candidate[0])
@@ -660,6 +708,17 @@ def run_explicit_directive(
             journal.record(
                 line=f"Issue #{issue_number}: skipped - {skip_reason}",
                 text=f"issue #{issue_number} skipped: {skip_reason}",
+            )
+            continue
+        dependency_reason = dependency_skip_reason(
+            repository_slug=repository_slug,
+            issue=issue,
+        )
+        if dependency_reason is not None:
+            print(f"Skipped: {dependency_reason}.")
+            journal.record(
+                line=f"Issue #{issue_number}: skipped - {dependency_reason}",
+                text=f"issue #{issue_number} skipped: {dependency_reason}",
             )
             continue
         issue_section = render_issue_section(issue=issue, issue_number=issue_number)
