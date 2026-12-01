@@ -10,7 +10,6 @@ DAY_TAG := daily-$(shell date +%F)
 .DEFAULT_GOAL := help
 .PHONY: help install lint format typecheck imports test check security build \
         english-only adr-sequence audit-cards day-start smoke-test mutate notify review merge-pr \
-
         probe-merge night clean
 
 help: ## List available targets with their description.
