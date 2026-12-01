@@ -584,10 +584,7 @@ def verify_escalation_evidence(
     )
     if comments is None:
         journal.record(
-            line=(
-                f"#{item_number}: labeled {label} - the comment check"
-                " failed, verify it by hand"
-            ),
+            line=(f"#{item_number}: labeled {label} - the comment check failed, verify it by hand"),
             text=(
                 f"{session_label}: item #{item_number} carries {label};"
                 " its comments could not be fetched"
@@ -604,8 +601,7 @@ def verify_escalation_evidence(
         return
     journal.record(
         line=(
-            f"#{item_number}: protocol violation - labeled {label}"
-            " without the structured comment"
+            f"#{item_number}: protocol violation - labeled {label} without the structured comment"
         ),
         text=(
             f"{session_label}: item #{item_number} carries {label} but"
