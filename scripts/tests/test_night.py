@@ -13,7 +13,6 @@ from scripts.night import (
 
 if TYPE_CHECKING:
     import pytest
-from scripts.night import SESSION_OUTPUT_FORMAT, build_session_command
 
 
 def test_session_command_uses_text_output() -> None:
@@ -86,6 +85,8 @@ def test_dependency_skip_reason_accepts_closed_dependencies(
     )
     assert dependency_skip_reason(repository_slug="o/r", issue={"body": "Depends on: #12"}) is None
     assert dependency_skip_reason(repository_slug="o/r", issue={"body": "Nothing here."}) is None
+
+
 def test_classify_orphan_branches_picks_claimed_branches_without_pull_requests() -> None:
     """A claimed issue with a branch and no pull request is an orphan."""
     orphans = night.classify_orphan_branches(

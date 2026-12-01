@@ -629,6 +629,8 @@ def verify_claimed_escalations(
             session_label=session_label,
             journal=journal,
         )
+
+
 def fetch_branch_names(*, repository_slug: str) -> list[str] | None:
     """List the remote branch names; None means the fetch refused."""
     completed_process = try_gh(
