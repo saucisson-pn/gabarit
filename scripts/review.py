@@ -27,7 +27,12 @@ the aggregated report (one section per commit, plus totals) is what
 the merge driver gates on, bound to this pull request and this head
 by ``.review/review-context.json`` (ADR-0005). A comment with one
 block per commit is posted on the pull request - a posting failure
-warns and never masks the verdict. Exit codes: 0 zero BLOCKING, 1
+warns and never masks the verdict. The reviewer's model is routed per
+pull request (ADR-0014): hard labels or hard paths force the core
+profile, only an all-mechanical change surface reviews on the cheap
+profile, and ``REVIEWER_MODEL`` keeps the last word; the chosen model
+is printed, posted, and recorded in the report and the review context.
+Exit codes: 0 zero BLOCKING, 1
 at least one BLOCKING, 2 protocol failure, 3 preconditions unmet
 (the head was not pushed or CI had not concluded on it - not a
 verdict, not an attempt).
@@ -36,6 +41,7 @@ Stdlib only, even for the GitHub transport: ``gh`` is called over
 subprocess, never an HTTP client (ADR-0001).
 """
 
+import fnmatch
 import json
 import re
 import sys
@@ -48,11 +54,16 @@ from scripts._shared import (
     EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
     REPOSITORY_ROOT,
+    ModelProfile,
     extract_head_sha,
     fetch_check_runs,
     fetch_pull_request,
+    item_label_names,
+    load_routing_table,
+    parse_model_profiles,
     resolve_repository_slug,
     run_git,
+    section_string_list,
     try_gh,
 )
 
@@ -291,6 +302,68 @@ def commit_diff(*, commit_sha: str) -> str:
     return run_git(arguments=["show", "--no-color", "--format=", commit_sha])
 
 
+def touched_paths(*, base_ref: str) -> list[str]:
+    """The paths the branch touches over the base, from git, never from a session."""
+    raw_output = run_git(arguments=["diff", "--name-only", f"origin/{base_ref}..HEAD"])
+    return [line.strip() for line in raw_output.splitlines() if line.strip()]
+
+
+def matches_any_pattern(*, path: str, patterns: Sequence[str]) -> bool:
+    """Tell whether a touched path matches any of the section's patterns."""
+    return any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
+
+
+def resolve_reviewer_profile(
+    *,
+    label_names: set[str],
+    paths: Sequence[str],
+    routing_table: dict[str, object] | None,
+) -> ModelProfile | None:
+    """Resolve the reviewer profile for one pull request; None means: unrouted.
+
+    Conservative by construction: a hard label or a hard path forces the
+    core profile, and only a pull request whose EVERY touched path
+    matches the mechanical patterns reviews on the cheap profile -
+    anything mixed, empty or unknown stays core, because the review is
+    the merge gate and a weak reviewer on a hard surface is a false
+    economy.
+    """
+    if routing_table is None:
+        return None
+    review_section: object = routing_table.get("review")
+    if not isinstance(review_section, dict):
+        print("Warning: the routing table has no [review] section - the reviewer runs unrouted.")
+        return None
+    core_profile_name = review_section.get("core_profile")
+    mechanical_profile_name = review_section.get("mechanical_profile")
+    if not isinstance(core_profile_name, str) or not isinstance(mechanical_profile_name, str):
+        print("Warning: the [review] section is incomplete - the reviewer runs unrouted.")
+        return None
+    hard_labels = set(section_string_list(section=review_section, key="hard_labels"))
+    hard_patterns = section_string_list(section=review_section, key="hard_path_patterns")
+    mechanical_patterns = section_string_list(
+        section=review_section, key="mechanical_path_patterns"
+    )
+    hard_label_present = bool(hard_labels & label_names)
+    hard_path_present = any(
+        matches_any_pattern(path=path, patterns=hard_patterns) for path in paths
+    )
+    mechanical_only = bool(paths) and all(
+        matches_any_pattern(path=path, patterns=mechanical_patterns) for path in paths
+    )
+    profile_name = core_profile_name
+    if not hard_label_present and not hard_path_present and mechanical_only:
+        profile_name = mechanical_profile_name
+    profile = parse_model_profiles(routing_table=routing_table).get(profile_name)
+    if profile is None:
+        print(
+            f"Warning: the routing table has no profile {profile_name}"
+            " - the reviewer runs unrouted."
+        )
+        return None
+    return profile
+
+
 def build_commit_bundle(
     *,
     goal_text: str,
@@ -324,6 +397,7 @@ def render_report_payload(
     *,
     commit_reviews: Sequence[CommitReview],
     goal_findings: Sequence[session.ReviewFinding],
+    reviewer_model: str,
 ) -> dict[str, object]:
     """Aggregate the per-commit reports; the merge driver gates on the totals."""
     all_findings = [
@@ -332,6 +406,7 @@ def render_report_payload(
     total_counts = session.count_by_severity(findings=all_findings)
     return {
         "goal_findings": [finding_payload(finding=finding) for finding in goal_findings],
+        "reviewer_model": reviewer_model,
         "commits": [
             {
                 "sha": commit_review.sha,
@@ -355,14 +430,20 @@ def render_review_comment(
     *,
     commit_reviews: Sequence[CommitReview],
     goal_findings: Sequence[session.ReviewFinding],
+    reviewer_model: str,
+    profile_note: str,
 ) -> str:
-    """Render the aggregated comment: goal evidence, one block per commit."""
+    """Render the aggregated comment: reviewer model, goal evidence, one block per commit."""
     all_findings = [
         finding for commit_review in commit_reviews for finding in commit_review.findings
     ] + list(goal_findings)
     total_counts = session.count_by_severity(findings=all_findings)
     comment_parts: list[str] = []
     comment_parts.append("## Reviewer agent report")
+    comment_parts.append("")
+    comment_parts.append(
+        f"Reviewer model: `{reviewer_model or 'the CLI default'}` (profile: {profile_note})."
+    )
     comment_parts.append("")
     comment_parts.append(
         f"{len(commit_reviews)} commit(s) reviewed, each by one isolated"
@@ -403,19 +484,27 @@ def write_review_context(
     *,
     pull_request_number: int,
     head_sha: str,
+    reviewer_model: str,
     review_directory: Path,
 ) -> None:
     """Write the review context the merge driver will verify (ADR-0005).
 
     The report alone cannot prove which pull request it reviewed; this
     context binds it to the pull request number and the exact head SHA
-    at review time. The merge driver refuses to merge unless both
-    still match - a report for another pull request, or for an older
-    head, is stale and the merge is refused.
+    at review time, and records the reviewing model for the audit. The
+    merge driver refuses to merge unless the number and the head still
+    match - a report for another pull request, or for an older head,
+    is stale and the merge is refused.
     """
     review_directory.mkdir(parents=True, exist_ok=True)
     (review_directory / "review-context.json").write_text(
-        json.dumps({"pr_number": pull_request_number, "head_sha": head_sha}),
+        json.dumps(
+            {
+                "pr_number": pull_request_number,
+                "head_sha": head_sha,
+                "reviewer_model": reviewer_model,
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -501,9 +590,23 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         return EXIT_CODE_CRITERIA_UNMET
     goal_text = load_pr_goal(pull_request=pull_request)
     write_pr_goal(goal_text=goal_text, review_directory=REVIEW_DIRECTORY)
+    reviewer_profile = resolve_reviewer_profile(
+        label_names=item_label_names(item=pull_request),
+        paths=touched_paths(base_ref=base_ref),
+        routing_table=load_routing_table(),
+    )
+    reviewer_model = session.load_model_name()
+    if reviewer_model:
+        profile_note = "REVIEWER_MODEL override"
+    elif reviewer_profile is not None:
+        reviewer_model = reviewer_profile.model
+        profile_note = reviewer_profile.name
+    else:
+        profile_note = "unrouted"
     write_review_context(
         pull_request_number=arguments.pr_number,
         head_sha=head_sha,
+        reviewer_model=reviewer_model,
         review_directory=REVIEW_DIRECTORY,
     )
     goal_findings = verify_goal_evidence(goal_text=goal_text, repository_slug=repository_slug)
@@ -515,7 +618,8 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     decisions = collect_decisions()
     print(
         f"Reviewing PR #{arguments.pr_number} against {base_ref}:"
-        f" {len(commit_shas)} commit(s), one reviewer session each."
+        f" {len(commit_shas)} commit(s), one reviewer session each"
+        f" (model `{reviewer_model or 'the CLI default'}`, profile {profile_note})."
     )
     commit_reviews: list[CommitReview] = []
     for commit_index, commit_sha in enumerate(commit_shas, start=1):
@@ -530,7 +634,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
         bundle_path.write_text(bundle_text, encoding="utf-8")
         answer_text = session.run_reviewer_session(
-            model_name=session.load_model_name(),
+            model_name=reviewer_model,
             bundle_path=bundle_path,
         )
         try:
@@ -558,13 +662,22 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         )
     (REVIEW_DIRECTORY / "review-report.json").write_text(
         json.dumps(
-            render_report_payload(commit_reviews=commit_reviews, goal_findings=goal_findings),
+            render_report_payload(
+                commit_reviews=commit_reviews,
+                goal_findings=goal_findings,
+                reviewer_model=reviewer_model,
+            ),
             indent=2,
         ),
         encoding="utf-8",
     )
     (REVIEW_DIRECTORY / "review-comment.md").write_text(
-        render_review_comment(commit_reviews=commit_reviews, goal_findings=goal_findings),
+        render_review_comment(
+            commit_reviews=commit_reviews,
+            goal_findings=goal_findings,
+            reviewer_model=reviewer_model,
+            profile_note=profile_note,
+        ),
         encoding="utf-8",
     )
     post_review_comment(

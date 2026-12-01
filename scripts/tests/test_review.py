@@ -5,10 +5,25 @@ from typing import TYPE_CHECKING
 import pytest
 
 from scripts import review, session
-from scripts._shared import EXIT_CODE_CRITERIA_UNMET
+from scripts._shared import EXIT_CODE_CRITERIA_UNMET, ModelProfile
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+REVIEW_ROUTING_TABLE = {
+    "profiles": {
+        "core": {"model": "large", "thinking": "high"},
+        "mechanical": {"model": "small", "thinking": "low"},
+    },
+    "review": {
+        "core_profile": "core",
+        "mechanical_profile": "mechanical",
+        "hard_labels": ["area:kernel", "area:auth"],
+        "hard_path_patterns": ["src/domain/*", "server/*"],
+        "mechanical_path_patterns": ["docs/*", "*.md", "*.toml"],
+    },
+}
 
 
 def _write_component(directory: Path, name: str, content: str) -> Path:
@@ -180,6 +195,7 @@ def test_render_report_payload_counts_goal_findings_as_blocking() -> None:
     payload = review.render_report_payload(
         commit_reviews=[_empty_commit_review()],
         goal_findings=[_blocking_goal_finding()],
+        reviewer_model="large",
     )
     assert payload["blocking_count"] == 1
     assert payload["goal_findings"] == [
@@ -198,6 +214,88 @@ def test_render_review_comment_renders_the_goal_evidence_section() -> None:
     comment = review.render_review_comment(
         commit_reviews=[_empty_commit_review()],
         goal_findings=[_blocking_goal_finding()],
+        reviewer_model="large",
+        profile_note="core",
     )
     assert "Pull request goal evidence (driver-verified)" in comment
     assert "**BLOCKING** 1" in comment
+
+
+def test_resolve_reviewer_profile_forces_core_on_hard_labels() -> None:
+    """A hard label forces the core profile even on a mechanical surface."""
+    profile = review.resolve_reviewer_profile(
+        label_names={"area:kernel"},
+        paths=["docs/rules.md"],
+        routing_table=REVIEW_ROUTING_TABLE,
+    )
+    assert profile == ModelProfile(name="core", model="large", thinking="high")
+
+
+def test_resolve_reviewer_profile_forces_core_on_hard_paths() -> None:
+    """A hard touched path forces the core profile whatever the labels."""
+    profile = review.resolve_reviewer_profile(
+        label_names={"area:devops"},
+        paths=["docs/rules.md", "src/domain/space.ts"],
+        routing_table=REVIEW_ROUTING_TABLE,
+    )
+    assert profile is not None
+    assert profile.name == "core"
+
+
+def test_resolve_reviewer_profile_reviews_all_mechanical_surfaces_cheaply() -> None:
+    """An all-mechanical change surface reviews on the cheap profile."""
+    profile = review.resolve_reviewer_profile(
+        label_names={"area:devops"},
+        paths=["docs/rules.md", "pyproject.toml"],
+        routing_table=REVIEW_ROUTING_TABLE,
+    )
+    assert profile == ModelProfile(name="mechanical", model="small", thinking="low")
+
+
+def test_resolve_reviewer_profile_stays_core_on_mixed_or_empty_surfaces() -> None:
+    """Mixed paths, unknown paths and empty diffs stay on the core profile."""
+    mixed = review.resolve_reviewer_profile(
+        label_names=set(),
+        paths=["docs/rules.md", "src/unknown.ts"],
+        routing_table=REVIEW_ROUTING_TABLE,
+    )
+    empty = review.resolve_reviewer_profile(
+        label_names=set(),
+        paths=[],
+        routing_table=REVIEW_ROUTING_TABLE,
+    )
+    assert mixed is not None
+    assert mixed.name == "core"
+    assert empty is not None
+    assert empty.name == "core"
+
+
+def test_resolve_reviewer_profile_without_a_table_is_unrouted() -> None:
+    """No routing table (or an incomplete section) means unrouted, never a guess."""
+    assert (
+        review.resolve_reviewer_profile(
+            label_names={"area:auth"},
+            paths=["server/routes.ts"],
+            routing_table=None,
+        )
+        is None
+    )
+    assert (
+        review.resolve_reviewer_profile(
+            label_names=set(),
+            paths=[],
+            routing_table={"review": {}},
+        )
+        is None
+    )
+
+
+def test_render_review_comment_names_the_reviewing_model() -> None:
+    """The posted report names the model and profile that produced it."""
+    comment = review.render_review_comment(
+        commit_reviews=[],
+        goal_findings=[],
+        reviewer_model="small",
+        profile_note="mechanical",
+    )
+    assert "Reviewer model: `small` (profile: mechanical)." in comment
