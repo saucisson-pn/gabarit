@@ -94,6 +94,7 @@ DEFAULT_MAXIMUM_SESSIONS = 10
 DEFAULT_CANDIDATE_COUNT = 10
 OPEN_ISSUES_PAGE_SIZE = 100
 OPEN_PULL_REQUESTS_PAGE_SIZE = 100
+BRANCHES_PAGE_SIZE = 100
 DAILY_BRANCH_NAME = "daily"
 PROMPTS_DIRECTORY_NAME = ".night/sessions"
 RUN_DIRECTORY_FORMAT = "%Y%m%d-%H%M%S"
@@ -628,6 +629,166 @@ def verify_claimed_escalations(
             session_label=session_label,
             journal=journal,
         )
+def fetch_branch_names(*, repository_slug: str) -> list[str] | None:
+    """List the remote branch names; None means the fetch refused."""
+    completed_process = try_gh(
+        arguments=["api", f"repos/{repository_slug}/branches?per_page={BRANCHES_PAGE_SIZE}"]
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(f"Warning: could not list branches: {completed_process.stderr.strip()}")
+        return None
+    payload = json.loads(completed_process.stdout)
+    if not isinstance(payload, list):
+        print("Warning: the branches payload is unexpected.")
+        return None
+    raw_names: list[object] = [
+        entry.get("name") for entry in payload if isinstance(entry, dict)
+    ]
+    return [name for name in raw_names if isinstance(name, str)]
+
+
+def fetch_open_pull_request_head_refs(*, repository_slug: str) -> list[str] | None:
+    """List the head branch of every open pull request; None means refused.
+
+    Every open pull request counts, whatever its base branch: what
+    matters is that SOME pull request already carries the branch, so
+    the recovery contract can see it.
+    """
+    completed_process = try_gh(
+        arguments=[
+            "api",
+            (
+                f"repos/{repository_slug}/pulls?state=open"
+                f"&per_page={OPEN_PULL_REQUESTS_PAGE_SIZE}"
+            ),
+        ]
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(
+            f"Warning: could not list open pull requests:"
+            f" {completed_process.stderr.strip()}"
+        )
+        return None
+    payload = json.loads(completed_process.stdout)
+    if not isinstance(payload, list):
+        print("Warning: the open-pull-requests payload is unexpected.")
+        return None
+    raw_head_refs: list[object] = []
+    for pull_request in payload:
+        if not isinstance(pull_request, dict):
+            continue
+        head = pull_request.get("head")
+        head_ref = head.get("ref") if isinstance(head, dict) else None
+        raw_head_refs.append(head_ref)
+    return [head_ref for head_ref in raw_head_refs if isinstance(head_ref, str)]
+
+
+def fetch_claimed_open_issue_numbers(*, repository_slug: str) -> set[int] | None:
+    """Numbers of the open issues carrying the claim; None means refused.
+
+    The triage gate filters claimed issues out of the worklist, so the
+    orphan report lists them itself: an open issue with the claim and
+    a branch but no pull request is work a dead session left behind.
+    """
+    completed_process = try_gh(
+        arguments=[
+            "api",
+            f"repos/{repository_slug}/issues?state=open&per_page={OPEN_ISSUES_PAGE_SIZE}",
+        ]
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(f"Warning: could not list open issues: {completed_process.stderr.strip()}")
+        return None
+    payload = json.loads(completed_process.stdout)
+    if not isinstance(payload, list):
+        print("Warning: the open-issues payload is unexpected.")
+        return None
+    claimed_numbers: set[int] = set()
+    for issue in payload:
+        if not isinstance(issue, dict) or "pull_request" in issue:
+            continue
+        if not item_has_claim_label(item=issue):
+            continue
+        issue_number = issue.get("number")
+        if isinstance(issue_number, int):
+            claimed_numbers.add(issue_number)
+    return claimed_numbers
+
+
+def classify_orphan_branches(
+    *,
+    branch_names: Sequence[str],
+    open_pull_request_head_refs: Sequence[str],
+    claimed_issue_numbers: set[int],
+) -> list[tuple[str, int]]:
+    """Pick the claimed-issue branches no open pull request carries.
+
+    An orphan branch is remote work whose session died before opening
+    the pull request: the claim froze its issue out of the worklist,
+    the recovery contract sees only open pull requests, and nothing
+    else names the branch. The report is the whole change: the loop
+    never touches an orphan, the morning audit decides the retry.
+    """
+    busy_head_refs = set(open_pull_request_head_refs)
+    orphans: list[tuple[str, int]] = []
+    for branch_name in branch_names:
+        if branch_name in busy_head_refs:
+            continue
+        backing_issue_number = parse_backing_issue_number(head_ref=branch_name)
+        if backing_issue_number is None:
+            continue
+        if backing_issue_number not in claimed_issue_numbers:
+            continue
+        orphans.append((branch_name, backing_issue_number))
+    return sorted(orphans)
+
+
+def render_orphan_branch_line(*, branch_name: str, backing_issue_number: int) -> str:
+    """Render one orphan branch for stdout and the trace, identically."""
+    return (
+        f"Orphan branch {branch_name}: backing issue #{backing_issue_number}"
+        " is claimed, no open pull request carries it - unfinished work"
+        " for the morning audit"
+    )
+
+
+def report_orphan_branches(*, repository_slug: str, journal: NightJournal) -> None:
+    """Name the abandoned branches once per run; report, never touch.
+
+    One refused fetch skips the report honestly - a missing list is
+    not an empty one, and a misreport would send the morning audit
+    after work that stands.
+    """
+    branch_names = fetch_branch_names(repository_slug=repository_slug)
+    open_head_refs = fetch_open_pull_request_head_refs(repository_slug=repository_slug)
+    claimed_issue_numbers = fetch_claimed_open_issue_numbers(repository_slug=repository_slug)
+    if (
+        branch_names is None
+        or open_head_refs is None
+        or claimed_issue_numbers is None
+    ):
+        journal.record(
+            line="Orphan-branch report skipped - a fetch refused; the trace names it.",
+            text="orphan-branch report skipped: a fetch refused",
+        )
+        return
+    orphans = classify_orphan_branches(
+        branch_names=branch_names,
+        open_pull_request_head_refs=open_head_refs,
+        claimed_issue_numbers=claimed_issue_numbers,
+    )
+    journal.log(
+        text=(
+            f"orphan-branch report: {len(orphans)} orphan(s)"
+            f" over {len(branch_names)} branch(es)"
+        ),
+    )
+    for branch_name, backing_issue_number in orphans:
+        line = render_orphan_branch_line(
+            branch_name=branch_name,
+            backing_issue_number=backing_issue_number,
+        )
+        journal.record(line=line, text=line)
 
 
 def load_prompt_template(*, template_path: str) -> str:
@@ -959,6 +1120,7 @@ def run_auto_discovered_sessions(
             file=sys.stderr,
         )
         raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)
+    report_orphan_branches(repository_slug=repository_slug, journal=journal)
     sessions_started = 0
     while sessions_started < arguments.max_sessions:
         issues = fetch_candidate_issues(
