@@ -13,6 +13,7 @@ from scripts import (
     adr_sequence,
     audit_cards,
     english,
+    labels,
     license_gate,
     merge,
     night,
@@ -42,6 +43,7 @@ COMMAND_MODULES = (
     night,
     english,
     license_gate,
+    labels,
 )
 
 

@@ -9,7 +9,7 @@ DAY_TAG := daily-$(shell date +%F)
 
 .DEFAULT_GOAL := help
 .PHONY: help install lint format typecheck imports test check security build \
-        english-only adr-sequence audit-cards day-start smoke-test mutate notify review merge-pr \
+        english-only adr-sequence audit-cards labels day-start smoke-test mutate notify review merge-pr \
         probe-merge night clean
 
 help: ## List available targets with their description.
@@ -36,6 +36,8 @@ adr-sequence: ## Fail on a broken ADR series: duplicates, gaps, misnamed files (
 audit-cards: ## List the card-less changes on daily since the morning restore point (issue #22).
 	$(PYTHON) -m scripts audit-cards
 
+labels: ## Create the protocol labels on GitHub when missing (gh).
+	$(PYTHON) -m scripts labels
 typecheck: ## Run the reference type checker (mypy strict, ADR-0003).
 	$(UV) run mypy tools/notify/src tools/notify/tests scripts
 

@@ -82,16 +82,20 @@ architecture and style rules (ADR-0001).
    required `check` and `security` status checks, linear history,
    force pushes forbidden on both - `daily` is never rewritten
    (ADR-0005); no auto-merge, no reviewer check - ADR-0006).
-5. `make install` - the environment and every local gate hook:
+5. `make labels` - create the protocol labels (`needs-human`,
+   `blocked`, `night-claimed`): the protocol commands them and `gh`
+   fails when they are missing (issue #38). Idempotent; existing
+   labels stay untouched.
+6. `make install` - the environment and every local gate hook:
    commit-time, commit-msg, and pre-push: every `git push` runs
    `make check` first and a red gate refuses the push (issue #38).
-6. Dependabot is active through `.github/dependabot.yml`
+7. Dependabot is active through `.github/dependabot.yml`
    (ADR-0013): nothing to install, no account to create. There is no
    release machinery to enable (ADR-0009): a build is its commit SHA,
    and an external milestone is a plain git tag the human creates.
-7. Replace `YOUR_GITHUB_USERNAME` in `.github/CODEOWNERS`.
-8. Set `DISCORD_WEBHOOK_URL` in the CI/CD secrets or `.env`.
-9. Install the Vibe CLI on the working machine and sign in
+8. Replace `YOUR_GITHUB_USERNAME` in `.github/CODEOWNERS`.
+9. Set `DISCORD_WEBHOOK_URL` in the CI/CD secrets or `.env`.
+10. Install the Vibe CLI on the working machine and sign in
    (ADR-0006): `make review` runs the reviewer as a headless local
    session on the plan's included usage, no API key needed. Install
    the `gh` CLI and authenticate it (`gh auth login`): the merge,
