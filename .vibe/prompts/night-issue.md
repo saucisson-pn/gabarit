@@ -48,5 +48,10 @@ If anything blocks you - the triage gate, a denied call, a third
 failed attempt, an escalation-list file - label the issue (`blocked`,
 `needs-human`), write the structured comment on it, and STOP. A
 stalled issue is the honest state; a bypassed gate is not.
+Choose the label honestly: `blocked` is any state another item or
+another merge resolves by itself - an unmet dependency, a missing
+scaffold on `daily`, a red base - and the comment names the blocker;
+`needs-human` is a decision only a human can make, and nothing else
+ever goes on that queue.
 
 {{issue}}
