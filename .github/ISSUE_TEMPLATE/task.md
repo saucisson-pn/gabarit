@@ -17,6 +17,14 @@ discussion, incident, or ADR if any.
 - [ ] Criterion 1 - observable, checkable, binary
 - [ ] Criterion 2
 
+## Depends on
+
+Optional: items this task cannot land before, one per line,
+machine-readable, exactly this shape (the triage gate and the night
+loop parse it; an open dependency parks the issue):
+
+`Depends on: #12`
+
 ## Out of scope
 
 What this task explicitly does **not** cover.
