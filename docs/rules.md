@@ -248,9 +248,11 @@ binary**: yes or no, with `file:line` evidence for every "no".
       versioned allowlist of `docs/engineering-rules.md` (N2) counts
       as approval; until the allowlist file exists, everything
       escalates.
-- [ ] The worklog entry (`docs/worklog/<date>-pr-<N>.md`) is present in
-      the diff and its title is coherent with the change; for a direct
-      commit on `daily`, the entry follows `docs/worklog/_template.md`.
+- [ ] The worklog entry (`docs/worklog/<date>-pr-<N>.md`) is present
+      in the pull request's file list - any commit on the branch
+      carries it - and its title is coherent with the change; for a
+      direct commit on `daily`, the entry follows
+      `docs/worklog/_template.md`.
 - [ ] No constitutional file touched: `AGENTS.md`, `docs/protocol.md`,
       `docs/rules.md`, `docs/decisions/`, lint/type/coverage
       configuration.
