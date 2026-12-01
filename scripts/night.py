@@ -53,6 +53,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -71,6 +72,7 @@ if TYPE_CHECKING:
 
 EXIT_CODE_ALL_ISSUES_PROCESSED = EXIT_CODE_SUCCESS  # a subcommand-local alias, same protocol code
 DEVELOPER_CLI_COMMAND = "vibe"
+SESSION_TRUST_FLAG = "--trust"
 SESSION_OUTPUT_FORMAT = "text"
 PROMPT_TEMPLATE_PATH = ".vibe/prompts/night-issue.md"
 AUTO_PROMPT_TEMPLATE_PATH = ".vibe/prompts/night-auto.md"
@@ -98,6 +100,7 @@ RUN_DIRECTORY_FORMAT = "%Y%m%d-%H%M%S"
 NIGHT_HEAD_BRANCH_PATTERN = re.compile(r"^(?:feat|fix)/(\d+)(?:-.*)?$")
 TRIAGE_SKIP_LABELS = ("blocked", "needs-human", CLAIM_LABEL_NAME)
 DEPENDENCY_LINE_PATTERN = re.compile(r"^\s*depends on:\s*#(\d+)\s*$", re.IGNORECASE)
+ESCALATION_LABEL_NAMES = ("blocked", "needs-human")
 
 
 def parse_issue_list(*, raw_issue_list: str) -> list[int]:
@@ -473,6 +476,164 @@ def describe_claimed_items(
     return claimed
 
 
+def fetch_item_comments(
+    *,
+    repository_slug: str,
+    item_number: int,
+) -> list[dict[str, object]] | None:
+    """Fetch the comments of an issue or pull request; None means: unknown.
+
+    The issues API serves a pull request as an issue, so one endpoint
+    covers both kinds of worklist item. A refused call is not "no
+    comments": it returns None so the caller reports an unverified
+    escalation instead of a false all-clear.
+    """
+    completed_process = try_gh(
+        arguments=["api", f"repos/{repository_slug}/issues/{item_number}/comments"],
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(
+            f"Warning: could not fetch the comments of #{item_number}:"
+            f" {completed_process.stderr.strip()}"
+        )
+        return None
+    try:
+        payload: object = json.loads(completed_process.stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, list):
+        return None
+    return [entry for entry in payload if isinstance(entry, dict)]
+
+
+def escalation_label(*, item: dict[str, object]) -> str | None:
+    """Return the escalation label an item carries, if any.
+
+    ``needs-human`` and ``blocked`` both demand a structured comment
+    on the record (the developer contract); the label without the
+    comment is an escalation nobody can read.
+    """
+    labels = item.get("labels", [])
+    if not isinstance(labels, list):
+        return None
+    label_names = {entry.get("name", "") for entry in labels if isinstance(entry, dict)}
+    for escalation in ESCALATION_LABEL_NAMES:
+        if escalation in label_names:
+            return escalation
+    return None
+
+
+def has_comment_since(*, comments: Sequence[dict[str, object]], started_at: str) -> bool:
+    """Tell whether any comment was created after the session started.
+
+    Unparseable or missing timestamps never count as evidence: the
+    check fails closed - an unverifiable comment is not a structured
+    comment on the record.
+    """
+    try:
+        started_timestamp = datetime.fromisoformat(started_at)
+    except ValueError:
+        return False
+    for comment in comments:
+        created_at = comment.get("created_at")
+        if not isinstance(created_at, str):
+            continue
+        try:
+            created_timestamp = datetime.fromisoformat(created_at)
+        except ValueError:
+            continue
+        if created_timestamp > started_timestamp:
+            return True
+    return False
+
+
+def verify_escalation_evidence(
+    *,
+    repository_slug: str,
+    item_number: int,
+    session_started_at: str,
+    session_label: str,
+    journal: NightJournal,
+) -> None:
+    """Check a session's escalation left the required evidence behind.
+
+    An item the session labeled ``needs-human`` or ``blocked`` must
+    also carry a comment posted by that session: the label alone is a
+    question or a blocker nobody can read. The check runs after the
+    session - it never interferes with it, it only names the
+    violation for the morning audit.
+    """
+    item = fetch_issue(
+        repository_slug=repository_slug,
+        issue_number=item_number,
+    )
+    if item is None:
+        journal.log(
+            text=(
+                f"{session_label}: could not verify item #{item_number}"
+                " - the item could not be fetched"
+            ),
+        )
+        return
+    label = escalation_label(item=item)
+    if label is None:
+        return
+    comments = fetch_item_comments(
+        repository_slug=repository_slug,
+        item_number=item_number,
+    )
+    if comments is None:
+        journal.record(
+            line=(
+                f"#{item_number}: labeled {label} - the comment check"
+                " failed, verify it by hand"
+            ),
+            text=(
+                f"{session_label}: item #{item_number} carries {label};"
+                " its comments could not be fetched"
+            ),
+        )
+        return
+    if has_comment_since(comments=comments, started_at=session_started_at):
+        journal.log(
+            text=(
+                f"{session_label}: item #{item_number} carries {label}"
+                " with a new structured comment"
+            ),
+        )
+        return
+    journal.record(
+        line=(
+            f"#{item_number}: protocol violation - labeled {label}"
+            " without the structured comment"
+        ),
+        text=(
+            f"{session_label}: item #{item_number} carries {label} but"
+            " no comment was posted since the session started - the"
+            " label alone is not an escalation"
+        ),
+    )
+
+
+def verify_claimed_escalations(
+    *,
+    repository_slug: str,
+    claimed_keys: set[tuple[str, int]],
+    session_started_at: str,
+    session_label: str,
+    journal: NightJournal,
+) -> None:
+    """Run the escalation-evidence check on every item a session claimed."""
+    for _kind, claimed_number in sorted(claimed_keys):
+        verify_escalation_evidence(
+            repository_slug=repository_slug,
+            item_number=claimed_number,
+            session_started_at=session_started_at,
+            session_label=session_label,
+            journal=journal,
+        )
+
+
 def load_prompt_template(*, template_path: str) -> str:
     """Load a versioned night-session prompt (ADR-0007); missing fails closed."""
     resolved_path = REPOSITORY_ROOT / template_path
@@ -498,9 +659,17 @@ def build_session_command(
     maximum_session_turns: int,
     session_time_limit_seconds: int,
 ) -> list[str]:
-    """Build the headless session command: text output, bounded budget."""
+    """Build the headless session command: trusted, text output, bounded.
+
+    ``--trust`` is the documented scripting pattern: programmatic mode
+    never prompts for trust, so without the flag a fresh clone would
+    run every session with the project's ``.vibe/`` profile silently
+    ignored. The trust is temporary - this invocation only - which is
+    exactly the blast radius an unattended session should have.
+    """
     return [
         DEVELOPER_CLI_COMMAND,
+        SESSION_TRUST_FLAG,
         "--prompt-file",
         str(prompt_path),
         "--output",
@@ -732,6 +901,7 @@ def run_explicit_directive(
             encoding="utf-8",
         )
         journal.log(text=f"issue #{issue_number} prompt: {prompt_path}")
+        session_started_at = datetime.now(UTC).isoformat()
         exit_code, elapsed_seconds = run_developer_session(
             prompt_path=prompt_path,
             maximum_session_turns=arguments.max_turns,
@@ -760,6 +930,13 @@ def run_explicit_directive(
                 f"issue #{issue_number}: session exit {exit_code}"
                 f" after {format_duration(seconds=elapsed_seconds)}"
             ),
+        )
+        verify_escalation_evidence(
+            repository_slug=repository_slug,
+            item_number=issue_number,
+            session_started_at=session_started_at,
+            session_label=f"issue #{issue_number}",
+            journal=journal,
         )
 
 
@@ -824,6 +1001,7 @@ def run_auto_discovered_sessions(
             encoding="utf-8",
         )
         journal.log(text=f"session {sessions_started + 1} prompt: {prompt_path}")
+        session_started_at = datetime.now(UTC).isoformat()
         exit_code, elapsed_seconds = run_developer_session(
             prompt_path=prompt_path,
             maximum_session_turns=arguments.max_turns,
@@ -845,9 +1023,10 @@ def run_auto_discovered_sessions(
         )
         candidate_keys = auto_candidate_keys(issues=issues, pull_requests=pull_requests)
         fresh_keys = auto_candidate_keys(issues=fresh_issues, pull_requests=fresh_pull_requests)
+        claimed_keys = candidate_keys - fresh_keys
         claimed_items = describe_claimed_items(
             repository_slug=repository_slug,
-            keys=candidate_keys - fresh_keys,
+            keys=claimed_keys,
         )
         claimed_note = f" (claimed: {', '.join(claimed_items)})" if claimed_items else ""
         print(
@@ -863,6 +1042,13 @@ def run_auto_discovered_sessions(
                 f"session {sessions_started}: exit {exit_code}"
                 f" after {format_duration(seconds=elapsed_seconds)}{claimed_note}"
             ),
+        )
+        verify_claimed_escalations(
+            repository_slug=repository_slug,
+            claimed_keys=claimed_keys,
+            session_started_at=session_started_at,
+            session_label=f"session {sessions_started}",
+            journal=journal,
         )
         if candidate_keys.issubset(fresh_keys):
             # No item was claimed and none disappeared: the next session
