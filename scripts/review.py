@@ -22,8 +22,20 @@ with issue #N" claim must name a closed item - a violated or
 unverifiable claim is one BLOCKING finding in the aggregated report,
 fail closed, whatever the commits look like (issue #20).
 
+After the per-commit sessions, the walk closes with one composition
+pass (engineering rule H5): one final isolated session sees the whole
+sequence - the commit walk, every per-commit finding, and the whole
+base-to-head diff - and judges what one-commit isolation cannot: the
+goal at the head state, one commit undoing another, the
+pull-request-level checklist items. It may supersede a per-commit
+finding the head dissolves: the supersession cites its head evidence,
+the finding stays on the record and stops counting toward the merge
+gate, and a supersession the walk cannot resolve is a warning under
+which the finding stands - fail closed (issue #50).
+
 Every count is recomputed locally (never trusted from a session);
-the aggregated report (one section per commit, plus totals) is what
+the aggregated report (one section per commit, the composition pass,
+and totals) is what
 the merge driver gates on, bound to this pull request and this head
 by ``.review/review-context.json`` (ADR-0005) AND by the binding the
 report payload itself carries - ``pr_number`` and ``head_sha``
@@ -31,7 +43,8 @@ written with the counts, at aggregation time, so a binding exists
 exactly when a verdict does (issue #41). The posted comment declares
 the reviewed head in a line the merge driver reads back: the record
 on the pull request, not the local directory, gates the merge.
-A comment with one block per commit is posted on the pull request -
+A comment with one block per commit and one for the composition pass
+is posted on the pull request -
 a posting failure warns and never masks the verdict, but a merge
 with no posted report covering the current head is refused.
 The reviewer's model is routed per
@@ -52,7 +65,7 @@ import fnmatch
 import json
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from scripts import session
@@ -90,6 +103,9 @@ PATH_LIKE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]{1,12}$")
 LANDED_CLAIM_RE = re.compile(r"land(?:s|ed)? with issue #(\d+)", re.IGNORECASE)
 GOAL_EVIDENCE_FILE = "pull-request-goal.md"
 GOAL_FINDING_RULE = "evidence-truthfulness (issue #20)"
+COMPOSITION_BUNDLE_FILE_NAME = "composition-bundle.md"
+COMPOSITION_SECTION_TITLE = "COMMIT WALK AND PER-COMMIT FINDINGS"
+COMPOSITION_SECTION_LABEL = "Composition pass over the commit walk (H5)"
 SHORT_SHA_LENGTH = 12
 EXIT_CODE_FAILURE = EXIT_CODE_CRITERIA_UNMET  # local alias: a bundle component is missing
 EXIT_CODE_PRECONDITIONS_UNMET = 3  # the review never started: not a verdict, not an attempt
@@ -103,6 +119,19 @@ class CommitReview:
     subject: str
     findings: list[session.ReviewFinding]
     counts: dict[session.FindingSeverity, int]
+
+
+@dataclass(frozen=True)
+class CommitWalkEntry:
+    """One commit of the walk, as the composition pass sees it.
+
+    ``message`` is the full commit message: the composition session
+    reads the whole sequence of stated intents, not isolated subjects.
+    """
+
+    sha: str
+    subject: str
+    message: str
 
 
 def read_text_file(*, path: Path) -> str:
@@ -129,6 +158,7 @@ def render_bundle(
     description_text: str,
     decisions: Sequence[tuple[str, str]],
     commit_section: str | None = None,
+    commit_section_title: str = "COMMIT UNDER REVIEW",
 ) -> str:
     """Assemble the bundle sections in a fixed, deterministic order."""
     sections: list[str] = []
@@ -141,7 +171,7 @@ def render_bundle(
         sections.append(f"## DECISION - {decision_title}\n\n{decision_content}")
     sections.append(f"## PULL REQUEST GOAL\n\n{description_text}")
     if commit_section is not None:
-        sections.append(f"## COMMIT UNDER REVIEW\n\n{commit_section}")
+        sections.append(f"## {commit_section_title}\n\n{commit_section}")
     sections.append(f"## DIFF UNDER REVIEW\n\n{diff_text}")
     return SECTION_SEPARATOR.join(sections)
 
@@ -389,21 +419,148 @@ def build_commit_bundle(
     )
 
 
+def render_walk_section(
+    *,
+    walk: Sequence[CommitWalkEntry],
+    commit_reviews: Sequence[CommitReview],
+) -> str:
+    """Render the commit walk with each commit's per-commit findings.
+
+    The composition session reads the sequence oldest first, with
+    every per-commit finding indexed - the index is what a
+    supersession cites, so it must match the finding's position in the
+    session's own answer, exactly as the driver received it.
+    """
+    reviews_by_sha = {commit_review.sha: commit_review for commit_review in commit_reviews}
+    walk_blocks: list[str] = []
+    for entry in walk:
+        block_parts = [f"Commit {entry.sha}", "", entry.message, ""]
+        commit_review = reviews_by_sha.get(entry.sha)
+        findings = commit_review.findings if commit_review is not None else []
+        if findings:
+            for finding_index, finding in enumerate(findings):
+                block_parts.append(
+                    f"- finding {finding_index}: [{finding.severity.value}]"
+                    f" {finding.file}:{finding.line} - {finding.rule} - {finding.evidence}"
+                )
+        else:
+            block_parts.append("- (no per-commit findings)")
+        walk_blocks.append("\n".join(block_parts))
+    return "\n\n".join(walk_blocks)
+
+
+def build_composition_bundle(
+    *,
+    goal_text: str,
+    walk: Sequence[CommitWalkEntry],
+    commit_reviews: Sequence[CommitReview],
+    full_diff_text: str,
+    decisions: Sequence[tuple[str, str]],
+) -> str:
+    """Build the composition pass bundle (issue #50).
+
+    Same corpus as a per-commit bundle, but the commit section is the
+    whole walk with the per-commit findings, and the diff is the whole
+    base-to-head diff: the one session that sees the sequence.
+    """
+    commit_section = render_walk_section(walk=walk, commit_reviews=commit_reviews)
+    return render_bundle(
+        diff_text=full_diff_text,
+        description_text=goal_text,
+        decisions=decisions,
+        commit_section=commit_section,
+        commit_section_title=COMPOSITION_SECTION_TITLE,
+    )
+
+
+def apply_supersessions(
+    *,
+    commit_reviews: Sequence[CommitReview],
+    supersessions: Sequence[session.Supersession],
+) -> tuple[list[CommitReview], int]:
+    """Resolve every supersession against the walk; fail closed.
+
+    A supersession names (commit full SHA, finding index); one that
+    cannot be resolved - an unknown commit, an out-of-range index -
+    prints a warning and the finding stands. The first supersession
+    for a given finding wins; a duplicate warns and changes nothing.
+    Returns the rebuilt reviews - superseded findings annotated, their
+    counts recomputed standing - and the number of findings
+    superseded (issue #50).
+    """
+    superseded_evidence_by_key: dict[tuple[str, int], str] = {}
+    findings_by_sha = {
+        commit_review.sha: commit_review.findings for commit_review in commit_reviews
+    }
+    for supersession in supersessions:
+        commit_findings = findings_by_sha.get(supersession.commit)
+        if commit_findings is None:
+            print(
+                f"Warning: a supersession names commit {supersession.commit},"
+                " which the walk does not carry - the finding stands."
+            )
+            continue
+        if not 0 <= supersession.finding_index < len(commit_findings):
+            print(
+                f"Warning: a supersession names finding {supersession.finding_index}"
+                f" of commit {supersession.commit[:SHORT_SHA_LENGTH]}, which"
+                f" reported {len(commit_findings)} finding(s) - the finding stands."
+            )
+            continue
+        key = (supersession.commit, supersession.finding_index)
+        if key in superseded_evidence_by_key:
+            print(
+                f"Warning: finding {supersession.finding_index} of commit"
+                f" {supersession.commit[:SHORT_SHA_LENGTH]} is superseded twice"
+                " - the first supersession wins."
+            )
+            continue
+        superseded_evidence_by_key[key] = supersession.evidence
+    rebuilt_reviews: list[CommitReview] = []
+    superseded_count = 0
+    for commit_review in commit_reviews:
+        rebuilt_findings: list[session.ReviewFinding] = []
+        for finding_index, finding in enumerate(commit_review.findings):
+            superseded_evidence = superseded_evidence_by_key.get(
+                (commit_review.sha, finding_index)
+            )
+            if superseded_evidence is None:
+                rebuilt_findings.append(finding)
+            else:
+                rebuilt_findings.append(
+                    replace(finding, superseded_evidence=superseded_evidence)
+                )
+                superseded_count += 1
+        rebuilt_reviews.append(
+            CommitReview(
+                sha=commit_review.sha,
+                subject=commit_review.subject,
+                findings=rebuilt_findings,
+                counts=session.count_standing_by_severity(findings=rebuilt_findings),
+            )
+        )
+    return rebuilt_reviews, superseded_count
+
+
 def finding_payload(*, finding: session.ReviewFinding) -> dict[str, object]:
     """Render one finding as plain JSON data."""
-    return {
+    payload: dict[str, object] = {
         "severity": finding.severity.value,
         "file": finding.file,
         "line": finding.line,
         "rule": finding.rule,
         "evidence": finding.evidence,
     }
+    if finding.superseded_evidence is not None:
+        payload["superseded_evidence"] = finding.superseded_evidence
+    return payload
 
 
 def render_report_payload(
     *,
     commit_reviews: Sequence[CommitReview],
     goal_findings: Sequence[session.ReviewFinding],
+    composition_findings: Sequence[session.ReviewFinding],
     reviewer_model: str,
     pull_request_number: int,
     head_sha: str,
@@ -415,16 +572,35 @@ def render_report_payload(
     counts, at aggregation time, so a binding exists exactly when a
     verdict does - a review run that dies mid-loop can never leave a
     fresh binding beside a stale report.
+
+    The totals count only what stands at the head (issue #50): a
+    superseded per-commit finding stays listed, with its superseding
+    evidence, and leaves every gate count. The composition findings
+    count at their own severity.
     """
-    all_findings = [
-        finding for commit_review in commit_reviews for finding in commit_review.findings
-    ] + list(goal_findings)
+    standing_findings = [
+        finding
+        for commit_review in commit_reviews
+        for finding in commit_review.findings
+        if finding.superseded_evidence is None
+    ]
+    all_findings = standing_findings + list(goal_findings) + list(composition_findings)
     total_counts = session.count_by_severity(findings=all_findings)
+    superseded_count = sum(
+        1
+        for commit_review in commit_reviews
+        for finding in commit_review.findings
+        if finding.superseded_evidence is not None
+    )
     return {
         "goal_findings": [finding_payload(finding=finding) for finding in goal_findings],
+        "composition_findings": [
+            finding_payload(finding=finding) for finding in composition_findings
+        ],
         "reviewer_model": reviewer_model,
         "pr_number": pull_request_number,
         "head_sha": head_sha,
+        "superseded_count": superseded_count,
         "commits": [
             {
                 "sha": commit_review.sha,
@@ -448,6 +624,7 @@ def render_review_comment(
     *,
     commit_reviews: Sequence[CommitReview],
     goal_findings: Sequence[session.ReviewFinding],
+    composition_findings: Sequence[session.ReviewFinding],
     reviewer_model: str,
     profile_note: str,
     pull_request_number: int,
@@ -458,12 +635,25 @@ def render_review_comment(
     The header line names the pull request and the exact head this
     report covers (issue #41); the merge driver reads that line back,
     so the record it audits and the head it merges are one and the
-    same. Local files alone never gate a merge.
+    same. Local files alone never gate a merge. The comment closes
+    with the composition pass section (H5, issue #50) - always
+    rendered, even at zero findings, so a report with no composition
+    section is a stale one.
     """
-    all_findings = [
-        finding for commit_review in commit_reviews for finding in commit_review.findings
-    ] + list(goal_findings)
+    standing_findings = [
+        finding
+        for commit_review in commit_reviews
+        for finding in commit_review.findings
+        if finding.superseded_evidence is None
+    ]
+    all_findings = standing_findings + list(goal_findings) + list(composition_findings)
     total_counts = session.count_by_severity(findings=all_findings)
+    superseded_count = sum(
+        1
+        for commit_review in commit_reviews
+        for finding in commit_review.findings
+        if finding.superseded_evidence is not None
+    )
     comment_parts: list[str] = []
     comment_parts.append("## Reviewer agent report")
     comment_parts.append("")
@@ -475,9 +665,11 @@ def render_review_comment(
     comment_parts.append("")
     comment_parts.append(
         f"{len(commit_reviews)} commit(s) reviewed, each by one isolated"
-        f" reviewer session: **BLOCKING** {total_counts[session.FindingSeverity.BLOCKING]},"
+        " reviewer session, plus one composition pass over the walk:"
+        f" **BLOCKING** {total_counts[session.FindingSeverity.BLOCKING]},"
         f" **TO-FIX** {total_counts[session.FindingSeverity.TO_FIX]},"
-        f" **SUGGESTION** {total_counts[session.FindingSeverity.SUGGESTION]}."
+        f" **SUGGESTION** {total_counts[session.FindingSeverity.SUGGESTION]},"
+        f" {superseded_count} finding(s) superseded at head."
     )
     if goal_findings:
         comment_parts.append("")
@@ -499,6 +691,14 @@ def render_review_comment(
                 counts=commit_review.counts,
             )
         )
+    comment_parts.append("")
+    comment_parts.append(
+        session.render_commit_section(
+            commit_label=COMPOSITION_SECTION_LABEL,
+            findings=composition_findings,
+            counts=session.count_by_severity(findings=composition_findings),
+        )
+    )
     comment_parts.append("")
     comment_parts.append(
         "The reviewer never merges and never modifies code (ADR-0006)."
@@ -571,8 +771,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     """Register the review subcommand."""
     subparser = subparsers.add_parser(
         "review",
-        help="Run the per-commit local review of one pull request (ADR-0006).",
-        description="Run the per-commit local review of one pull request (ADR-0006).",
+        help="Run the per-commit local review and its composition pass (ADR-0006).",
+        description="Run the per-commit local review and its composition pass (ADR-0006).",
     )
     subparser.add_argument(
         "--pr-number",
@@ -652,11 +852,21 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         f" (model `{reviewer_model or 'the CLI default'}`, profile {profile_note})."
     )
     commit_reviews: list[CommitReview] = []
+    walk: list[CommitWalkEntry] = []
     for commit_index, commit_sha in enumerate(commit_shas, start=1):
+        commit_subject_text = commit_subject(commit_sha=commit_sha)
+        commit_message_text = commit_message(commit_sha=commit_sha)
+        walk.append(
+            CommitWalkEntry(
+                sha=commit_sha,
+                subject=commit_subject_text,
+                message=commit_message_text,
+            )
+        )
         bundle_text = build_commit_bundle(
             goal_text=goal_text,
             commit_sha=commit_sha,
-            commit_message_text=commit_message(commit_sha=commit_sha),
+            commit_message_text=commit_message_text,
             commit_diff_text=commit_diff(commit_sha=commit_sha),
             decisions=decisions,
         )
@@ -679,7 +889,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         commit_reviews.append(
             CommitReview(
                 sha=commit_sha,
-                subject=commit_subject(commit_sha=commit_sha),
+                subject=commit_subject_text,
                 findings=findings,
                 counts=counts,
             )
@@ -690,11 +900,50 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             f" {counts[session.FindingSeverity.TO_FIX]} TO-FIX,"
             f" {counts[session.FindingSeverity.SUGGESTION]} SUGGESTION."
         )
+    full_diff_text = run_git(arguments=["diff", "--no-color", f"origin/{base_ref}..HEAD"])
+    composition_bundle_path = REVIEW_DIRECTORY / COMPOSITION_BUNDLE_FILE_NAME
+    composition_bundle_path.write_text(
+        build_composition_bundle(
+            goal_text=goal_text,
+            walk=walk,
+            commit_reviews=commit_reviews,
+            full_diff_text=full_diff_text,
+            decisions=decisions,
+        ),
+        encoding="utf-8",
+    )
+    composition_answer_text = session.run_composition_session(
+        model_name=reviewer_model,
+        bundle_path=composition_bundle_path,
+    )
+    try:
+        composition_findings, supersessions = session.evaluate_composition_answer(
+            answer_text=composition_answer_text
+        )
+    except session.ReviewProtocolError as protocol_error:
+        print(
+            "Error: the composition answer violated the contract:"
+            f" {protocol_error}",
+            file=sys.stderr,
+        )
+        return EXIT_CODE_PROTOCOL_FAILURE
+    commit_reviews, superseded_count = apply_supersessions(
+        commit_reviews=commit_reviews,
+        supersessions=supersessions,
+    )
+    composition_counts = session.count_by_severity(findings=composition_findings)
+    print(
+        f"Composition pass: {composition_counts[session.FindingSeverity.BLOCKING]} BLOCKING,"
+        f" {composition_counts[session.FindingSeverity.TO_FIX]} TO-FIX,"
+        f" {composition_counts[session.FindingSeverity.SUGGESTION]} SUGGESTION,"
+        f" {superseded_count} finding(s) superseded at head."
+    )
     (REVIEW_DIRECTORY / "review-report.json").write_text(
         json.dumps(
             render_report_payload(
                 commit_reviews=commit_reviews,
                 goal_findings=goal_findings,
+                composition_findings=composition_findings,
                 reviewer_model=reviewer_model,
                 pull_request_number=arguments.pr_number,
                 head_sha=head_sha,
@@ -707,6 +956,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         render_review_comment(
             commit_reviews=commit_reviews,
             goal_findings=goal_findings,
+            composition_findings=composition_findings,
             reviewer_model=reviewer_model,
             profile_note=profile_note,
             pull_request_number=arguments.pr_number,
@@ -718,9 +968,13 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         pull_request_number=arguments.pr_number,
         review_directory=REVIEW_DIRECTORY,
     )
-    all_findings = [
-        finding for commit_review in commit_reviews for finding in commit_review.findings
-    ] + list(goal_findings)
+    standing_findings = [
+        finding
+        for commit_review in commit_reviews
+        for finding in commit_review.findings
+        if finding.superseded_evidence is None
+    ]
+    all_findings = standing_findings + list(goal_findings) + list(composition_findings)
     if session.count_by_severity(findings=all_findings)[session.FindingSeverity.BLOCKING] > 0:
         return EXIT_CODE_CRITERIA_UNMET
     return EXIT_CODE_SUCCESS
