@@ -1,4 +1,4 @@
-"""Tests for the merge probe scripts/probe.py (ADR-0008 N5, H5)."""
+"""Tests for the merge probe scripts/probe.py (ADR-0008 N5, H5; R8)."""
 
 import argparse
 import subprocess
@@ -40,6 +40,62 @@ def test_resolve_commit_refuses_an_unresolvable_ref(monkeypatch: pytest.MonkeyPa
     with pytest.raises(SystemExit) as exit_information:
         probe.resolve_commit(commitish="origin/nowhere")
     assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
+
+
+def test_commit_changed_lines_sums_numstat_and_skips_binary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changed lines are additions plus deletions; binary dashes carry none."""
+    numstat_output = "1073\t0\tscripts/day.py\n-\t-\tassets/logo.png\n7\t3\tscripts/labels.py\n"
+    monkeypatch.setattr(probe, "run_git", lambda *, arguments: numstat_output)
+    assert probe.commit_changed_lines(commit="aaa") == 1083
+
+
+def test_declares_size_exception_reads_the_trailer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A trailer with a reason declares the exception; prose does not."""
+    messages = {
+        "declared": "feat: one idea\n\nSize-Exception: one indivisible driver.\n",
+        "reasonless": "feat: one idea\n\nSize-Exception:\n",
+        "prose": "feat: one idea\n\nA big commit for a big reason.\n",
+    }
+    monkeypatch.setattr(probe, "run_git", lambda *, arguments: messages[arguments[-1]])
+    assert probe.declares_size_exception(commit="declared") is True
+    assert probe.declares_size_exception(commit="reasonless") is False
+    assert probe.declares_size_exception(commit="prose") is False
+
+
+def test_check_commit_size_passes_a_commit_within_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A commit at or under the budget is not the gate's business."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: probe.SIZE_BUDGET_LINES)
+    probe.check_commit_size(commit="aaa")
+
+
+def test_check_commit_size_allows_a_declared_exception(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An oversized commit with a declared trailer passes the gate."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 1543)
+    monkeypatch.setattr(probe, "declares_size_exception", lambda *, commit: True)
+    monkeypatch.setattr(probe, "commit_subject", lambda *, commit: "feat: a driver")
+    probe.check_commit_size(commit="aaa")
+    assert "declared Size-Exception: allowed" in capsys.readouterr().out
+
+
+def test_check_commit_size_refuses_an_undeclared_oversized_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An oversized commit without a trailer is refused before any review."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 1543)
+    monkeypatch.setattr(probe, "declares_size_exception", lambda *, commit: False)
+    monkeypatch.setattr(probe, "commit_subject", lambda *, commit: "feat: a driver")
+    with pytest.raises(SystemExit) as exit_information:
+        probe.check_commit_size(commit="aaa")
+    assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
+    assert "re-split the history" in capsys.readouterr().err
 
 
 def test_probe_single_commit_passes_when_every_front_is_green(
@@ -126,6 +182,7 @@ def test_run_returns_success_when_every_commit_is_green(
     monkeypatch.setattr(probe, "ensure_clean_work_tree", fake_ensure_clean_work_tree)
     monkeypatch.setattr(probe, "resolve_commit", lambda *, commitish: "sha")
     monkeypatch.setattr(probe, "list_commits", lambda *, base_commit, head_commit: ["aaa"])
+    monkeypatch.setattr(probe, "check_commit_size", lambda *, commit: None)
     monkeypatch.setattr(probe, "prepare_worktree", fake_prepare_worktree)
     monkeypatch.setattr(probe, "replay_onto_base", fake_replay_onto_base)
     monkeypatch.setattr(probe, "replayed_commits", fake_replayed_commits)
@@ -155,6 +212,7 @@ def test_run_refuses_when_a_commit_is_red(monkeypatch: pytest.MonkeyPatch, tmp_p
     monkeypatch.setattr(probe, "ensure_clean_work_tree", lambda: None)
     monkeypatch.setattr(probe, "resolve_commit", lambda *, commitish: "sha")
     monkeypatch.setattr(probe, "list_commits", lambda *, base_commit, head_commit: ["aaa"])
+    monkeypatch.setattr(probe, "check_commit_size", lambda *, commit: None)
     monkeypatch.setattr(probe, "prepare_worktree", fake_prepare_worktree)
     monkeypatch.setattr(probe, "replay_onto_base", lambda *, context, base_commit: None)
     monkeypatch.setattr(probe, "replayed_commits", fake_replayed_commits)
@@ -162,6 +220,32 @@ def test_run_refuses_when_a_commit_is_red(monkeypatch: pytest.MonkeyPatch, tmp_p
     monkeypatch.setattr(probe, "cleanup_worktree", lambda *, context: None)
     arguments = argparse.Namespace(base_ref="origin/daily")
     assert probe.run(arguments=arguments) == EXIT_CODE_CRITERIA_UNMET
+
+
+def test_run_refuses_an_oversized_commit_before_the_worktree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The size gate fires before any replay; no worktree is prepared."""
+
+    calls: list[str] = []
+
+    def fake_prepare_worktree(*, head_commit: str) -> probe.WorktreeContext:
+        calls.append("prepare")
+        raise AssertionError("the size gate must fire before the worktree")
+
+    monkeypatch.setattr(probe, "ensure_clean_work_tree", lambda: None)
+    monkeypatch.setattr(probe, "resolve_commit", lambda *, commitish: "sha")
+    monkeypatch.setattr(probe, "list_commits", lambda *, base_commit, head_commit: ["aaa"])
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 1543)
+    monkeypatch.setattr(probe, "declares_size_exception", lambda *, commit: False)
+    monkeypatch.setattr(probe, "commit_subject", lambda *, commit: "feat: a driver")
+    monkeypatch.setattr(probe, "prepare_worktree", fake_prepare_worktree)
+    monkeypatch.setattr(probe, "cleanup_worktree", lambda *, context: None)
+    arguments = argparse.Namespace(base_ref="origin/daily")
+    with pytest.raises(SystemExit) as exit_information:
+        probe.run(arguments=arguments)
+    assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
+    assert calls == []
 
 
 def test_run_refuses_a_head_at_the_base(monkeypatch: pytest.MonkeyPatch) -> None:
