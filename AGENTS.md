@@ -135,6 +135,13 @@ checklist - the full version is `docs/rules.md`. The short version:
 - **HTTP APIs**: REST with best practices - resource URLs, standard
   verbs, truthful status codes, typed error payloads, pagination,
   contract document kept with the code.
+- **One shell command per invocation** - never chain steps whose
+  failure the chain would mask (`a && b`, `a; b`, `a || b`): each
+  step's exit code is a detection point, read it before running the
+  next step (engineering-rules D5). Set the working directory through
+  the invocation's own mechanism, never `cd X && cmd`. A compound
+  runs only where every step keeps its own detection point: a script
+  with `set -euo pipefail` and explicit per-step exit checks.
 
 ## Budgets and blocking
 
