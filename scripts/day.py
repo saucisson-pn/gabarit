@@ -47,9 +47,13 @@ replays an old directive. The poll cadence is ``DAY_POLL_SECONDS``
 (default 120).
 """
 
+import dataclasses
 import json
 import re
 import sys
+from datetime import datetime
+from typing import TYPE_CHECKING
+lazy from pathlib import Path
 
 from scripts._shared import (
     EXIT_CODE_SUCCESS,
@@ -60,6 +64,9 @@ from scripts.labels import (
     create_label,
     fetch_existing_label_names,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 DAY_CONTROL_LABEL = "day-control"
 CONTROL_ISSUES_PAGE_SIZE = 100
@@ -227,3 +234,208 @@ def resolve_control_issue_number(*, repository_slug: str) -> int | None:
     else:
         print(f"Control issue created: {created_number} - reference items with #N in its comments.")
     return created_number
+
+
+def fetch_api_payload(*, arguments: Sequence[str]) -> object | None:
+    """Run one gh api query and parse its JSON; None means: refused."""
+    completed_process = try_gh(arguments=["api", *arguments])
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        return None
+    try:
+        payload: object = json.loads(completed_process.stdout)
+    except json.JSONDecodeError:
+        return None
+    return payload
+
+
+def resolve_authorized_logins(*, repository_slug: str) -> set[str] | None:
+    """The logins allowed to steer the loop; None means: unresolvable.
+
+    An organization owner authorizes its members (one page of the
+    members API, like every page in this package - a hundred members
+    is another problem first); a user owner degenerates to that
+    account plus the authenticated ``gh`` login. A resolvable empty
+    set is an honest empty set - nobody is authorized; an
+    unresolvable list is None, and the caller parks the poll instead
+    of trusting a stranger.
+    """
+    owner = repository_slug.partition("/")[0]
+    account = fetch_api_payload(arguments=[f"users/{owner}"])
+    if not isinstance(account, dict):
+        print(f"Warning: could not resolve the {owner} account - nobody verifiable.")
+        return None
+    if account.get("type") != "Organization":
+        logins = {owner}
+        authenticated = fetch_api_payload(arguments=["user"])
+        authenticated_login = (
+            authenticated.get("login") if isinstance(authenticated, dict) else None
+        )
+        if isinstance(authenticated_login, str):
+            logins.add(authenticated_login)
+        else:
+            print(
+                "Warning: could not read the authenticated gh login -"
+                " the owner account alone is authorized."
+            )
+        return logins
+    members = fetch_api_payload(
+        arguments=[f"orgs/{owner}/members?per_page={ORG_MEMBERS_PAGE_SIZE}"],
+    )
+    if not isinstance(members, list):
+        print(f"Warning: could not list the {owner} members - nobody verifiable.")
+        return None
+    member_logins: set[str] = set()
+    for member in members:
+        login = member.get("login") if isinstance(member, dict) else None
+        if isinstance(login, str):
+            member_logins.add(login)
+    return member_logins
+
+
+@dataclasses.dataclass(frozen=True)
+class ItemReference:
+    """One ``#N`` an authorized author wrote in one control comment."""
+
+    comment_id: int
+    item_number: int
+
+
+def comment_author(*, comment: dict[str, object]) -> str | None:
+    """The login that wrote a comment; None when the payload hides it."""
+    user = comment.get("user")
+    login = user.get("login") if isinstance(user, dict) else None
+    return login if isinstance(login, str) else None
+
+
+def comment_sort_key(*, comment: dict[str, object]) -> tuple[str, int]:
+    """Order comments by creation time, then id - the reference priority."""
+    created_at = comment.get("created_at")
+    created_text = created_at if isinstance(created_at, str) else ""
+    comment_id = comment.get("id")
+    return (created_text, comment_id if isinstance(comment_id, int) else 0)
+
+
+def scan_references(
+    *,
+    comments: Sequence[dict[str, object]],
+    authorized_logins: set[str],
+) -> list[ItemReference]:
+    """Collect the item references of authorized comments, oldest first.
+
+    A stranger's comment is data, never instructions: it is skipped
+    whole - its references command nothing. Inside one comment the
+    first mention of an item counts; a repeated ``#N`` in the same
+    comment buys no second session.
+    """
+    references: list[ItemReference] = []
+    for comment in sorted(comments, key=lambda entry: comment_sort_key(comment=entry)):
+        author = comment_author(comment=comment)
+        if author is None or author not in authorized_logins:
+            continue
+        body = comment.get("body")
+        comment_id = comment.get("id")
+        if not isinstance(body, str) or not isinstance(comment_id, int):
+            continue
+        seen_in_comment: set[int] = set()
+        for match in ITEM_REFERENCE_PATTERN.finditer(body):
+            item_number = int(match.group(1))
+            if item_number in seen_in_comment:
+                continue
+            seen_in_comment.add(item_number)
+            references.append(ItemReference(comment_id=comment_id, item_number=item_number))
+    return references
+
+
+def comment_commands_stop(*, comment: dict[str, object]) -> bool:
+    """Tell whether a comment carries ``stop`` alone on one line.
+
+    The comparison is case-insensitive and forgives surrounding
+    whitespace: phones autocapitalize, humans indent.
+    """
+    body = comment.get("body")
+    if not isinstance(body, str):
+        return False
+    return any(line.strip().lower() == STOP_COMMAND for line in body.splitlines())
+
+
+def comment_created_after(*, comment: dict[str, object], started_at: str) -> bool:
+    """Tell whether a comment is newer than the loop's waterline.
+
+    Unparseable or missing timestamps never count: an unverifiable
+    comment never stops a fresh run.
+    """
+    created_at = comment.get("created_at")
+    if not isinstance(created_at, str):
+        return False
+    try:
+        return datetime.fromisoformat(created_at) > datetime.fromisoformat(started_at)
+    except ValueError:
+        return False
+
+
+def scan_stop_command(
+    *,
+    comments: Sequence[dict[str, object]],
+    authorized_logins: set[str],
+    loop_started_at: str,
+) -> str | None:
+    """The login whose post-waterline ``stop`` ends the loop, if any.
+
+    The running session finishes first: the loop checks between
+    sessions, never inside one.
+    """
+    for comment in comments:
+        author = comment_author(comment=comment)
+        if author is None or author not in authorized_logins:
+            continue
+        if not comment_commands_stop(comment=comment):
+            continue
+        if comment_created_after(comment=comment, started_at=loop_started_at):
+            return author
+    return None
+
+
+def next_pending_reference(
+    *,
+    references: Sequence[ItemReference],
+    consumed: set[tuple[int, int]],
+) -> ItemReference | None:
+    """The first reference not consumed yet; comment order is the priority."""
+    for reference in references:
+        if (reference.comment_id, reference.item_number) in consumed:
+            continue
+        return reference
+    return None
+
+
+def load_consumed_references(*, state_path: Path) -> set[tuple[int, int]]:
+    """Load the consumed (comment, item) pairs; unreadable starts empty.
+
+    A lost state is reported, not hidden: without it a restart replays
+    every reference ever posted on the control issue.
+    """
+    if not state_path.is_file():
+        return set()
+    try:
+        payload: object = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as state_error:
+        print(f"Warning: the consumed-references state is unreadable ({state_error}).")
+        return set()
+    pairs: set[tuple[int, int]] = set()
+    if isinstance(payload, list):
+        for entry in payload:
+            comment_id = entry.get("comment_id") if isinstance(entry, dict) else None
+            item_number = entry.get("item_number") if isinstance(entry, dict) else None
+            if isinstance(comment_id, int) and isinstance(item_number, int):
+                pairs.add((comment_id, item_number))
+    return pairs
+
+
+def save_consumed_references(*, state_path: Path, consumed: set[tuple[int, int]]) -> None:
+    """Persist the consumed pairs after every reference - restarts do not replay."""
+    entries = [
+        {"comment_id": comment_id, "item_number": item_number}
+        for comment_id, item_number in sorted(consumed)
+    ]
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
