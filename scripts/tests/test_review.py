@@ -195,6 +195,7 @@ def test_render_report_payload_counts_goal_findings_as_blocking() -> None:
     payload = review.render_report_payload(
         commit_reviews=[_empty_commit_review()],
         goal_findings=[_blocking_goal_finding()],
+        composition_findings=[],
         reviewer_model="large",
         pull_request_number=41,
         head_sha="abc123",
@@ -216,6 +217,7 @@ def test_render_report_payload_carries_its_own_binding() -> None:
     payload = review.render_report_payload(
         commit_reviews=[],
         goal_findings=[],
+        composition_findings=[],
         reviewer_model="large",
         pull_request_number=41,
         head_sha="abc123def456",
@@ -229,6 +231,7 @@ def test_render_review_comment_renders_the_goal_evidence_section() -> None:
     comment = review.render_review_comment(
         commit_reviews=[_empty_commit_review()],
         goal_findings=[_blocking_goal_finding()],
+        composition_findings=[],
         reviewer_model="large",
         profile_note="core",
         pull_request_number=41,
@@ -243,6 +246,7 @@ def test_render_review_comment_declares_the_reviewed_head() -> None:
     comment = review.render_review_comment(
         commit_reviews=[],
         goal_findings=[],
+        composition_findings=[],
         reviewer_model="large",
         profile_note="core",
         pull_request_number=41,
@@ -325,9 +329,281 @@ def test_render_review_comment_names_the_reviewing_model() -> None:
     comment = review.render_review_comment(
         commit_reviews=[],
         goal_findings=[],
+        composition_findings=[],
         reviewer_model="small",
         profile_note="mechanical",
         pull_request_number=41,
         head_sha="abc123",
     )
     assert "Reviewer model: `small` (profile: mechanical)." in comment
+
+
+def _walk_entry(sha: str, subject: str, message: str) -> review.CommitWalkEntry:
+    """One walk entry, oldest first by construction in every caller."""
+    return review.CommitWalkEntry(sha=sha, subject=subject, message=message)
+
+
+def _finding(
+    *,
+    severity: session.FindingSeverity,
+    rule: str,
+    evidence: str,
+) -> session.ReviewFinding:
+    """One finding at a fixed place, for count and supersession tests."""
+    return session.ReviewFinding(
+        severity=severity,
+        file="scripts/probe.py",
+        line=10,
+        rule=rule,
+        evidence=evidence,
+    )
+
+
+def _commit_review(
+    *, sha: str, subject: str, findings: list[session.ReviewFinding]
+) -> review.CommitReview:
+    """One commit review with recomputed counts, as the driver builds them."""
+    return review.CommitReview(
+        sha=sha,
+        subject=subject,
+        findings=findings,
+        counts=session.count_by_severity(findings=findings),
+    )
+
+
+def test_render_bundle_uses_the_composition_section_title(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The composition bundle labels its section for what it is: the walk."""
+    rules_path = _write_component(tmp_path, name="rules.md", content="RULES")
+    engineering_path = _write_component(
+        tmp_path, name="engineering-rules.md", content="ENGINEERING"
+    )
+    monkeypatch.setattr(review, "RULES_DOCUMENT_PATH", rules_path)
+    monkeypatch.setattr(review, "ENGINEERING_RULES_DOCUMENT_PATH", engineering_path)
+    bundle = review.render_bundle(
+        diff_text="WHOLE DIFF",
+        description_text="GOAL",
+        decisions=[],
+        commit_section="Commit walk",
+        commit_section_title=review.COMPOSITION_SECTION_TITLE,
+    )
+    assert "## COMMIT WALK AND PER-COMMIT FINDINGS\n\nCommit walk" in bundle
+    assert "COMMIT UNDER REVIEW" not in bundle
+
+
+def test_build_composition_bundle_walks_the_sequence_with_indexed_findings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The composition bundle carries the walk, the findings, the whole diff."""
+    rules_path = _write_component(tmp_path, name="rules.md", content="RULES")
+    engineering_path = _write_component(
+        tmp_path, name="engineering-rules.md", content="ENGINEERING"
+    )
+    monkeypatch.setattr(review, "RULES_DOCUMENT_PATH", rules_path)
+    monkeypatch.setattr(review, "ENGINEERING_RULES_DOCUMENT_PATH", engineering_path)
+    sha_one = "1" * 40
+    sha_two = "2" * 40
+    blocking = _finding(
+        severity=session.FindingSeverity.BLOCKING,
+        rule="D5",
+        evidence="An oversized commit.",
+    )
+    expected_walk = (
+        "## COMMIT WALK AND PER-COMMIT FINDINGS\n\n"
+        f"Commit {sha_one}\n\nfeat: one\n\nThe first idea.\n\n"
+        "- finding 0: [BLOCKING] scripts/probe.py:10 - D5"
+        " - An oversized commit.\n\n"
+        f"Commit {sha_two}\n\nfix: two\n\nThe second idea.\n\n"
+        "- (no per-commit findings)"
+    )
+    bundle = review.build_composition_bundle(
+        goal_text="GOAL",
+        walk=[
+            _walk_entry(sha=sha_one, subject="feat: one", message="feat: one\n\nThe first idea."),
+            _walk_entry(sha=sha_two, subject="fix: two", message="fix: two\n\nThe second idea."),
+        ],
+        commit_reviews=[
+            _commit_review(sha=sha_one, subject="feat: one", findings=[blocking]),
+            _commit_review(sha=sha_two, subject="fix: two", findings=[]),
+        ],
+        full_diff_text="WHOLE DIFF",
+        decisions=[],
+    )
+    assert bundle == "\n\n---\n\n".join(
+        [
+            "## RULES AND CHECKLIST\n\nRULES",
+            "## ENGINEERING RULES AND CHECKLIST\n\nENGINEERING",
+            "## PULL REQUEST GOAL\n\nGOAL",
+            expected_walk,
+            "## DIFF UNDER REVIEW\n\nWHOLE DIFF",
+        ]
+    )
+
+
+def test_apply_supersessions_marks_the_finding_and_recounts_standing() -> None:
+    """A resolved supersession annotates the finding and drops it from the counts."""
+    blocking = _finding(
+        severity=session.FindingSeverity.BLOCKING,
+        rule="D5",
+        evidence="An oversized commit.",
+    )
+    supersession = session.Supersession(
+        commit="1" * 40,
+        finding_index=0,
+        evidence="Commit 222222 dissolves it at head.",
+    )
+    rebuilt, superseded_count = review.apply_supersessions(
+        commit_reviews=[_commit_review(sha="1" * 40, subject="feat: one", findings=[blocking])],
+        supersessions=[supersession],
+    )
+    assert superseded_count == 1
+    assert rebuilt[0].findings[0].superseded_evidence == "Commit 222222 dissolves it at head."
+    assert rebuilt[0].counts[session.FindingSeverity.BLOCKING] == 0
+
+
+def test_apply_supersessions_fails_closed_on_an_unresolvable_reference() -> None:
+    """An unknown commit or an out-of-range index warns; the finding stands."""
+    blocking = _finding(
+        severity=session.FindingSeverity.BLOCKING,
+        rule="D5",
+        evidence="An oversized commit.",
+    )
+    unknown_commit = session.Supersession(
+        commit="9" * 40,
+        finding_index=0,
+        evidence="No such commit.",
+    )
+    out_of_range = session.Supersession(
+        commit="1" * 40,
+        finding_index=3,
+        evidence="No such finding.",
+    )
+    rebuilt, superseded_count = review.apply_supersessions(
+        commit_reviews=[_commit_review(sha="1" * 40, subject="feat: one", findings=[blocking])],
+        supersessions=[unknown_commit, out_of_range],
+    )
+    assert superseded_count == 0
+    assert rebuilt[0].findings[0].superseded_evidence is None
+    assert rebuilt[0].counts[session.FindingSeverity.BLOCKING] == 1
+
+
+def test_apply_supersessions_keeps_the_first_supersession() -> None:
+    """A finding superseded twice keeps the first superseding evidence."""
+    blocking = _finding(
+        severity=session.FindingSeverity.BLOCKING,
+        rule="D5",
+        evidence="An oversized commit.",
+    )
+    first = session.Supersession(commit="1" * 40, finding_index=0, evidence="First evidence.")
+    second = session.Supersession(
+        commit="1" * 40, finding_index=0, evidence="Second evidence."
+    )
+    rebuilt, superseded_count = review.apply_supersessions(
+        commit_reviews=[_commit_review(sha="1" * 40, subject="feat: one", findings=[blocking])],
+        supersessions=[first, second],
+    )
+    assert superseded_count == 1
+    assert rebuilt[0].findings[0].superseded_evidence == "First evidence."
+
+
+def test_render_report_payload_counts_only_standing_findings() -> None:
+    """Superseded findings stay listed but leave every gate count (issue #50)."""
+    superseded = session.ReviewFinding(
+        severity=session.FindingSeverity.BLOCKING,
+        file="scripts/probe.py",
+        line=10,
+        rule="D5",
+        evidence="An oversized commit.",
+        superseded_evidence="Resolved at head",
+    )
+    standing = _finding(
+        severity=session.FindingSeverity.TO_FIX,
+        rule="D7",
+        evidence="A trailing blank line.",
+    )
+    commit_review = review.CommitReview(
+        sha="1" * 40,
+        subject="feat: one",
+        findings=[superseded, standing],
+        counts=session.count_standing_by_severity(findings=[superseded, standing]),
+    )
+    composition = session.ReviewFinding(
+        severity=session.FindingSeverity.SUGGESTION,
+        file="docs/rules.md",
+        line=5,
+        rule="R8",
+        evidence="No split proposal in the goal.",
+    )
+    payload = review.render_report_payload(
+        commit_reviews=[commit_review],
+        goal_findings=[],
+        composition_findings=[composition],
+        reviewer_model="large",
+        pull_request_number=50,
+        head_sha="abc123",
+    )
+    assert payload["blocking_count"] == 0
+    assert payload["to_fix_count"] == 1
+    assert payload["suggestion_count"] == 1
+    assert payload["superseded_count"] == 1
+    commit_payload = payload["commits"][0]
+    assert commit_payload["blocking_count"] == 0
+    assert commit_payload["to_fix_count"] == 1
+    assert commit_payload["findings"][0]["superseded_evidence"] == "Resolved at head"
+    assert "superseded_evidence" not in commit_payload["findings"][1]
+    assert payload["composition_findings"] == [
+        {
+            "severity": "SUGGESTION",
+            "file": "docs/rules.md",
+            "line": 5,
+            "rule": "R8",
+            "evidence": "No split proposal in the goal.",
+        }
+    ]
+
+
+def test_render_review_comment_closes_with_the_composition_pass_section() -> None:
+    """The summary names the pass and the comment carries its section, always."""
+    comment = review.render_review_comment(
+        commit_reviews=[_empty_commit_review()],
+        goal_findings=[],
+        composition_findings=[],
+        reviewer_model="large",
+        profile_note="core",
+        pull_request_number=50,
+        head_sha="abc123",
+    )
+    assert "plus one composition pass over the walk" in comment
+    assert f"### {review.COMPOSITION_SECTION_LABEL}" in comment
+    assert "0 finding(s) superseded at head." in comment
+
+
+def test_render_review_comment_annotates_superseded_findings() -> None:
+    """A superseded finding renders with its head evidence, on the record."""
+    superseded = session.ReviewFinding(
+        severity=session.FindingSeverity.BLOCKING,
+        file="scripts/probe.py",
+        line=10,
+        rule="D5",
+        evidence="An oversized commit.",
+        superseded_evidence="Resolved at head",
+    )
+    commit_review = review.CommitReview(
+        sha="1" * 40,
+        subject="feat: one",
+        findings=[superseded],
+        counts=session.count_standing_by_severity(findings=[superseded]),
+    )
+    comment = review.render_review_comment(
+        commit_reviews=[commit_review],
+        goal_findings=[],
+        composition_findings=[],
+        reviewer_model="large",
+        profile_note="core",
+        pull_request_number=50,
+        head_sha="abc123",
+    )
+    assert "Superseded at head: Resolved at head. Original: An oversized commit." in comment
+    assert "1 finding(s) superseded at head." in comment
+    assert "**BLOCKING** 0" in comment
