@@ -19,6 +19,7 @@ def test_session_command_trusts_the_project() -> None:
     """The headless session runs with the project's .vibe profile loaded."""
     command = build_session_command(
         prompt_path=Path("session-1.md"),
+        export_directory=Path("exports"),
         maximum_session_turns=100,
         session_time_limit_seconds=3600,
     )
