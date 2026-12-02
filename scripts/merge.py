@@ -4,11 +4,14 @@ The developer agent merges each completed pull request into ``daily``
 - through this driver and nothing else. The driver IS the codified
 merge criteria: it refuses to merge unless the pull request targets
 `daily` only (an agent never merges `main`; A1), the review report
-exists, was written for THIS pull request and its CURRENT head (review
-context), contains zero BLOCKING findings, the pull request is open
-and mergeable, and every check run on its head has concluded
-"success". Then it merges through the ``gh`` CLI with the linear
-method the repository allows - rebase preferred - the
+exists, carries its own binding to THIS pull request and its CURRENT
+head - a binding written with the counts, at aggregation time
+(issue #41) - is POSTED on the pull request and covers the current
+head (a merge on local files alone is never an option), contains
+zero BLOCKING findings, the pull request is open and mergeable, and
+every check run on its head has concluded "success". Then it merges
+through the ``gh`` CLI with the linear method the repository allows
+- rebase preferred - the
 branch's own one-idea commits land intact (I3; squash happens in
 the branch, never at merge time) - squash only when rebase is
 disabled; a merge commit is never issued
@@ -19,6 +22,7 @@ reads it. ``main`` is never merged here - that stays a human action.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -44,6 +48,10 @@ DEFAULT_REPORT_FILE_NAME = ".review/review-report.json"
 DEFAULT_CONTEXT_FILE_NAME = ".review/review-context.json"
 BASE_BRANCH_NAME = "daily"  # ADR-0005: agent merges land on daily, never main
 MERGE_METHOD_PREFERENCE = ("rebase", "squash")
+REPORT_HEADER_MARK = "## Reviewer agent report"
+REVIEWED_HEAD_RE = re.compile(r"reviewed head: `([0-9a-f]+)`", re.IGNORECASE)
+COMMENT_PAGE_SIZE = 100
+SHORT_SHA_LENGTH = 12
 EXIT_CODE_MERGED = EXIT_CODE_SUCCESS  # a subcommand-local alias, same protocol code
 
 
@@ -130,6 +138,134 @@ def check_review_context(
             file=sys.stderr,
         )
         raise SystemExit(EXIT_CODE_CRITERIA_UNMET)
+
+
+def check_report_binding(
+    *,
+    report: dict[str, object],
+    pull_request_number: int,
+    head_sha: str,
+) -> None:
+    """Verify the binding the report carries inside itself (issue #41).
+
+    The binding lives in ``review-report.json``, written in the same
+    payload as the blocking counts, at aggregation time: it exists
+    exactly when the verdict does, and a review run that dies
+    mid-loop can never leave a fresh binding beside a stale report.
+    A report without a binding predates this fix; a report with
+    another binding was written for another state. Both are stale,
+    neither is a merge ticket.
+    """
+    report_pr_number = report.get("pr_number")
+    report_head_sha = report.get("head_sha")
+    if report_pr_number is None or not isinstance(report_head_sha, str) or not report_head_sha:
+        print(
+            "Merge refused: the review report carries no pull request or"
+            " head binding - it is stale (issue #41); rerun `make review`.",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_CODE_CRITERIA_UNMET)
+    if report_pr_number != pull_request_number:
+        print(
+            f"Merge refused: the review report was written for PR"
+            f" {report_pr_number}, not PR {pull_request_number} - rerun"
+            " `make review` on this pull request.",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_CODE_CRITERIA_UNMET)
+    if report_head_sha != head_sha:
+        print(
+            "Merge refused: the review report was written for another"
+            " head - the branch moved or was rebased after the review;"
+            " rerun `make review` on the current head.",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_CODE_CRITERIA_UNMET)
+
+
+def extract_reviewed_head_sha(*, comment_body: str) -> str | None:
+    """Return the head the posted report declares; None when it does not.
+
+    The posted reviewer report names the exact head it covers
+    (``reviewed head: `<sha>```); the merge driver reads that line, so
+    the record it audits and the head it merges are one and the same.
+    """
+    match = REVIEWED_HEAD_RE.search(comment_body)
+    return match.group(1) if match else None
+
+
+def latest_review_report_comment(
+    *,
+    comments: Sequence[dict[str, object]],
+) -> dict[str, object] | None:
+    """Return the newest posted reviewer report; None when none exists."""
+    for comment in reversed(list(comments)):
+        body = comment.get("body")
+        if isinstance(body, str) and body.startswith(REPORT_HEADER_MARK):
+            return comment
+    return None
+
+
+def check_posted_report(
+    *,
+    comments: Sequence[dict[str, object]],
+    head_sha: str,
+) -> None:
+    """Verify the review is on the record; local files alone never merge.
+
+    The report the merge gates on must be posted on the pull request
+    and declare the current head (issue #41): on 2026-12-01 six pull
+    requests merged with no reviewer report on the record at all -
+    the audit trail the human reads is the pull request, not the
+    local ``.review/`` directory.
+    """
+    comment = latest_review_report_comment(comments=comments)
+    if comment is None:
+        print(
+            "Merge refused: no reviewer report is posted on the pull"
+            " request - the record, not the local directory, is the"
+            " audit trail; rerun `make review` (issue #41).",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_CODE_CRITERIA_UNMET)
+    body = comment.get("body")
+    body_text = body if isinstance(body, str) else ""
+    reviewed_head_sha = extract_reviewed_head_sha(comment_body=body_text)
+    if reviewed_head_sha is None:
+        print(
+            "Merge refused: the posted reviewer report declares no"
+            " reviewed head - it predates the binding (issue #41);"
+            " rerun `make review`.",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_CODE_CRITERIA_UNMET)
+    if reviewed_head_sha != head_sha:
+        print(
+            f"Merge refused: the posted reviewer report covers head"
+            f" {reviewed_head_sha[:SHORT_SHA_LENGTH]}, not the current"
+            f" head {head_sha[:SHORT_SHA_LENGTH]} - rerun `make review`"
+            " on the current head.",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_CODE_CRITERIA_UNMET)
+
+
+def fetch_pull_request_comments(
+    *,
+    repository_slug: str,
+    pull_request_number: int,
+) -> list[dict[str, object]]:
+    """Fetch the pull request's comments through gh; fail closed."""
+    payload = run_gh_json(
+        arguments=[
+            "api",
+            f"repos/{repository_slug}/issues/{pull_request_number}/comments"
+            f"?per_page={COMMENT_PAGE_SIZE}",
+        ]
+    )
+    if not isinstance(payload, list):
+        raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)
+    return [entry for entry in payload if isinstance(entry, dict)]
 
 
 def resolve_merge_method(
@@ -315,6 +451,19 @@ def run(*, arguments: argparse.Namespace) -> int:
     check_review_context(
         context=context,
         pull_request_number=arguments.pr_number,
+        head_sha=head_sha,
+    )
+    check_report_binding(
+        report=report,
+        pull_request_number=arguments.pr_number,
+        head_sha=head_sha,
+    )
+    posted_comments = fetch_pull_request_comments(
+        repository_slug=repository_slug,
+        pull_request_number=arguments.pr_number,
+    )
+    check_posted_report(
+        comments=posted_comments,
         head_sha=head_sha,
     )
     check_runs = fetch_check_runs(
