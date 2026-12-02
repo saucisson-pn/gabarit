@@ -781,6 +781,128 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     subparser.set_defaults(runner=run_review)
 
 
+def run_commit_walk(
+    *,
+    goal_text: str,
+    commit_shas: Sequence[str],
+    decisions: Sequence[tuple[str, str]],
+    reviewer_model: str,
+) -> tuple[list[CommitReview], list[CommitWalkEntry]]:
+    """Run one isolated reviewer session per commit, oldest first.
+
+    Collects the walk (every commit's full message) beside the
+    reviews: the composition pass judges the sequence these sessions
+    produced, each against its own bundle and nothing else. A
+    reviewer answer that violates the contract raises
+    ``ReviewProtocolError``; the driver turns that into protocol
+    failure.
+    """
+    commit_reviews: list[CommitReview] = []
+    walk: list[CommitWalkEntry] = []
+    for commit_index, commit_sha in enumerate(commit_shas, start=1):
+        commit_subject_text = commit_subject(commit_sha=commit_sha)
+        commit_message_text = commit_message(commit_sha=commit_sha)
+        walk.append(
+            CommitWalkEntry(
+                sha=commit_sha,
+                subject=commit_subject_text,
+                message=commit_message_text,
+            )
+        )
+        bundle_text = build_commit_bundle(
+            goal_text=goal_text,
+            commit_sha=commit_sha,
+            commit_message_text=commit_message_text,
+            commit_diff_text=commit_diff(commit_sha=commit_sha),
+            decisions=decisions,
+        )
+        bundle_path = REVIEW_DIRECTORY / f"commit-{commit_index:02d}.md"
+        REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
+        bundle_path.write_text(bundle_text, encoding="utf-8")
+        answer_text = session.run_reviewer_session(
+            model_name=reviewer_model,
+            bundle_path=bundle_path,
+        )
+        try:
+            findings, counts = session.evaluate_answer(answer_text=answer_text)
+        except session.ReviewProtocolError as protocol_error:
+            raise session.ReviewProtocolError(
+                f"the reviewer answer for commit {commit_sha}"
+                f" violated the contract: {protocol_error}"
+            ) from protocol_error
+        commit_reviews.append(
+            CommitReview(
+                sha=commit_sha,
+                subject=commit_subject_text,
+                findings=findings,
+                counts=counts,
+            )
+        )
+        print(
+            f"Commit {commit_sha[:SHORT_SHA_LENGTH]}:"
+            f" {counts[session.FindingSeverity.BLOCKING]} BLOCKING,"
+            f" {counts[session.FindingSeverity.TO_FIX]} TO-FIX,"
+            f" {counts[session.FindingSeverity.SUGGESTION]} SUGGESTION."
+        )
+    return commit_reviews, walk
+
+
+def run_composition_pass(
+    *,
+    goal_text: str,
+    walk: Sequence[CommitWalkEntry],
+    commit_reviews: Sequence[CommitReview],
+    decisions: Sequence[tuple[str, str]],
+    base_ref: str,
+    reviewer_model: str,
+) -> tuple[list[CommitReview], list[session.ReviewFinding]]:
+    """Run the composition session over the walk, then apply its supersessions.
+
+    The one session that sees the whole sequence (H5, issue #50): its
+    bundle carries the commit walk, the per-commit findings and the
+    whole base-to-head diff. A malformed answer raises
+    ``ReviewProtocolError`` (protocol failure); the supersessions it
+    carries are resolved fail-closed against the walk, and the
+    returned reviews count only the findings standing at the head.
+    """
+    full_diff_text = run_git(arguments=["diff", "--no-color", f"origin/{base_ref}..HEAD"])
+    composition_bundle_path = REVIEW_DIRECTORY / COMPOSITION_BUNDLE_FILE_NAME
+    composition_bundle_path.write_text(
+        build_composition_bundle(
+            goal_text=goal_text,
+            walk=walk,
+            commit_reviews=commit_reviews,
+            full_diff_text=full_diff_text,
+            decisions=decisions,
+        ),
+        encoding="utf-8",
+    )
+    composition_answer_text = session.run_composition_session(
+        model_name=reviewer_model,
+        bundle_path=composition_bundle_path,
+    )
+    try:
+        composition_findings, supersessions = session.evaluate_composition_answer(
+            answer_text=composition_answer_text
+        )
+    except session.ReviewProtocolError as protocol_error:
+        raise session.ReviewProtocolError(
+            f"the composition answer violated the contract: {protocol_error}"
+        ) from protocol_error
+    rebuilt_reviews, superseded_count = apply_supersessions(
+        commit_reviews=commit_reviews,
+        supersessions=supersessions,
+    )
+    composition_counts = session.count_by_severity(findings=composition_findings)
+    print(
+        f"Composition pass: {composition_counts[session.FindingSeverity.BLOCKING]} BLOCKING,"
+        f" {composition_counts[session.FindingSeverity.TO_FIX]} TO-FIX,"
+        f" {composition_counts[session.FindingSeverity.SUGGESTION]} SUGGESTION,"
+        f" {superseded_count} finding(s) superseded at head."
+    )
+    return rebuilt_reviews, composition_findings
+
+
 def run_review(*, arguments: argparse.Namespace) -> int:
     """Entry point: pull request number in, aggregated verdict out."""
     repository_slug = resolve_repository_slug()
@@ -849,93 +971,24 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         f" {len(commit_shas)} commit(s), one reviewer session each"
         f" (model `{reviewer_model or 'the CLI default'}`, profile {profile_note})."
     )
-    commit_reviews: list[CommitReview] = []
-    walk: list[CommitWalkEntry] = []
-    for commit_index, commit_sha in enumerate(commit_shas, start=1):
-        commit_subject_text = commit_subject(commit_sha=commit_sha)
-        commit_message_text = commit_message(commit_sha=commit_sha)
-        walk.append(
-            CommitWalkEntry(
-                sha=commit_sha,
-                subject=commit_subject_text,
-                message=commit_message_text,
-            )
-        )
-        bundle_text = build_commit_bundle(
+    try:
+        commit_reviews, walk = run_commit_walk(
             goal_text=goal_text,
-            commit_sha=commit_sha,
-            commit_message_text=commit_message_text,
-            commit_diff_text=commit_diff(commit_sha=commit_sha),
+            commit_shas=commit_shas,
             decisions=decisions,
+            reviewer_model=reviewer_model,
         )
-        bundle_path = REVIEW_DIRECTORY / f"commit-{commit_index:02d}.md"
-        REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
-        bundle_path.write_text(bundle_text, encoding="utf-8")
-        answer_text = session.run_reviewer_session(
-            model_name=reviewer_model,
-            bundle_path=bundle_path,
-        )
-        try:
-            findings, counts = session.evaluate_answer(answer_text=answer_text)
-        except session.ReviewProtocolError as protocol_error:
-            print(
-                f"Error: the reviewer answer for commit {commit_sha}"
-                f" violated the contract: {protocol_error}",
-                file=sys.stderr,
-            )
-            return EXIT_CODE_PROTOCOL_FAILURE
-        commit_reviews.append(
-            CommitReview(
-                sha=commit_sha,
-                subject=commit_subject_text,
-                findings=findings,
-                counts=counts,
-            )
-        )
-        print(
-            f"Commit {commit_sha[:SHORT_SHA_LENGTH]}:"
-            f" {counts[session.FindingSeverity.BLOCKING]} BLOCKING,"
-            f" {counts[session.FindingSeverity.TO_FIX]} TO-FIX,"
-            f" {counts[session.FindingSeverity.SUGGESTION]} SUGGESTION."
-        )
-    full_diff_text = run_git(arguments=["diff", "--no-color", f"origin/{base_ref}..HEAD"])
-    composition_bundle_path = REVIEW_DIRECTORY / COMPOSITION_BUNDLE_FILE_NAME
-    composition_bundle_path.write_text(
-        build_composition_bundle(
+        commit_reviews, composition_findings = run_composition_pass(
             goal_text=goal_text,
             walk=walk,
             commit_reviews=commit_reviews,
-            full_diff_text=full_diff_text,
             decisions=decisions,
-        ),
-        encoding="utf-8",
-    )
-    composition_answer_text = session.run_composition_session(
-        model_name=reviewer_model,
-        bundle_path=composition_bundle_path,
-    )
-    try:
-        composition_findings, supersessions = session.evaluate_composition_answer(
-            answer_text=composition_answer_text
+            base_ref=base_ref,
+            reviewer_model=reviewer_model,
         )
     except session.ReviewProtocolError as protocol_error:
-        print(
-            "Error: the composition answer violated the contract:"
-            f" {protocol_error}",
-            file=sys.stderr,
-        )
+        print(f"Error: {protocol_error}.", file=sys.stderr)
         return EXIT_CODE_PROTOCOL_FAILURE
-    commit_reviews, superseded_count = apply_supersessions(
-        commit_reviews=commit_reviews,
-        supersessions=supersessions,
-    )
-    composition_counts = session.count_by_severity(findings=composition_findings)
-    print(
-        f"Composition pass: {composition_counts[session.FindingSeverity.BLOCKING]} BLOCKING,"
-        f" {composition_counts[session.FindingSeverity.TO_FIX]} TO-FIX,"
-        f" {composition_counts[session.FindingSeverity.SUGGESTION]} SUGGESTION,"
-        f" {superseded_count} finding(s) superseded at head."
-    )
     (REVIEW_DIRECTORY / "review-report.json").write_text(
         json.dumps(
             render_report_payload(
