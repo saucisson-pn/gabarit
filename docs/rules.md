@@ -288,6 +288,17 @@ not the author's intent against their own hopes - is what makes the
 review independent. For consequential changes, the reviewer should be a
 **different model family** than the developer.
 
+One exception closes the walk (engineering rule H5): after every
+per-commit session, one **composition-pass session** sees the whole
+sequence - the commit walk, the per-commit findings, and the whole
+base-to-head diff. It may supersede a per-commit finding the head
+dissolves, citing the head evidence that dissolves it; a superseded
+finding stays listed, on the record, and stops counting toward the
+merge gate. A supersession the walk cannot resolve is a warning under
+which the finding stands - fail closed, never a silent pass. The
+composition session consumes the developer's reasoning as little as
+any other: everything it sees comes from the repository.
+
 ### Method: seek counterexamples
 
 Do not rate quality ("looks good"). For each acceptance criterion and
@@ -349,6 +360,19 @@ protocol failure. Exit codes drive the merge:
 - `3` - preconditions unmet: the review never started (the head was
   not pushed, or CI had not concluded on it); not a verdict, not an
   attempt.
+
+The walk closes with the **composition pass**: after the last
+per-commit session, the driver builds one more bundle - the same
+corpus, the pull request goal, the commit walk with every per-commit
+finding, and the whole base-to-head diff - and runs one final
+isolated session over it. That session judges what one-commit
+isolation cannot: the goal at the head state, one commit undoing
+another, the pull-request-level checklist items, and which
+per-commit findings the head dissolves. The driver resolves every
+supersession fail-closed (an unresolvable reference is a warning; the
+finding stands), recomputes the standing counts locally, and gates on
+them; the posted comment carries one block per commit plus the
+composition pass.
 
 The reviewer re-reviews after fixes on the same budget terms: the
 issue's 3-attempt budget applies across the whole cycle, not per review
