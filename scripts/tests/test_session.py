@@ -307,9 +307,7 @@ def test_count_standing_by_severity_excludes_superseded_findings() -> None:
     )
     counts = session.count_standing_by_severity(findings=[standing, superseded])
     assert counts[FindingSeverity.BLOCKING] == 1
-    assert session.count_by_severity(findings=[standing, superseded])[
-        FindingSeverity.BLOCKING
-    ] == 2
+    assert session.count_by_severity(findings=[standing, superseded])[FindingSeverity.BLOCKING] == 2
 
 
 def test_render_commit_section_lists_superseded_findings_with_their_evidence() -> None:

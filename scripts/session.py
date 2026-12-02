@@ -556,8 +556,8 @@ def render_commit_section(
         for finding in findings:
             safe_evidence = finding.evidence.replace("|", "\\|").replace("\n", " ")
             if finding.superseded_evidence is not None:
-                safe_supersession = (
-                    finding.superseded_evidence.replace("|", "\\|").replace("\n", " ")
+                safe_supersession = finding.superseded_evidence.replace("|", "\\|").replace(
+                    "\n", " "
                 )
                 safe_evidence = (
                     f"Superseded at head: {safe_supersession}. Original: {safe_evidence}"
