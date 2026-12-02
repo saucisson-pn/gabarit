@@ -279,59 +279,6 @@ def test_create_control_issue_parses_the_number_from_the_url(
     assert day.create_control_issue() is None
 
 
-def test_resolve_authorized_logins_org_lists_members(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An organization owner authorizes its members."""
-
-    def fake_fetch_api_payload(*, arguments: list[str]) -> object:
-        if arguments[0].startswith("users/"):
-            return {"type": "Organization", "login": "the-org"}
-        return [{"login": "alice"}, {"login": "bob"}, {"color": "ffffff"}]
-
-    monkeypatch.setattr(day, "fetch_api_payload", fake_fetch_api_payload)
-    assert day.resolve_authorized_logins(repository_slug="the-org/repository") == {
-        "alice",
-        "bob",
-    }
-
-
-def test_resolve_authorized_logins_user_owner_degenerates(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A user owner authorizes itself plus the authenticated gh login."""
-    payloads: dict[str, object] = {
-        "users/solo": {"type": "User", "login": "solo"},
-        "user": {"type": "User", "login": "machine-login"},
-    }
-    monkeypatch.setattr(
-        day,
-        "fetch_api_payload",
-        lambda *, arguments: payloads.get(arguments[0]),
-    )
-    assert day.resolve_authorized_logins(repository_slug="solo/repository") == {
-        "solo",
-        "machine-login",
-    }
-
-
-def test_resolve_authorized_logins_unresolvable_returns_none(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A list nobody can resolve parks the poll: nobody is trusted."""
-    monkeypatch.setattr(day, "fetch_api_payload", lambda *, arguments: None)
-    assert day.resolve_authorized_logins(repository_slug="org/repository") is None
-
-
-def test_consumed_references_state_round_trips(tmp_path: Path) -> None:
-    """The persisted state survives a restart; corrupt state starts empty."""
-    state_path = tmp_path / ".day" / "consumed-references.json"
-    consumed = {(1, 7), (3, 12)}
-    day.save_consumed_references(state_path=state_path, consumed=consumed)
-    assert day.load_consumed_references(state_path=state_path) == consumed
-    state_path.write_text("not json", encoding="utf-8")
-    assert day.load_consumed_references(state_path=state_path) == set()
-    assert day.load_consumed_references(state_path=tmp_path / "absent.json") == set()
-
-
 def test_fetch_referenced_item_consumes_404_for_good_and_parks_other_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -437,6 +384,48 @@ def test_item_skip_reason_applies_the_recovery_contract_to_pull_requests(
     )
 
 
+def test_resolve_authorized_logins_org_lists_members(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An organization owner authorizes its members."""
+
+    def fake_fetch_api_payload(*, arguments: list[str]) -> object:
+        if arguments[0].startswith("users/"):
+            return {"type": "Organization", "login": "the-org"}
+        return [{"login": "alice"}, {"login": "bob"}, {"color": "ffffff"}]
+
+    monkeypatch.setattr(day, "fetch_api_payload", fake_fetch_api_payload)
+    assert day.resolve_authorized_logins(repository_slug="the-org/repository") == {
+        "alice",
+        "bob",
+    }
+
+
+def test_resolve_authorized_logins_user_owner_degenerates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user owner authorizes itself plus the authenticated gh login."""
+    payloads: dict[str, object] = {
+        "users/solo": {"type": "User", "login": "solo"},
+        "user": {"type": "User", "login": "machine-login"},
+    }
+    monkeypatch.setattr(
+        day,
+        "fetch_api_payload",
+        lambda *, arguments: payloads.get(arguments[0]),
+    )
+    assert day.resolve_authorized_logins(repository_slug="solo/repository") == {
+        "solo",
+        "machine-login",
+    }
+
+
+def test_resolve_authorized_logins_unresolvable_returns_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list nobody can resolve parks the poll: nobody is trusted."""
+    monkeypatch.setattr(day, "fetch_api_payload", lambda *, arguments: None)
+    assert day.resolve_authorized_logins(repository_slug="org/repository") is None
+
+
 def test_claim_referenced_item_targets_issue_or_pr_edit(monkeypatch: pytest.MonkeyPatch) -> None:
     """Issues and pull requests claim through their own gh edit command."""
     seen: list[list[str]] = []
@@ -468,3 +457,14 @@ def test_verdicts_never_use_the_reference_syntax() -> None:
     assert day.ITEM_REFERENCE_PATTERN.search(skip_verdict) is None
     assert day.ITEM_REFERENCE_PATTERN.search(session_verdict) is None
     assert "remove the label" in session_verdict
+
+
+def test_consumed_references_state_round_trips(tmp_path: Path) -> None:
+    """The persisted state survives a restart; corrupt state starts empty."""
+    state_path = tmp_path / ".day" / "consumed-references.json"
+    consumed = {(1, 7), (3, 12)}
+    day.save_consumed_references(state_path=state_path, consumed=consumed)
+    assert day.load_consumed_references(state_path=state_path) == consumed
+    state_path.write_text("not json", encoding="utf-8")
+    assert day.load_consumed_references(state_path=state_path) == set()
+    assert day.load_consumed_references(state_path=tmp_path / "absent.json") == set()

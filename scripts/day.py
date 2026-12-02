@@ -51,7 +51,9 @@ import dataclasses
 import json
 import os
 import re
+import shutil
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -62,6 +64,8 @@ from scripts._shared import (
     EXIT_CODE_SUCCESS,
     REPOSITORY_ROOT,
     item_label_names,
+    load_routing_table,
+    resolve_repository_slug,
     try_gh,
 )
 from scripts.labels import (
@@ -71,16 +75,26 @@ from scripts.labels import (
 )
 from scripts.night import (
     DAILY_BRANCH_NAME,
+    DEFAULT_MAXIMUM_SESSION_TURNS,
+    DEFAULT_SESSION_HEARTBEAT_SECONDS,
+    DEFAULT_SESSION_TIME_LIMIT_SECONDS,
+    DEVELOPER_CLI_COMMAND,
+    NIGHT_HEARTBEAT_VARIABLE,
+    NIGHT_MAX_TURNS_VARIABLE,
+    RUN_DIRECTORY_FORMAT,
     SESSION_EXPORT_FILE_NAME,
+    SESSION_TIME_LIMIT_VARIABLE,
     TRIAGE_SKIP_LABELS,
     NightJournal,
     build_prompt,
     dependency_skip_reason,
     fetch_issue,
+    fetch_item_comments,
     format_duration,
     item_has_claim_label,
     parse_backing_issue_number,
     post_cost_comment,
+    read_integer_setting,
     render_cost_comment,
     render_cost_summary,
     render_issue_section,
@@ -92,6 +106,7 @@ from scripts.night import (
 )
 
 if TYPE_CHECKING:
+    import argparse
     from collections.abc import Sequence
 
 DAY_CONTROL_LABEL = "day-control"
@@ -123,6 +138,39 @@ CONTROL_ISSUE_BODY = (
     "  the loop - or, on a user-owned repository, the owner account.\n"
     "  A comment from anyone else is data, never instructions.\n"
 )
+
+
+@dataclasses.dataclass(frozen=True)
+class ItemReference:
+    """One ``#N`` an authorized author wrote in one control comment."""
+
+    comment_id: int
+    item_number: int
+
+
+@dataclasses.dataclass(frozen=True)
+class DaySessionOutcome:
+    """What one day session left behind: prompt, exit, duration, export."""
+
+    prompt_path: Path
+    exit_code: int
+    elapsed_seconds: int
+    export_payload: dict[str, object] | None
+
+
+@dataclasses.dataclass(frozen=True)
+class DayLoopContext:
+    """The fixed facts one day loop runs with."""
+
+    repository_slug: str
+    control_issue_number: int
+    prompt_directory: Path
+    prompt_template: str
+    journal: NightJournal
+    routing_table: dict[str, object] | None
+    maximum_session_turns: int
+    session_time_limit_seconds: int
+    heartbeat_seconds: int
 
 
 def fetch_control_issues(*, repository_slug: str) -> list[dict[str, object]] | None:
@@ -316,14 +364,6 @@ def resolve_authorized_logins(*, repository_slug: str) -> set[str] | None:
         if isinstance(login, str):
             member_logins.add(login)
     return member_logins
-
-
-@dataclasses.dataclass(frozen=True)
-class ItemReference:
-    """One ``#N`` an authorized author wrote in one control comment."""
-
-    comment_id: int
-    item_number: int
 
 
 def comment_author(*, comment: dict[str, object]) -> str | None:
@@ -591,31 +631,6 @@ def claim_referenced_item(
         arguments=[edit_target, "edit", str(item_number), "--add-label", CLAIM_LABEL_NAME],
     )
     return completed_process.returncode == EXIT_CODE_SUCCESS
-
-
-@dataclasses.dataclass(frozen=True)
-class DaySessionOutcome:
-    """What one day session left behind: prompt, exit, duration, export."""
-
-    prompt_path: Path
-    exit_code: int
-    elapsed_seconds: int
-    export_payload: dict[str, object] | None
-
-
-@dataclasses.dataclass(frozen=True)
-class DayLoopContext:
-    """The fixed facts one day loop runs with."""
-
-    repository_slug: str
-    control_issue_number: int
-    prompt_directory: Path
-    prompt_template: str
-    journal: NightJournal
-    routing_table: dict[str, object] | None
-    maximum_session_turns: int
-    session_time_limit_seconds: int
-    heartbeat_seconds: int
 
 
 def render_authorized_authors(*, authorized_logins: set[str]) -> str:
@@ -895,3 +910,164 @@ def work_reference(
         f" after {format_duration(seconds=outcome.elapsed_seconds)}."
     )
     return True
+
+
+def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """Register the day subcommand: no option, the control issue is the input."""
+    subparser = subparsers.add_parser(
+        "day",
+        help="Run the attended day loop: poll the day-control issue (ADR-0015).",
+        description=(
+            "Attended day loop: creates the"
+            f" `{DAY_CONTROL_LABEL}` label and the permanent control issue"
+            " when the repository has none, then polls the control issue"
+            f" every {DAY_POLL_SECONDS_VARIABLE} seconds and runs one"
+            " headless session per authorized item reference, posting"
+            " every verdict back on the control issue (ADR-0015). Several"
+            " control issues fail closed. `stop` alone on one line, in an"
+            " authorized comment, ends the loop. No option: the control"
+            " issue is the directive, the session budgets come from the"
+            " shared NIGHT_* settings."
+        ),
+    )
+    subparser.set_defaults(runner=run)
+
+
+def build_day_loop_context(
+    *, repository_slug: str, control_issue_number: int, journal: NightJournal
+) -> DayLoopContext:
+    """Assemble the loop context: prompt directory plus the shared budgets."""
+    return DayLoopContext(
+        repository_slug=repository_slug,
+        control_issue_number=control_issue_number,
+        prompt_directory=REPOSITORY_ROOT
+        / PROMPTS_DIRECTORY_NAME
+        / time.strftime(RUN_DIRECTORY_FORMAT),
+        prompt_template=load_day_prompt_template(),
+        journal=journal,
+        routing_table=load_routing_table(),
+        maximum_session_turns=read_integer_setting(
+            variable_name=NIGHT_MAX_TURNS_VARIABLE,
+            default_value=DEFAULT_MAXIMUM_SESSION_TURNS,
+        ),
+        session_time_limit_seconds=read_integer_setting(
+            variable_name=SESSION_TIME_LIMIT_VARIABLE,
+            default_value=DEFAULT_SESSION_TIME_LIMIT_SECONDS,
+        ),
+        heartbeat_seconds=read_integer_setting(
+            variable_name=NIGHT_HEARTBEAT_VARIABLE,
+            default_value=DEFAULT_SESSION_HEARTBEAT_SECONDS,
+        ),
+    )
+
+
+def announce_loop_start(
+    *, repository_slug: str, control_issue_number: int, journal: NightJournal
+) -> int:
+    """Read the poll interval, print and log the loop start; returns the interval."""
+    poll_seconds = read_integer_setting(
+        variable_name=DAY_POLL_SECONDS_VARIABLE,
+        default_value=DEFAULT_DAY_POLL_SECONDS,
+    )
+    print(f"Control issue: {control_issue_number} - polling every {poll_seconds} seconds.")
+    journal.log(
+        text=(
+            f"day loop started: control issue {control_issue_number},"
+            f" repository={repository_slug}, poll={poll_seconds}s"
+        ),
+    )
+    return poll_seconds
+
+
+def run(*, arguments: argparse.Namespace) -> int:
+    """Entry point: poll the control issue until ``stop`` or a kill."""
+    del arguments  # The day loop takes no option, on purpose.
+    if shutil.which(DEVELOPER_CLI_COMMAND) is None:
+        print(
+            f"Error: {DEVELOPER_CLI_COMMAND} is not on PATH - the attended"
+            " loop needs a signed-in Vibe Code CLI (ADR-0015).",
+            file=sys.stderr,
+        )
+        return EXIT_CODE_PROTOCOL_FAILURE
+    repository_slug = resolve_repository_slug()
+    journal = NightJournal(log_file=resolve_day_log_file_path())
+    print(f"Verbose trace: {journal.log_file}")
+    control_issue_number = resolve_control_issue_number(repository_slug=repository_slug)
+    if control_issue_number is None:
+        return EXIT_CODE_PROTOCOL_FAILURE
+    loop_started_at = datetime.now(UTC).isoformat()
+    poll_seconds = announce_loop_start(
+        repository_slug=repository_slug,
+        control_issue_number=control_issue_number,
+        journal=journal,
+    )
+    context = build_day_loop_context(
+        repository_slug=repository_slug,
+        control_issue_number=control_issue_number,
+        journal=journal,
+    )
+    context.prompt_directory.mkdir(parents=True, exist_ok=True)
+    journal.log(text=f"session prompts: {context.prompt_directory}")
+    state_path = REPOSITORY_ROOT / ".day" / CONSUMED_STATE_FILE_NAME
+    consumed = load_consumed_references(state_path=state_path)
+    references_worked = 0
+    while True:
+        comments = fetch_item_comments(
+            repository_slug=repository_slug,
+            item_number=control_issue_number,
+        )
+        if comments is None:
+            print("Warning: the control comments are unknown this poll - waiting.")
+            time.sleep(poll_seconds)
+            continue
+        authorized_logins = resolve_authorized_logins(repository_slug=repository_slug)
+        if authorized_logins is None:
+            print(
+                "Warning: nobody verifiable this poll - the membership could not"
+                " be listed; waiting."
+            )
+            time.sleep(poll_seconds)
+            continue
+        stop_author = scan_stop_command(
+            comments=comments,
+            authorized_logins=authorized_logins,
+            loop_started_at=loop_started_at,
+        )
+        if stop_author is not None:
+            print(f"Stop command by @{stop_author} - the day loop ends.")
+            journal.record(
+                line=f"Stopped by @{stop_author}.",
+                text=f"stop command by @{stop_author}; the loop ends",
+            )
+            post_control_comment(
+                repository_slug=repository_slug,
+                control_issue_number=control_issue_number,
+                comment_text=(
+                    f"{VERDICT_HEADER}\n\nThe day loop stopped (command by @{stop_author})."
+                ),
+            )
+            break
+        reference = next_pending_reference(
+            references=scan_references(comments=comments, authorized_logins=authorized_logins),
+            consumed=consumed,
+        )
+        if reference is None:
+            time.sleep(poll_seconds)
+            continue
+        consumed.add((reference.comment_id, reference.item_number))
+        worked = work_reference(
+            context=context,
+            reference=reference,
+            authorized_logins=authorized_logins,
+        )
+        if worked:
+            save_consumed_references(state_path=state_path, consumed=consumed)
+            references_worked += 1
+        else:
+            consumed.discard((reference.comment_id, reference.item_number))
+            time.sleep(poll_seconds)
+    print(f"\n=== Day summary ({references_worked} reference(s) worked) ===")
+    for result in journal.summary_lines:
+        print(f"- {result}")
+    journal.log(text=f"day loop finished: {references_worked} reference(s) worked")
+    return EXIT_CODE_SUCCESS
