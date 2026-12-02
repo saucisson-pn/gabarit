@@ -8,6 +8,7 @@ from scripts.session import (
     FindingSeverity,
     ReviewFinding,
     ReviewProtocolError,
+    Supersession,
 )
 
 
@@ -215,3 +216,119 @@ def test_render_commit_section_escapes_table_cells() -> None:
     )
     assert "a\\|b c" in section
     assert "r1 r2" in section
+
+
+def test_parse_supersession_valid() -> None:
+    """A well-formed supersession narrows to a typed Supersession."""
+    supersession = session.parse_supersession(
+        supersession_container={
+            "commit": "a" * 40,
+            "finding_index": 0,
+            "evidence": "commit b rewrites the file the finding names",
+        }
+    )
+    assert supersession == Supersession(
+        commit="a" * 40,
+        finding_index=0,
+        evidence="commit b rewrites the file the finding names",
+    )
+
+
+def test_parse_supersession_refuses_a_missing_field() -> None:
+    """A supersession without commit, index or evidence is a protocol error."""
+    with pytest.raises(ReviewProtocolError):
+        session.parse_supersession(supersession_container={"commit": "a" * 40})
+    with pytest.raises(ReviewProtocolError):
+        session.parse_supersession(
+            supersession_container={"commit": "a" * 40, "evidence": "dissolved"}
+        )
+    with pytest.raises(ReviewProtocolError):
+        session.parse_supersession(
+            supersession_container={
+                "commit": "a" * 40,
+                "finding_index": 0,
+                "evidence": "   ",
+            }
+        )
+
+
+def test_evaluate_composition_answer_returns_findings_and_supersessions() -> None:
+    """A valid composition answer parses into typed findings and supersessions."""
+    findings, supersessions = session.evaluate_composition_answer(
+        answer_text=(
+            '```json\n{"findings": [{"severity": "TO-FIX", "file": "a.py",'
+            ' "line": 7, "rule": "r", "evidence": "e"}], "supersessions":'
+            ' [{"commit": "' + "b" * 40 + '", "finding_index": 0,'
+            ' "evidence": "dissolved at head"}]}\n```'
+        )
+    )
+    assert len(findings) == 1
+    assert findings[0].severity is FindingSeverity.TO_FIX
+    assert len(supersessions) == 1
+    assert supersessions[0].commit == "b" * 40
+    assert supersessions[0].evidence == "dissolved at head"
+
+
+def test_evaluate_composition_answer_requires_a_supersessions_list() -> None:
+    """The supersessions list is part of the contract, even when empty."""
+    with pytest.raises(ReviewProtocolError):
+        session.evaluate_composition_answer(answer_text='{"findings": []}')
+
+
+def test_evaluate_composition_answer_fails_closed_on_an_unknown_severity() -> None:
+    """An unknown severity in a composition finding is BLOCKING, never a pass."""
+    findings, supersessions = session.evaluate_composition_answer(
+        answer_text=(
+            '{"findings": [{"severity": "SEVERE-BEYOND", "file": "a.py",'
+            ' "line": 7, "rule": "r", "evidence": "e"}], "supersessions": []}'
+        )
+    )
+    assert findings[0].severity is FindingSeverity.BLOCKING
+    assert findings[0].evidence == UNKNOWN_SEVERITY_NOTE
+    assert supersessions == []
+
+
+def test_count_standing_by_severity_excludes_superseded_findings() -> None:
+    """A superseded finding stays on the record but stops counting."""
+    standing = ReviewFinding(
+        severity=FindingSeverity.BLOCKING,
+        file="a.py",
+        line=1,
+        rule="r1",
+        evidence="e1",
+    )
+    superseded = ReviewFinding(
+        severity=FindingSeverity.BLOCKING,
+        file="a.py",
+        line=2,
+        rule="r2",
+        evidence="e2",
+        superseded_evidence="dissolved at head",
+    )
+    counts = session.count_standing_by_severity(findings=[standing, superseded])
+    assert counts[FindingSeverity.BLOCKING] == 1
+    assert session.count_by_severity(findings=[standing, superseded])[
+        FindingSeverity.BLOCKING
+    ] == 2
+
+
+def test_render_commit_section_lists_superseded_findings_with_their_evidence() -> None:
+    """A superseded finding renders with its head evidence and never counts."""
+    findings = [
+        ReviewFinding(
+            severity=FindingSeverity.BLOCKING,
+            file="a.py",
+            line=2,
+            rule="r2",
+            evidence="the recorded design",
+            superseded_evidence="commit c rewrites the design at head",
+        )
+    ]
+    counts = session.count_standing_by_severity(findings=findings)
+    section = session.render_commit_section(
+        commit_label="Commit abc123: one idea", findings=findings, counts=counts
+    )
+    assert "**BLOCKING**: 0" in section
+    assert "1 finding(s) superseded at head" in section
+    assert "Superseded at head: commit c rewrites the design at head" in section
+    assert "Original: the recorded design" in section

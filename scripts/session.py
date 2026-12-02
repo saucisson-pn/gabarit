@@ -1,15 +1,25 @@
 r"""The reviewer session machinery (ADR-0006).
 
 One headless Vibe Code session (``vibe --prompt-file``) per commit
-of the pull request, launched by the review driver (``make review``)
-in an ISOLATED empty directory whose only content is that commit's
-review bundle: the pull request goal, the commit's own message, and
-that commit's diff. Isolation is enforced by construction: the
-session sees no repository, no AGENTS.md and no session history -
-only the bundle (ADR-0006). It answers with a JSON report; this
-module recomputes every count locally, fails closed on anything it
-cannot verify, and is internal to the review driver (no CLI
-subcommand).
+of the pull request, plus one composition pass over the whole walk
+after them (engineering rule H5), launched by the review driver
+(``make review``) in an ISOLATED empty directory whose only content
+is that session's bundle. A per-commit bundle is the pull request
+goal, the commit's own message, and that commit's diff; the
+composition bundle adds every commit message in order, the
+per-commit findings, and the whole base..head diff. Isolation is
+enforced by construction: the session sees no repository, no
+AGENTS.md and no session history - only the bundle (ADR-0006). Each
+session answers with a JSON report; this module recomputes every
+count locally, fails closed on anything it cannot verify, and is
+internal to the review driver (no CLI subcommand).
+
+The composition pass is the only session that sees the sequence: it
+judges the goal at the head state, whether one commit undoes what
+another sets, and which per-commit findings the head state
+dissolves. A supersession carries its head evidence; the superseded
+finding stays on the record and stops counting toward the merge
+gate (issue #50).
 
 The session spends the INCLUDED usage of the local Vibe Code plan,
 not pay-per-token API calls - that is the point of ADR-0006.
@@ -61,12 +71,33 @@ class FindingSeverity(StrEnum):
 
 @dataclass(frozen=True)
 class ReviewFinding:
-    """One finding: a rule, a place, and the evidence for it."""
+    """One finding: a rule, a place, and the evidence for it.
+
+    ``superseded_evidence`` is set only by the composition pass, when
+    the head state dissolves the finding: the finding keeps its
+    severity and evidence - the record of what the per-commit session
+    saw - and stops counting toward the merge gate (issue #50).
+    """
 
     severity: FindingSeverity
     file: str
     line: int
     rule: str
+    evidence: str
+    superseded_evidence: str | None = None
+
+
+@dataclass(frozen=True)
+class Supersession:
+    """One per-commit finding the head state dissolves, with its evidence.
+
+    ``commit`` is the full SHA of the commit whose session reported
+    the finding and ``finding_index`` its position in that session's
+    findings, so the driver can resolve the reference fail-closed.
+    """
+
+    commit: str
+    finding_index: int
     evidence: str
 
 
@@ -121,6 +152,82 @@ with severity, file, line, rule, evidence, then recommendation). Zero \
 findings is a valid answer."""
 
 
+COMPOSITION_SYSTEM_PROMPT_TEXT = """You are the reviewer agent of this \
+project, running the composition pass that closes the commit walk of a \
+pull request (engineering rule H5). You judge ONLY the material given \
+to you in this bundle: the role contract, the architecture rules, the \
+review checklist and the decisions (ADRs) included below, plus the \
+pull request goal, the commit walk (every commit message in order), \
+the per-commit findings of the isolated sessions that ran before you, \
+and the WHOLE pull request diff, base to head.
+
+The per-commit sessions each saw one commit in isolation; you are the \
+only session that sees the sequence. Seek what that isolation cannot \
+see:
+
+- whether the pull request goal is reached at the HEAD state the \
+whole diff adds up to;
+- whether any commit undoes or contradicts what another commit sets;
+- the pull request level checklist items a one-commit bundle cannot \
+verify (the worklog entry among the changed files, the R8 size \
+budget against a split proposal in the goal);
+- which per-commit findings do not stand at the head: supersede a \
+finding only when later commits in this same walk dissolve it (the \
+file, rule or contradiction it cites no longer exists at head), and \
+cite the exact head evidence, naming the resolving commit. A \
+finding that still stands at head is NEVER superseded - when in \
+doubt, it stands.
+
+Every finding and every supersession must carry concrete evidence (a \
+counterexample, a quote, the resolving commit). You do not guess \
+what the author meant; you seek counterexamples.
+
+Answer with a single JSON object, nothing else, in exactly this shape:
+
+{
+  "findings": [
+    {
+      "severity": "BLOCKING" | "TO-FIX" | "SUGGESTION",
+      "file": "path from the whole diff",
+      "line": 42,
+      "rule": "the violated rule, in a few words",
+      "evidence": "the counterexample or evidence, one or two sentences"
+    }
+  ],
+  "supersessions": [
+    {
+      "commit": "the full SHA of the commit whose session reported the finding",
+      "finding_index": 0,
+      "evidence": "the head evidence that dissolves the finding, one or two sentences"
+    }
+  ],
+  "recommendation": "merge" | "iterate"
+}
+
+Severity contract: BLOCKING = violates a checklist rule, an ADR or the \
+acceptance criteria, no merge until fixed. TO-FIX = real problem, merge \
+can proceed only if trivial and tracked. SUGGESTION = advisory, never \
+blocks. Zero findings and zero supersessions are valid answers. You \
+never merge, never modify code, never soften a violation, and never \
+supersede a finding the head state still carries."""
+
+
+COMPOSITION_PROMPT_TEXT = """You are closing the review of a pull \
+request with its composition pass. The file `bundle.md` in this \
+directory is your ENTIRE context: the role contract, the architecture \
+rules, the review checklist, the decisions (ADRs), the pull request \
+goal, the commit walk, the per-commit findings, and the whole diff \
+from base to head. There is nothing else in this directory, and \
+nothing else exists for you.
+
+Read `bundle.md`, judge the whole walk at its head state and the \
+per-commit findings against it, seeking counterexamples, then answer \
+with a single JSON object, nothing else, in exactly the shape the role \
+contract in the bundle defines (findings, then supersessions, then \
+recommendation). Zero findings and zero supersessions are valid \
+answers."""
+
+
 def load_model_name() -> str:
     """The reviewing model; empty means the CLI's active model (ADR-0006).
 
@@ -152,7 +259,38 @@ def load_time_limit_seconds() -> int:
 
 
 def run_reviewer_session(*, model_name: str, bundle_path: Path) -> str:
-    """Run the headless reviewer session; return its final answer text.
+    """Run the headless per-commit reviewer session; return its final answer text."""
+    return run_headless_session(
+        model_name=model_name,
+        bundle_path=bundle_path,
+        system_prompt_text=SYSTEM_PROMPT_TEXT,
+        prompt_text=REVIEWER_PROMPT_TEXT,
+    )
+
+
+def run_composition_session(*, model_name: str, bundle_path: Path) -> str:
+    """Run the headless composition-pass session; return its final answer text.
+
+    Same isolation, same budget, same fail-closed contract as a
+    per-commit session: only the bundle and the role contract differ
+    (engineering rule H5, issue #50).
+    """
+    return run_headless_session(
+        model_name=model_name,
+        bundle_path=bundle_path,
+        system_prompt_text=COMPOSITION_SYSTEM_PROMPT_TEXT,
+        prompt_text=COMPOSITION_PROMPT_TEXT,
+    )
+
+
+def run_headless_session(
+    *,
+    model_name: str,
+    bundle_path: Path,
+    system_prompt_text: str,
+    prompt_text: str,
+) -> str:
+    """Run one headless reviewer session; return its final answer text.
 
     The session runs in a fresh empty directory containing only the
     bundle and the two prompt files - isolation by construction: no
@@ -165,9 +303,9 @@ def run_reviewer_session(*, model_name: str, bundle_path: Path) -> str:
     try:
         shutil.copyfile(bundle_path, session_directory / BUNDLE_FILE_NAME)
         (session_directory / SYSTEM_PROMPT_FILE_NAME).write_text(
-            SYSTEM_PROMPT_TEXT, encoding="utf-8"
+            system_prompt_text, encoding="utf-8"
         )
-        (session_directory / PROMPT_FILE_NAME).write_text(REVIEWER_PROMPT_TEXT, encoding="utf-8")
+        (session_directory / PROMPT_FILE_NAME).write_text(prompt_text, encoding="utf-8")
         command = [
             REVIEWER_CLI_COMMAND,
             "--prompt-file",
@@ -327,11 +465,69 @@ def parse_report(*, answer_text: str) -> list[ReviewFinding]:
     return [parse_finding(finding_container=entry) for entry in findings_container]
 
 
+def parse_supersession(*, supersession_container: object) -> Supersession:
+    """Validate and narrow one supersession entry, or fail closed."""
+    if not isinstance(supersession_container, dict):
+        raise ReviewProtocolError("a supersession is not an object")
+    commit_container: object = supersession_container.get("commit")
+    finding_index_container: object = supersession_container.get("finding_index")
+    evidence_container: object = supersession_container.get("evidence")
+    if not isinstance(commit_container, str) or not commit_container.strip():
+        raise ReviewProtocolError("a supersession has no commit")
+    if not isinstance(finding_index_container, int):
+        raise ReviewProtocolError("a supersession has no integer finding_index")
+    if not isinstance(evidence_container, str) or not evidence_container.strip():
+        raise ReviewProtocolError("a supersession has no evidence")
+    return Supersession(
+        commit=commit_container,
+        finding_index=finding_index_container,
+        evidence=evidence_container,
+    )
+
+
+def parse_composition_report(*, answer_text: str) -> tuple[list[ReviewFinding], list[Supersession]]:
+    """Parse the composition answer into findings and supersessions."""
+    try:
+        report_container: object = json.loads(answer_text)
+    except json.JSONDecodeError as json_error:
+        raise ReviewProtocolError(
+            f"the answer is not valid JSON: {json_error}"
+        ) from json_error
+    if not isinstance(report_container, dict):
+        raise ReviewProtocolError("the report is not an object")
+    findings_container: object = report_container.get("findings")
+    if not isinstance(findings_container, list):
+        raise ReviewProtocolError("the report has no findings list")
+    supersessions_container: object = report_container.get("supersessions")
+    if not isinstance(supersessions_container, list):
+        raise ReviewProtocolError("the report has no supersessions list")
+    findings = [parse_finding(finding_container=entry) for entry in findings_container]
+    supersessions = [
+        parse_supersession(supersession_container=entry) for entry in supersessions_container
+    ]
+    return findings, supersessions
+
+
 def count_by_severity(*, findings: Sequence[ReviewFinding]) -> dict[FindingSeverity, int]:
     """Recompute the counts locally - the session's own counts are never trusted."""
     counts = dict.fromkeys(FindingSeverity, 0)
     for finding in findings:
         counts[finding.severity] += 1
+    return counts
+
+
+def count_standing_by_severity(
+    *, findings: Sequence[ReviewFinding]
+) -> dict[FindingSeverity, int]:
+    """Count only the findings that still stand at the head (issue #50).
+
+    A superseded finding stays on the record, listed with its head
+    evidence; it stops counting toward the merge gate.
+    """
+    counts = dict.fromkeys(FindingSeverity, 0)
+    for finding in findings:
+        if finding.superseded_evidence is None:
+            counts[finding.severity] += 1
     return counts
 
 
@@ -351,11 +547,27 @@ def render_commit_section(
         f" - **SUGGESTION**: {counts[FindingSeverity.SUGGESTION]}"
     )
     section_parts.append("")
+    superseded_count = sum(
+        1 for finding in findings if finding.superseded_evidence is not None
+    )
+    if superseded_count:
+        section_parts.append(
+            f"- {superseded_count} finding(s) superseded at head by the"
+            " composition pass - listed below, not counted."
+        )
+        section_parts.append("")
     if findings:
         section_parts.append("| Severity | Location | Rule | Evidence |")
         section_parts.append("| --- | --- | --- | --- |")
         for finding in findings:
             safe_evidence = finding.evidence.replace("|", "\\|").replace("\n", " ")
+            if finding.superseded_evidence is not None:
+                safe_supersession = (
+                    finding.superseded_evidence.replace("|", "\\|").replace("\n", " ")
+                )
+                safe_evidence = (
+                    f"Superseded at head: {safe_supersession}. Original: {safe_evidence}"
+                )
             safe_rule = finding.rule.replace("|", "\\|").replace("\n", " ")
             section_parts.append(
                 f"| {finding.severity.value} | {finding.file}:{finding.line}"
@@ -378,3 +590,18 @@ def evaluate_answer(
     """
     findings = parse_report(answer_text=narrow_json_answer(answer_text=answer_text))
     return findings, count_by_severity(findings=findings)
+
+
+def evaluate_composition_answer(
+    *,
+    answer_text: str,
+) -> tuple[list[ReviewFinding], list[Supersession]]:
+    """Narrow, parse and validate one composition answer, in one place.
+
+    The findings and supersessions are validated here, never trusted
+    raw from the session; the driver recomputes every count and
+    resolves every supersession reference fail-closed (issue #50).
+    Raises ReviewProtocolError on any contract violation; the review
+    driver turns that into protocol failure.
+    """
+    return parse_composition_report(answer_text=narrow_json_answer(answer_text=answer_text))
