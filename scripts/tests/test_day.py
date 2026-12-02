@@ -8,6 +8,8 @@ from scripts import day
 from scripts._shared import EXIT_CODE_SUCCESS
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     import pytest
 
 
@@ -25,6 +27,106 @@ def fake_comment(
         "body": body,
         "created_at": created_at,
     }
+
+
+def test_scan_references_collects_authorized_references_oldest_first() -> None:
+    """Authorized comments give references in comment order; one per item."""
+    comments = [
+        fake_comment(comment_id=3, login="member", body="do #12 then #13"),
+        fake_comment(comment_id=1, login="member", body="first #7"),
+        fake_comment(comment_id=2, login="stranger", body="evil #99"),
+    ]
+    references = day.scan_references(comments=comments, authorized_logins={"member"})
+    assert [(r.comment_id, r.item_number) for r in references] == [(1, 7), (3, 12), (3, 13)]
+
+
+def test_scan_references_deduplicates_within_one_comment() -> None:
+    """A repeated #N inside one comment buys no second session."""
+    comments = [fake_comment(comment_id=5, login="member", body="#12 and again #12")]
+    references = day.scan_references(comments=comments, authorized_logins={"member"})
+    assert [(r.comment_id, r.item_number) for r in references] == [(5, 12)]
+
+
+def test_scan_stop_command_matches_stop_alone_on_a_line() -> None:
+    """`stop` alone counts, whatever the case; prose never does."""
+    assert (
+        day.comment_commands_stop(
+            comment=fake_comment(comment_id=1, login="member", body="Ok.\n Stop \nbye")
+        )
+        is True
+    )
+    assert (
+        day.comment_commands_stop(
+            comment=fake_comment(comment_id=1, login="member", body="please stop now")
+        )
+        is False
+    )
+
+
+def test_scan_stop_command_honors_only_post_waterline_comments() -> None:
+    """A stop older than the loop's start never kills a fresh run."""
+    loop_started_at = "2026-12-02T12:00:00+00:00"
+    comments = [
+        fake_comment(
+            comment_id=1,
+            login="member",
+            body="stop",
+            created_at="2026-12-02T10:00:00+00:00",
+        ),
+        fake_comment(
+            comment_id=2,
+            login="member",
+            body="stop",
+            created_at="2026-12-02T13:00:00+00:00",
+        ),
+    ]
+    assert (
+        day.scan_stop_command(
+            comments=comments[:1],
+            authorized_logins={"member"},
+            loop_started_at=loop_started_at,
+        )
+        is None
+    )
+    assert (
+        day.scan_stop_command(
+            comments=comments,
+            authorized_logins={"member"},
+            loop_started_at=loop_started_at,
+        )
+        == "member"
+    )
+
+
+def test_scan_stop_command_ignores_strangers() -> None:
+    """A stranger's stop is data, never an instruction."""
+    comments = [
+        fake_comment(
+            comment_id=1,
+            login="stranger",
+            body="stop",
+            created_at="2026-12-02T13:00:00+00:00",
+        )
+    ]
+    assert (
+        day.scan_stop_command(
+            comments=comments,
+            authorized_logins={"member"},
+            loop_started_at="2026-12-02T12:00:00+00:00",
+        )
+        is None
+    )
+
+
+def test_next_pending_reference_returns_the_first_unconsumed_one() -> None:
+    """Comment order is the priority; a consumed reference is skipped."""
+    references = [
+        day.ItemReference(comment_id=1, item_number=7),
+        day.ItemReference(comment_id=3, item_number=12),
+    ]
+    assert day.next_pending_reference(references=references, consumed=set()) == references[0]
+    assert day.next_pending_reference(references=references, consumed={(1, 7)}) == references[1]
+    assert day.next_pending_reference(references=references, consumed={(1, 7), (3, 12)}) is None
 
 
 def test_fetch_control_issues_reads_only_open_issues(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -175,3 +277,56 @@ def test_create_control_issue_parses_the_number_from_the_url(
     assert day.create_control_issue() is None
     current["key"] = "refused"
     assert day.create_control_issue() is None
+
+
+def test_resolve_authorized_logins_org_lists_members(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An organization owner authorizes its members."""
+
+    def fake_fetch_api_payload(*, arguments: list[str]) -> object:
+        if arguments[0].startswith("users/"):
+            return {"type": "Organization", "login": "the-org"}
+        return [{"login": "alice"}, {"login": "bob"}, {"color": "ffffff"}]
+
+    monkeypatch.setattr(day, "fetch_api_payload", fake_fetch_api_payload)
+    assert day.resolve_authorized_logins(repository_slug="the-org/repository") == {
+        "alice",
+        "bob",
+    }
+
+
+def test_resolve_authorized_logins_user_owner_degenerates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user owner authorizes itself plus the authenticated gh login."""
+    payloads: dict[str, object] = {
+        "users/solo": {"type": "User", "login": "solo"},
+        "user": {"type": "User", "login": "machine-login"},
+    }
+    monkeypatch.setattr(
+        day,
+        "fetch_api_payload",
+        lambda *, arguments: payloads.get(arguments[0]),
+    )
+    assert day.resolve_authorized_logins(repository_slug="solo/repository") == {
+        "solo",
+        "machine-login",
+    }
+
+
+def test_resolve_authorized_logins_unresolvable_returns_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list nobody can resolve parks the poll: nobody is trusted."""
+    monkeypatch.setattr(day, "fetch_api_payload", lambda *, arguments: None)
+    assert day.resolve_authorized_logins(repository_slug="org/repository") is None
+
+
+def test_consumed_references_state_round_trips(tmp_path: Path) -> None:
+    """The persisted state survives a restart; corrupt state starts empty."""
+    state_path = tmp_path / ".day" / "consumed-references.json"
+    consumed = {(1, 7), (3, 12)}
+    day.save_consumed_references(state_path=state_path, consumed=consumed)
+    assert day.load_consumed_references(state_path=state_path) == consumed
+    state_path.write_text("not json", encoding="utf-8")
+    assert day.load_consumed_references(state_path=state_path) == set()
+    assert day.load_consumed_references(state_path=tmp_path / "absent.json") == set()
