@@ -27,7 +27,7 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 - Superseded ADRs are removed from the repository; ADR numbers are
   never reused.
 - **Numbering**: ADR numbers `0001`-`0099` are reserved for the
-  template's own decisions (currently 0001-0013). A project
+  template's own decisions (currently 0001-0015). A project
   instantiated from this template numbers its own, project-specific
   ADRs from `0100` upward, so a template update can add new template
   ADRs without ever colliding with the project's.
@@ -58,3 +58,5 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 | [0011](adr-0011-adr-admission-and-draft-week.md) | ADR admission test and the seven-day draft window with reviewer usage verdict |
 | [0012](adr-0012-gates-manifest.md) | Gate activation manifest (gates.yaml), gate catalog, shared data formats, per-environment flavors |
 | [0013](adr-0013-dependabot.md) | Dependabot owns dependency maintenance: native, config in-seed, no org grant |
+| [0014](adr-0014-vibe-runtime-profile.md) | The Vibe runtime profile as template data: model presets with aliases and prices, read-only reviewer agent |
+| [0015](adr-0015-attended-day-loop.md) | Attended day loop: one day-control issue, one session per authorized reference, membership-gated, stop command |
