@@ -527,9 +527,7 @@ def apply_supersessions(
             if superseded_evidence is None:
                 rebuilt_findings.append(finding)
             else:
-                rebuilt_findings.append(
-                    replace(finding, superseded_evidence=superseded_evidence)
-                )
+                rebuilt_findings.append(replace(finding, superseded_evidence=superseded_evidence))
                 superseded_count += 1
         rebuilt_reviews.append(
             CommitReview(

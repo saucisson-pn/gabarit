@@ -496,9 +496,7 @@ def test_apply_supersessions_keeps_the_first_supersession() -> None:
         evidence="An oversized commit.",
     )
     first = session.Supersession(commit="1" * 40, finding_index=0, evidence="First evidence.")
-    second = session.Supersession(
-        commit="1" * 40, finding_index=0, evidence="Second evidence."
-    )
+    second = session.Supersession(commit="1" * 40, finding_index=0, evidence="Second evidence.")
     rebuilt, superseded_count = review.apply_supersessions(
         commit_reviews=[_commit_review(sha="1" * 40, subject="feat: one", findings=[blocking])],
         supersessions=[first, second],
