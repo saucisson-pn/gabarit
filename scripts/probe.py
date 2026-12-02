@@ -10,6 +10,15 @@ commits, one by one, not only the tip. Bisectability is the point: a
 green tip over a red middle commit poisons ``git bisect`` for every
 future agent.
 
+Besides greenness, the probe gates each commit's SIZE against the
+per-commit budget of R8 (issue #48): a commit over
+``SIZE_BUDGET_LINES`` changed lines whose message declares no
+``Size-Exception: <reason>`` trailer is refused here, BEFORE the
+worktree, BEFORE any review - re-splitting the history after a review
+invalidates the reviewed head (issue #41), so the budget gates at the
+door. The trailer is the auditable escape for a genuinely indivisible
+idea; the reviewer session judges whether the exception is honest.
+
 Nothing outside the worktree moves: no branch is touched, no push
 happens, ``main`` and ``daily`` are never written. The probe reports
 and exits; it never repairs.
@@ -39,6 +48,9 @@ DEFAULT_BASE_REF = "origin/daily"
 PROBE_BRANCH_PREFIX = "probe-merge/"
 COMMIT_SHA_LENGTH = 12
 FAILING_FRONT_OUTPUT_LINES = 30
+SIZE_BUDGET_LINES = 500  # R8's per-commit edge: the "~" is a hard edge here
+SIZE_EXCEPTION_TRAILER = "Size-Exception:"
+NUMSTAT_FIELD_COUNT = 3  # additions, deletions and the path of a numstat line
 
 # The fast fronts of H5 - the cheap deterministic oracles that must
 # pass on EVERY commit of the branch, not only on its tip. Same argv
@@ -108,6 +120,79 @@ def list_commits(*, base_commit: str, head_commit: str) -> list[str]:
 def commit_subject(*, commit: str) -> str:
     """Return a commit's subject line - its declared contract (H5)."""
     return run_git(arguments=["show", "-s", "--format=%s", commit]).strip()
+
+
+def commit_message_text(*, commit: str) -> str:
+    """Return a commit's full message: the contract the reviewer judges."""
+    return run_git(arguments=["show", "-s", "--format=%B", commit])
+
+
+def commit_changed_lines(*, commit: str) -> int:
+    """Return one commit's changed lines: additions plus deletions.
+
+    The count comes from numstat, the same lines the PR budget of R8
+    counts. Binary files carry no line counts (numstat prints ``-``)
+    and are skipped - a stated limitation of the gate, never a
+    silent one: a binary payload smuggled past the budget is covered
+    by the declared exception the reviewer judges, not by this count.
+    """
+    output = run_git(arguments=["diff-tree", "--no-commit-id", "--numstat", "-r", commit])
+    changed_lines = 0
+    for line in output.splitlines():
+        fields = line.split("\t")
+        if len(fields) < NUMSTAT_FIELD_COUNT:
+            continue
+        additions, deletions = fields[0], fields[1]
+        if additions.isdigit() and deletions.isdigit():
+            changed_lines += int(additions) + int(deletions)
+    return changed_lines
+
+
+def declares_size_exception(*, commit: str) -> bool:
+    """Tell whether the commit message declares a Size-Exception trailer.
+
+    The trailer is the auditable escape of R8's per-commit budget: it
+    lives in the history, it names a reason, and the reviewer session
+    judges whether the reason is honest. A trailer without a reason
+    declares nothing.
+    """
+    for line in commit_message_text(commit=commit).splitlines():
+        remainder = line.removeprefix(SIZE_EXCEPTION_TRAILER)
+        if line.startswith(SIZE_EXCEPTION_TRAILER) and remainder.strip():
+            return True
+    return False
+
+
+def check_commit_size(*, commit: str) -> None:
+    """Refuse an oversized commit without a declared exception (R8).
+
+    One reviewer session per commit (H5) is only as good as the grain
+    of the commits it receives: a session over a huge diff dilutes the
+    attention budget the whole chain spends. The refusal fires BEFORE
+    any review because re-splitting the history after one invalidates
+    the reviewed head (issue #41) - the budget gates at the door.
+    """
+    changed_lines = commit_changed_lines(commit=commit)
+    if changed_lines <= SIZE_BUDGET_LINES:
+        return
+    if declares_size_exception(commit=commit):
+        print(
+            f"  {commit[:COMMIT_SHA_LENGTH]} {commit_subject(commit=commit)}"
+            f" - over the size budget ({changed_lines} changed lines),"
+            " declared Size-Exception: allowed, the reviewer judges it."
+        )
+        return
+    print(
+        f"Probe refused: commit {commit[:COMMIT_SHA_LENGTH]}"
+        f" {commit_subject(commit=commit)} changes {changed_lines} lines,"
+        f" over the {SIZE_BUDGET_LINES}-line per-commit budget (R8) -"
+        " re-split the history into smaller one-idea commits now, before"
+        " any review; or, if the idea genuinely cannot split, declare a"
+        f" `{SIZE_EXCEPTION_TRAILER} <reason>` trailer in the commit"
+        " message and let the reviewer judge it.",
+        file=sys.stderr,
+    )
+    raise SystemExit(EXIT_CODE_CRITERIA_UNMET)
 
 
 def prepare_worktree(*, head_commit: str) -> WorktreeContext:
@@ -245,13 +330,15 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     """Register the probe-merge subcommand."""
     subparser = subparsers.add_parser(
         "probe-merge",
-        help="Probe every commit of this branch: replay onto a base, run the fast fronts.",
+        help="Probe every commit of this branch: size budget, replay, fast fronts.",
         description=(
-            "Local merge probe (ADR-0008 N5, H5): rebases this branch"
-            " onto the base inside a throwaway worktree and requires"
-            " every replayed commit to be green on the fast fronts"
-            " (lint, typecheck, imports). Never opens a PR, never"
-            " pushes, never writes main or daily."
+            "Local merge probe (ADR-0008 N5, H5; R8 per-commit size"
+            " budget): refuses a commit over ~500 changed lines without"
+            " a declared `Size-Exception: <reason>` trailer, then"
+            " rebases this branch onto the base inside a throwaway"
+            " worktree and requires every replayed commit to be green"
+            " on the fast fronts (lint, typecheck, imports). Never"
+            " opens a PR, never pushes, never writes main or daily."
         ),
     )
     subparser.add_argument(
@@ -263,7 +350,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 
 def run(*, arguments: argparse.Namespace) -> int:
-    """Entry point: replay, probe every commit, report per-commit greenness."""
+    """Entry point: size gate, replay, probe every commit, report greenness."""
     ensure_clean_work_tree()
     base_commit = resolve_commit(commitish=arguments.base_ref)
     head_commit = resolve_commit(commitish="HEAD")
@@ -271,6 +358,8 @@ def run(*, arguments: argparse.Namespace) -> int:
     if not commits:
         print(f"Probe refused: HEAD is at {arguments.base_ref}; nothing to probe.")
         return EXIT_CODE_CRITERIA_UNMET
+    for commit in commits:
+        check_commit_size(commit=commit)
     print(
         f"Probing {len(commits)} commit(s) onto {arguments.base_ref}"
         " (rebase replay in a throwaway worktree)."
