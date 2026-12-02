@@ -203,6 +203,129 @@ def test_review_context_refuses_a_missing_head_sha() -> None:
     assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
 
 
+def _bound_report() -> dict[str, object]:
+    """A review report bound, inside itself, to PR 41 and head abc123."""
+    return {"blocking_count": 0, "pr_number": 41, "head_sha": "abc123"}
+
+
+def test_report_binding_accepts_this_pull_request_and_head() -> None:
+    """A report carrying this pull request's binding is a merge ticket."""
+    merge.check_report_binding(
+        report=_bound_report(),
+        pull_request_number=41,
+        head_sha="abc123",
+    )
+
+
+def test_report_binding_refuses_a_report_without_binding() -> None:
+    """A report predating the binding is stale, never a merge ticket."""
+    with pytest.raises(SystemExit) as exit_information:
+        merge.check_report_binding(
+            report={"blocking_count": 0},
+            pull_request_number=41,
+            head_sha="abc123",
+        )
+    assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
+
+
+def test_report_binding_refuses_another_pull_request() -> None:
+    """A report written for another pull request is stale."""
+    with pytest.raises(SystemExit) as exit_information:
+        merge.check_report_binding(
+            report={"blocking_count": 0, "pr_number": 40, "head_sha": "abc123"},
+            pull_request_number=41,
+            head_sha="abc123",
+        )
+    assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
+
+
+def test_report_binding_refuses_a_moved_head() -> None:
+    """A report written for another head covers a branch that moved."""
+    with pytest.raises(SystemExit) as exit_information:
+        merge.check_report_binding(
+            report={"blocking_count": 0, "pr_number": 41, "head_sha": "def456"},
+            pull_request_number=41,
+            head_sha="abc123",
+        )
+    assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
+
+
+def _posted_report_comment(*, head_sha: str) -> dict[str, object]:
+    """One posted reviewer report covering the given head (issue #41)."""
+    return {
+        "body": (
+            "## Reviewer agent report\n\n"
+            f"Pull request #41, reviewed head: `{head_sha}`.\n\n"
+            "Reviewer model: `large` (profile: core)."
+        )
+    }
+
+
+def test_extract_reviewed_head_sha_reads_the_declared_head() -> None:
+    """The declared head line is read back exactly as written."""
+    body = "## Reviewer agent report\n\nPull request #41, reviewed head: `abc123`."
+    assert merge.extract_reviewed_head_sha(comment_body=body) == "abc123"
+
+
+def test_extract_reviewed_head_sha_returns_none_without_a_declaration() -> None:
+    """A report predating the binding declares no head."""
+    body = "## Reviewer agent report\n\nReviewer model: `large` (profile: core)."
+    assert merge.extract_reviewed_head_sha(comment_body=body) is None
+
+
+def test_latest_review_report_comment_returns_the_newest_report() -> None:
+    """Only the newest posted report counts, however old the record below."""
+    comments: list[dict[str, object]] = [
+        _posted_report_comment(head_sha="old000"),
+        {"body": "An unrelated human comment."},
+        _posted_report_comment(head_sha="abc123"),
+    ]
+    comment = merge.latest_review_report_comment(comments=comments)
+    assert comment is not None
+    body = comment.get("body")
+    assert isinstance(body, str)
+    assert merge.extract_reviewed_head_sha(comment_body=body) == "abc123"
+
+
+def test_latest_review_report_comment_returns_none_without_a_report() -> None:
+    """A record with no reviewer report at all has no newest report."""
+    comments: list[dict[str, object]] = [{"body": "An unrelated human comment."}]
+    assert merge.latest_review_report_comment(comments=comments) is None
+
+
+def test_posted_report_accepts_a_comment_covering_the_head() -> None:
+    """A posted report covering the current head opens the gate."""
+    merge.check_posted_report(
+        comments=[_posted_report_comment(head_sha="abc123")],
+        head_sha="abc123",
+    )
+
+
+def test_posted_report_refuses_an_empty_record() -> None:
+    """Local files alone never merge: no posted report, no merge."""
+    with pytest.raises(SystemExit) as exit_information:
+        merge.check_posted_report(comments=[], head_sha="abc123")
+    assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
+
+
+def test_posted_report_refuses_a_pre_binding_comment() -> None:
+    """A posted report that declares no head predates the binding."""
+    comment = {"body": "## Reviewer agent report\n\nReviewer model: `large`."}
+    with pytest.raises(SystemExit) as exit_information:
+        merge.check_posted_report(comments=[comment], head_sha="abc123")
+    assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
+
+
+def test_posted_report_refuses_a_comment_covering_an_older_head() -> None:
+    """A posted report covering an older head is a stale record."""
+    with pytest.raises(SystemExit) as exit_information:
+        merge.check_posted_report(
+            comments=[_posted_report_comment(head_sha="def456")],
+            head_sha="abc123",
+        )
+    assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
+
+
 def test_load_review_report_refuses_a_missing_file(tmp_path: Path) -> None:
     """No report file: criteria unmet, never a silent merge."""
     with pytest.raises(SystemExit) as exit_information:
