@@ -16,6 +16,8 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,6 +28,8 @@ ENVIRONMENT_FILE_NAME = ".env"
 CLAIM_LABEL_NAME = "night-claimed"
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+
+ROUTING_TABLE_PATH = REPOSITORY_ROOT / ".vibe" / "routing.toml"
 
 EXIT_CODE_SUCCESS = 0
 EXIT_CODE_CRITERIA_UNMET = 1
@@ -174,3 +178,85 @@ def extract_head_ref(*, pull_request: dict[str, object]) -> str:
     """Return the pull request head branch name, empty when unknown."""
     head_container = pull_request.get("head")
     return head_container.get("ref", "") if isinstance(head_container, dict) else ""
+
+
+@dataclass(frozen=True)
+class ModelProfile:
+    """One routing profile: a model alias and a thinking level (ADR-0014)."""
+
+    name: str
+    model: str
+    thinking: str
+
+
+def load_routing_table(*, table_path: Path | None = None) -> dict[str, object] | None:
+    """Load the routing table; None means absent - routing is an optimization, not protocol."""
+    resolved_path = table_path if table_path is not None else ROUTING_TABLE_PATH
+    if not resolved_path.is_file():
+        print(
+            f"Warning: no routing table at {resolved_path}"
+            " - sessions run on the configured default model."
+        )
+        return None
+    try:
+        raw_table: object = tomllib.loads(resolved_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as table_error:
+        print(
+            f"Warning: the routing table is unreadable: {table_error}"
+            " - sessions run on the configured default model."
+        )
+        return None
+    if not isinstance(raw_table, dict):
+        print(
+            "Warning: the routing table is not an object"
+            " - sessions run on the configured default model."
+        )
+        return None
+    return raw_table
+
+
+def parse_model_profiles(*, routing_table: dict[str, object]) -> dict[str, ModelProfile]:
+    """Narrow the [profiles] section into validated profiles; empty when absent."""
+    profiles_container: object = routing_table.get("profiles")
+    if not isinstance(profiles_container, dict):
+        print("Warning: the routing table has no [profiles] section.")
+        return {}
+    profiles: dict[str, ModelProfile] = {}
+    for profile_name, profile_entry in profiles_container.items():
+        if not isinstance(profile_entry, dict):
+            print(f"Warning: the profile {profile_name} is not an object - skipped.")
+            continue
+        model = profile_entry.get("model")
+        if not isinstance(model, str) or not model.strip():
+            print(f"Warning: the profile {profile_name} has no model - skipped.")
+            continue
+        thinking = profile_entry.get("thinking")
+        thinking_text = thinking if isinstance(thinking, str) else ""
+        profiles[profile_name] = ModelProfile(
+            name=profile_name,
+            model=model.strip(),
+            thinking=thinking_text.strip(),
+        )
+    return profiles
+
+
+def item_label_names(*, item: dict[str, object]) -> set[str]:
+    """The item's label names, empty when the payload carries none."""
+    labels = item.get("labels", [])
+    if not isinstance(labels, list):
+        return set()
+    label_names: set[str] = set()
+    for entry in labels:
+        if isinstance(entry, dict):
+            name = entry.get("name", "")
+            if isinstance(name, str):
+                label_names.add(name)
+    return label_names
+
+
+def section_string_list(*, section: dict[str, object], key: str) -> tuple[str, ...]:
+    """Read a list of strings from a routing section; empty when absent."""
+    values = section.get(key)
+    if not isinstance(values, list):
+        return ()
+    return tuple(value for value in values if isinstance(value, str))
