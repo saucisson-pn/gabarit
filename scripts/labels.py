@@ -1,7 +1,7 @@
 """Protocol label bootstrap (AGENTS.md, docs/protocol.md).
 
-The protocol commands three labels - ``needs-human``, ``blocked`` and
-``night-claimed`` - and every command that applies one fails when the
+The protocol commands four labels - ``needs-human``, ``blocked``,
+``night-claimed`` and ``day-control`` - and every command that applies one fails when the
 repository was never given it: the 2026-12-01 fix/10 session skipped
 its mandated escalation step because ``gh pr edit --add-label
 needs-human`` met a repository without the label (issue #38). This
@@ -57,6 +57,11 @@ PROTOCOL_LABELS: tuple[ProtocolLabel, ...] = (
         color="1d76db",
         description="The unattended loop claimed this item (ADR-0007).",
     ),
+    ProtocolLabel(
+        name="day-control",
+        color="0e8a16",
+        description="The permanent day-loop control issue (ADR-0015).",
+    ),
 )
 
 
@@ -109,9 +114,10 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Create the protocol labels on GitHub when missing (AGENTS.md).",
         description=(
             "Protocol label bootstrap: creates the labels the protocol"
-            " commands (needs-human, blocked, night-claimed) through gh,"
-            " leaving existing labels untouched. Fail closed: a refused"
-            " fetch or creation exits protocol-failure, never a silent skip."
+            " commands (needs-human, blocked, night-claimed, day-control)"
+            " through gh, leaving existing labels untouched. Fail closed:"
+            " a refused fetch or creation exits protocol-failure, never"
+            " a silent skip."
         ),
     )
     subparser.set_defaults(runner=run)
