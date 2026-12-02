@@ -452,3 +452,19 @@ def test_claim_referenced_item_targets_issue_or_pr_edit(monkeypatch: pytest.Monk
         ["issue", "edit", "12", "--add-label", "night-claimed"],
         ["pr", "edit", "13", "--add-label", "night-claimed"],
     ]
+
+
+def test_verdicts_never_use_the_reference_syntax() -> None:
+    """Loop-authored comments carry no #N: the loop must not re-queue itself."""
+    skip_verdict = day.render_skip_verdict(item_number=12, reason="it is closed")
+    session_verdict = day.render_session_verdict(
+        item_number=12,
+        is_pull_request=False,
+        exit_code=0,
+        elapsed_seconds=61,
+        cost_summary="model: test",
+        stays_claimed=True,
+    )
+    assert day.ITEM_REFERENCE_PATTERN.search(skip_verdict) is None
+    assert day.ITEM_REFERENCE_PATTERN.search(session_verdict) is None
+    assert "remove the label" in session_verdict
