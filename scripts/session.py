@@ -490,9 +490,7 @@ def parse_composition_report(*, answer_text: str) -> tuple[list[ReviewFinding], 
     try:
         report_container: object = json.loads(answer_text)
     except json.JSONDecodeError as json_error:
-        raise ReviewProtocolError(
-            f"the answer is not valid JSON: {json_error}"
-        ) from json_error
+        raise ReviewProtocolError(f"the answer is not valid JSON: {json_error}") from json_error
     if not isinstance(report_container, dict):
         raise ReviewProtocolError("the report is not an object")
     findings_container: object = report_container.get("findings")
@@ -516,9 +514,7 @@ def count_by_severity(*, findings: Sequence[ReviewFinding]) -> dict[FindingSever
     return counts
 
 
-def count_standing_by_severity(
-    *, findings: Sequence[ReviewFinding]
-) -> dict[FindingSeverity, int]:
+def count_standing_by_severity(*, findings: Sequence[ReviewFinding]) -> dict[FindingSeverity, int]:
     """Count only the findings that still stand at the head (issue #50).
 
     A superseded finding stays on the record, listed with its head
@@ -547,9 +543,7 @@ def render_commit_section(
         f" - **SUGGESTION**: {counts[FindingSeverity.SUGGESTION]}"
     )
     section_parts.append("")
-    superseded_count = sum(
-        1 for finding in findings if finding.superseded_evidence is not None
-    )
+    superseded_count = sum(1 for finding in findings if finding.superseded_evidence is not None)
     if superseded_count:
         section_parts.append(
             f"- {superseded_count} finding(s) superseded at head by the"
