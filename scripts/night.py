@@ -41,8 +41,13 @@ session) lands in ``.night/night-loop.log`` (override it with
 ``NIGHT_LOG_FILE``). Every session prompt is kept under
 ``.night/sessions/<run>/`` for the morning audit, and a running
 session logs a heartbeat every ``NIGHT_HEARTBEAT_SECONDS`` (default
-60, 0 disables it). The morning audit reads the terminal; the
-post-mortem reads the log.
+60, 0 disables it). Each session also exports its cost
+(``--output-dir``: token usage, indicative cost, stop reason, the
+per-subagent breakdown) beside its prompt; the summary lands in both
+output channels and in a comment on the worked item - warn-and-
+continue: a missing export or a failed posting never masks the
+verdict. The morning audit reads the terminal; the post-mortem reads
+the log.
 """
 
 import dataclasses
@@ -74,6 +79,21 @@ EXIT_CODE_ALL_ISSUES_PROCESSED = EXIT_CODE_SUCCESS  # a subcommand-local alias, 
 DEVELOPER_CLI_COMMAND = "vibe"
 SESSION_TRUST_FLAG = "--trust"
 SESSION_OUTPUT_FORMAT = "text"
+SESSION_EXPORT_FILE_NAME = "export.json"
+# The export's fields are not documented in this repository: the
+# extractor lists every field it knows, and the first real run
+# confirms the schema (the raw keys land in the trace either way).
+COST_EXPORT_KEYS = (
+    "cost",
+    "model",
+    "outcome",
+    "price",
+    "stop",
+    "stop_reason",
+    "token_usage",
+    "tokens",
+    "usage",
+)
 PROMPT_TEMPLATE_PATH = ".vibe/prompts/night-issue.md"
 AUTO_PROMPT_TEMPLATE_PATH = ".vibe/prompts/night-auto.md"
 ISSUE_PLACEHOLDER = "{{issue}}"
@@ -799,9 +819,15 @@ def build_prompt(*, template: str, placeholder: str, replacement: str) -> str:
     return f"{template}\n\n{replacement}\n"
 
 
+def resolve_export_directory(*, prompt_path: Path) -> Path:
+    """The per-session export directory, beside the session's prompt file."""
+    return prompt_path.parent / f"{prompt_path.stem}-export"
+
+
 def build_session_command(
     *,
     prompt_path: Path,
+    export_directory: Path,
     maximum_session_turns: int,
     session_time_limit_seconds: int,
 ) -> list[str]:
@@ -813,6 +839,7 @@ def build_session_command(
     ignored. The trust is temporary - this invocation only - which is
     exactly the blast radius an unattended session should have.
     """
+    """Build the headless session command: text output, bounded budget, cost export."""
     return [
         DEVELOPER_CLI_COMMAND,
         SESSION_TRUST_FLAG,
@@ -820,11 +847,165 @@ def build_session_command(
         str(prompt_path),
         "--output",
         SESSION_OUTPUT_FORMAT,
+        "--output-dir",
+        str(export_directory),
         "--max-turns",
         str(maximum_session_turns),
         "--time-limit",
         str(session_time_limit_seconds),
     ]
+
+
+def read_session_export(*, export_directory: Path) -> dict[str, object] | None:
+    """Read the session's export; None means: warn only, never a verdict change."""
+    export_path = export_directory / SESSION_EXPORT_FILE_NAME
+    if not export_path.is_file():
+        print(f"Warning: the session wrote no {SESSION_EXPORT_FILE_NAME} in {export_directory}.")
+        return None
+    try:
+        export_payload: object = json.loads(export_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as export_error:
+        print(f"Warning: the session export is unreadable: {export_error}")
+        return None
+    if not isinstance(export_payload, dict):
+        print("Warning: the session export is not an object.")
+        return None
+    return export_payload
+
+
+TOKEN_USAGE_KEYS = ("usage", "tokens", "token_usage")
+SUBAGENT_KEYS = ("subagents", "subagent_usage")
+SUMMARY_SCALAR_KEYS = ("cost", "price", "stop_reason", "stop", "outcome")
+
+
+def _render_token_usage(*, usage: object) -> str:
+    """Render a usage mapping with cached input distinguished from prompt tokens."""
+    if not isinstance(usage, dict):
+        return json.dumps(usage, sort_keys=True)
+    parts: list[str] = []
+    for key in ("prompt_tokens", "input_tokens", "completion_tokens", "output_tokens"):
+        value = usage.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            parts.append(f"{key.replace('_', ' ')}: {value}")
+    cached = usage.get("cached_input_tokens")
+    if isinstance(cached, (int, float)) and not isinstance(cached, bool):
+        parts.append(f"cached input tokens: {cached}")
+    if parts:
+        return ", ".join(parts)
+    return json.dumps(usage, sort_keys=True)
+
+
+def _render_subagent_usage(*, subagents: object) -> str:
+    """Render the subagent count and each subagent's token usage."""
+    if not isinstance(subagents, list):
+        return f"subagents: {json.dumps(subagents, sort_keys=True)}"
+    parts = [f"subagent count: {len(subagents)}"]
+    for index, subagent in enumerate(subagents):
+        if not isinstance(subagent, dict):
+            parts.append(str(subagent))
+            continue
+        name = subagent.get("name") or subagent.get("label") or f"subagent-{index}"
+        usage = subagent.get("usage", subagent.get("tokens", subagent.get("token_usage")))
+        if usage is None:
+            parts.append(str(name))
+        else:
+            parts.append(f"{name} ({_render_token_usage(usage=usage)})")
+    return "; ".join(parts)
+
+
+def _summary_model(*, export_payload: dict[str, object]) -> str | None:
+    model = export_payload.get("model")
+    return f"model: {model}" if isinstance(model, str) else None
+
+
+def _summary_tokens(*, export_payload: dict[str, object]) -> str | None:
+    for key in TOKEN_USAGE_KEYS:
+        if key in export_payload:
+            return f"tokens ({key}): {_render_token_usage(usage=export_payload[key])}"
+    return None
+
+
+def _summary_cost(*, export_payload: dict[str, object]) -> str | None:
+    for key in ("cost", "price"):
+        value = export_payload.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return f"indicative cost ({key}): {value}"
+    return None
+
+
+def _summary_stop_reason(*, export_payload: dict[str, object]) -> str | None:
+    for key in ("stop_reason", "stop", "outcome"):
+        value = export_payload.get(key)
+        if isinstance(value, str):
+            return f"stop reason ({key}): {value}"
+    return None
+
+
+def _summary_subagents(*, export_payload: dict[str, object]) -> str | None:
+    for key in SUBAGENT_KEYS:
+        if key in export_payload:
+            return _render_subagent_usage(subagents=export_payload[key])
+    return None
+
+
+def _summary_other_scalars(*, export_payload: dict[str, object]) -> list[str]:
+    handled = {*TOKEN_USAGE_KEYS, *SUBAGENT_KEYS, *SUMMARY_SCALAR_KEYS, "model"}
+    parts: list[str] = []
+    for key in sorted(export_payload):
+        if key in handled or key not in COST_EXPORT_KEYS:
+            continue
+        value = export_payload[key]
+        if isinstance(value, (str, int, float)):
+            parts.append(f"{key}: {value}")
+    return parts
+
+
+def render_cost_summary(*, export_payload: dict[str, object]) -> str:
+    """Render the cost summary: model, tokens, cost, stop reason, subagents."""
+    summary_parts = [
+        part
+        for part in (
+            _summary_model(export_payload=export_payload),
+            _summary_tokens(export_payload=export_payload),
+            _summary_cost(export_payload=export_payload),
+            _summary_stop_reason(export_payload=export_payload),
+            _summary_subagents(export_payload=export_payload),
+        )
+        if part is not None
+    ]
+    summary_parts.extend(_summary_other_scalars(export_payload=export_payload))
+    if not summary_parts:
+        return (
+            "export present, but no known usage field among "
+            + ", ".join(COST_EXPORT_KEYS)
+            + " - read the export for the raw keys"
+        )
+    return "; ".join(summary_parts)
+
+
+def render_cost_comment(*, summary_text: str, export_directory: Path) -> str:
+    """Render the posted cost block: exact tokens, indicative money."""
+    return (
+        "## Session cost\n\n"
+        f"{summary_text}\n\n"
+        "Token counts are the exact metric; any money figure is"
+        " indicative (computed from the configured model prices)."
+        " The full export is kept (uncommitted, ADR-0007 trace) at"
+        f" `{export_directory / SESSION_EXPORT_FILE_NAME}`."
+    )
+
+
+def post_cost_comment(*, repository_slug: str, issue_number: int, comment_text: str) -> None:
+    """Post the cost block on the worked item; warn on failure, never block."""
+    completed_process = try_gh(
+        arguments=["issue", "comment", str(issue_number), "--body", comment_text],
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(
+            f"Warning: could not post the cost comment on issue #{issue_number}"
+            f" ({completed_process.stderr.strip()}); the session verdict is unchanged.",
+            file=sys.stderr,
+        )
 
 
 def run_developer_session(
@@ -835,20 +1016,24 @@ def run_developer_session(
     session_label: str,
     journal: NightJournal,
     heartbeat_seconds: int,
-) -> tuple[int, int]:
-    """Run one headless developer session; return (exit code, seconds).
+) -> tuple[int, int, dict[str, object] | None]:
+    """Run one headless developer session; return (exit code, seconds, export).
 
     The session runs with ``--output text``: only the final answer is
     printed, as readable text - ``--output json`` would dump the whole
     session as one JSON block on stdout, which the loop never parses.
-    The session's stdout is inherited: what the agent prints lands in
+    The cost export lands in its own ``--output-dir`` instead. The
+    session's stdout is inherited: what the agent prints lands in
     the loop's terminal as it happens. The heartbeat keeps the trace
     alive while the session itself stays silent: every
     ``heartbeat_seconds`` (0 disables it) the loop logs that the
     session is still running and how much of its budget is spent.
     """
+    export_directory = resolve_export_directory(prompt_path=prompt_path)
+    export_directory.mkdir(parents=True, exist_ok=True)
     command = build_session_command(
         prompt_path=prompt_path,
+        export_directory=export_directory,
         maximum_session_turns=maximum_session_turns,
         session_time_limit_seconds=session_time_limit_seconds,
     )
@@ -874,7 +1059,8 @@ def run_developer_session(
                 next_heartbeat_at = time.monotonic() + heartbeat_seconds
     exit_code = process.wait()
     elapsed_seconds = int(time.monotonic() - started_at)
-    return exit_code, elapsed_seconds
+    export_payload = read_session_export(export_directory=export_directory)
+    return exit_code, elapsed_seconds, export_payload
 
 
 def format_duration(*, seconds: int) -> str:
@@ -1048,7 +1234,7 @@ def run_explicit_directive(
         )
         journal.log(text=f"issue #{issue_number} prompt: {prompt_path}")
         session_started_at = datetime.now(UTC).isoformat()
-        exit_code, elapsed_seconds = run_developer_session(
+        exit_code, elapsed_seconds, export_payload = run_developer_session(
             prompt_path=prompt_path,
             maximum_session_turns=arguments.max_turns,
             session_time_limit_seconds=arguments.time_limit,
@@ -1066,15 +1252,30 @@ def run_explicit_directive(
             else "claim label NOT present after the session"
         )
         journal.log(text=f"issue #{issue_number}: {claim_outcome}")
+        export_directory = resolve_export_directory(prompt_path=prompt_path)
+        cost_summary = (
+            render_cost_summary(export_payload=export_payload)
+            if export_payload is not None
+            else f"no {SESSION_EXPORT_FILE_NAME} in {export_directory}"
+        )
+        journal.log(text=f"issue #{issue_number}: cost: {cost_summary}")
+        post_cost_comment(
+            repository_slug=repository_slug,
+            issue_number=issue_number,
+            comment_text=render_cost_comment(
+                summary_text=cost_summary,
+                export_directory=export_directory,
+            ),
+        )
         print(f"Session exited {exit_code} after {format_duration(seconds=elapsed_seconds)}.")
         journal.record(
             line=(
                 f"Issue #{issue_number}: session exit {exit_code}"
-                f" ({format_duration(seconds=elapsed_seconds)})"
+                f" ({format_duration(seconds=elapsed_seconds)}), cost: {cost_summary}"
             ),
             text=(
                 f"issue #{issue_number}: session exit {exit_code}"
-                f" after {format_duration(seconds=elapsed_seconds)}"
+                f" after {format_duration(seconds=elapsed_seconds)}, cost: {cost_summary}"
             ),
         )
         verify_escalation_evidence(
@@ -1149,7 +1350,7 @@ def run_auto_discovered_sessions(
         )
         journal.log(text=f"session {sessions_started + 1} prompt: {prompt_path}")
         session_started_at = datetime.now(UTC).isoformat()
-        exit_code, elapsed_seconds = run_developer_session(
+        exit_code, elapsed_seconds, export_payload = run_developer_session(
             prompt_path=prompt_path,
             maximum_session_turns=arguments.max_turns,
             session_time_limit_seconds=arguments.time_limit,
@@ -1176,6 +1377,22 @@ def run_auto_discovered_sessions(
             keys=claimed_keys,
         )
         claimed_note = f" (claimed: {', '.join(claimed_items)})" if claimed_items else ""
+        export_directory = resolve_export_directory(prompt_path=prompt_path)
+        cost_summary = (
+            render_cost_summary(export_payload=export_payload)
+            if export_payload is not None
+            else f"no {SESSION_EXPORT_FILE_NAME} in {export_directory}"
+        )
+        journal.log(text=f"session {sessions_started}: cost: {cost_summary}")
+        for claimed_number in claimed_items:
+            post_cost_comment(
+                repository_slug=repository_slug,
+                issue_number=int(claimed_number.removeprefix("#")),
+                comment_text=render_cost_comment(
+                    summary_text=cost_summary,
+                    export_directory=export_directory,
+                ),
+            )
         print(
             f"Session {sessions_started}: exit {exit_code}"
             f" in {format_duration(seconds=elapsed_seconds)}{claimed_note}."
@@ -1183,11 +1400,13 @@ def run_auto_discovered_sessions(
         journal.record(
             line=(
                 f"Session {sessions_started}: exit {exit_code}"
-                f" in {format_duration(seconds=elapsed_seconds)}{claimed_note}"
+                f" in {format_duration(seconds=elapsed_seconds)}{claimed_note},"
+                f" cost: {cost_summary}"
             ),
             text=(
                 f"session {sessions_started}: exit {exit_code}"
-                f" after {format_duration(seconds=elapsed_seconds)}{claimed_note}"
+                f" after {format_duration(seconds=elapsed_seconds)}{claimed_note},"
+                f" cost: {cost_summary}"
             ),
         )
         verify_claimed_escalations(
