@@ -330,3 +330,125 @@ def test_consumed_references_state_round_trips(tmp_path: Path) -> None:
     state_path.write_text("not json", encoding="utf-8")
     assert day.load_consumed_references(state_path=state_path) == set()
     assert day.load_consumed_references(state_path=tmp_path / "absent.json") == set()
+
+
+def test_fetch_referenced_item_consumes_404_for_good_and_parks_other_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HTTP 404 is permanent; any other refusal parks the reference."""
+
+    def refuse(*, stderr: str) -> argparse.Namespace:
+        return argparse.Namespace(returncode=1, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(
+        day,
+        "try_gh",
+        lambda *, arguments: (
+            refuse(stderr="gh: Not Found (HTTP 404)")
+            if "1234" in arguments[-1]
+            else refuse(stderr="gh: Server Error (HTTP 500)")
+        ),
+    )
+    assert day.fetch_referenced_item(repository_slug="owner/repository", item_number=1234) == (
+        True,
+        None,
+    )
+    assert day.fetch_referenced_item(repository_slug="owner/repository", item_number=42) == (
+        False,
+        None,
+    )
+
+
+def test_item_skip_reason_gates_referenced_issues() -> None:
+    """Closed, labeled and criterion-less issues are skipped for good."""
+    assert (
+        day.item_skip_reason(
+            repository_slug="owner/repository",
+            item={"state": "closed", "labels": [], "body": "text"},
+            is_pull_request=False,
+        )
+        == "it is closed"
+    )
+    assert (
+        day.item_skip_reason(
+            repository_slug="owner/repository",
+            item={
+                "state": "open",
+                "labels": [{"name": "night-claimed"}],
+                "body": "text",
+            },
+            is_pull_request=False,
+        )
+        == "it is labeled night-claimed"
+    )
+    assert (
+        day.item_skip_reason(
+            repository_slug="owner/repository",
+            item={"state": "open", "labels": [], "body": "  "},
+            is_pull_request=False,
+        )
+        == "it has no acceptance criteria (triage gate)"
+    )
+
+
+def test_item_skip_reason_applies_the_recovery_contract_to_pull_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A referenced pull request must be an ADR-0007 recovery candidate."""
+    pull_request: dict[str, object] = {
+        "state": "open",
+        "labels": [],
+        "head": {"ref": "feat/12-add-day"},
+        "base": {"ref": "daily"},
+    }
+    monkeypatch.setattr(
+        day,
+        "fetch_issue",
+        lambda **_kwargs: {"state": "open", "labels": [{"name": "night-claimed"}]},
+    )
+    assert (
+        day.item_skip_reason(
+            repository_slug="owner/repository",
+            item=pull_request,
+            is_pull_request=True,
+        )
+        is None
+    )
+    assert (
+        day.item_skip_reason(
+            repository_slug="owner/repository",
+            item={**pull_request, "base": {"ref": "main"}},
+            is_pull_request=True,
+        )
+        == "it targets `main`, not `daily`"
+    )
+    monkeypatch.setattr(
+        day,
+        "fetch_issue",
+        lambda **_kwargs: {"state": "open", "labels": []},
+    )
+    assert (
+        day.item_skip_reason(
+            repository_slug="owner/repository",
+            item=pull_request,
+            is_pull_request=True,
+        )
+        == "its backing issue 12 carries no night-claimed"
+    )
+
+
+def test_claim_referenced_item_targets_issue_or_pr_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issues and pull requests claim through their own gh edit command."""
+    seen: list[list[str]] = []
+
+    def fake_try_gh(*, arguments: list[str]) -> argparse.Namespace:
+        seen.append(arguments)
+        return argparse.Namespace(returncode=EXIT_CODE_SUCCESS, stdout="", stderr="")
+
+    monkeypatch.setattr(day, "try_gh", fake_try_gh)
+    assert day.claim_referenced_item(item_number=12, is_pull_request=False) is True
+    assert day.claim_referenced_item(item_number=13, is_pull_request=True) is True
+    assert seen == [
+        ["issue", "edit", "12", "--add-label", "night-claimed"],
+        ["pr", "edit", "13", "--add-label", "night-claimed"],
+    ]
