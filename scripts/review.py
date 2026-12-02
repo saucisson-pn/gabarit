@@ -25,9 +25,16 @@ fail closed, whatever the commits look like (issue #20).
 Every count is recomputed locally (never trusted from a session);
 the aggregated report (one section per commit, plus totals) is what
 the merge driver gates on, bound to this pull request and this head
-by ``.review/review-context.json`` (ADR-0005). A comment with one
-block per commit is posted on the pull request - a posting failure
-warns and never masks the verdict. The reviewer's model is routed per
+by ``.review/review-context.json`` (ADR-0005) AND by the binding the
+report payload itself carries - ``pr_number`` and ``head_sha``
+written with the counts, at aggregation time, so a binding exists
+exactly when a verdict does (issue #41). The posted comment declares
+the reviewed head in a line the merge driver reads back: the record
+on the pull request, not the local directory, gates the merge.
+A comment with one block per commit is posted on the pull request -
+a posting failure warns and never masks the verdict, but a merge
+with no posted report covering the current head is refused.
+The reviewer's model is routed per
 pull request (ADR-0014): hard labels or hard paths force the core
 profile, only an all-mechanical change surface reviews on the cheap
 profile, and ``REVIEWER_MODEL`` keeps the last word; the chosen model
@@ -398,8 +405,17 @@ def render_report_payload(
     commit_reviews: Sequence[CommitReview],
     goal_findings: Sequence[session.ReviewFinding],
     reviewer_model: str,
+    pull_request_number: int,
+    head_sha: str,
 ) -> dict[str, object]:
-    """Aggregate the per-commit reports; the merge driver gates on the totals."""
+    """Aggregate the per-commit reports; the merge driver gates on the totals.
+
+    The payload binds itself to this pull request and this head
+    (issue #41): ``pr_number`` and ``head_sha`` are written with the
+    counts, at aggregation time, so a binding exists exactly when a
+    verdict does - a review run that dies mid-loop can never leave a
+    fresh binding beside a stale report.
+    """
     all_findings = [
         finding for commit_review in commit_reviews for finding in commit_review.findings
     ] + list(goal_findings)
@@ -407,6 +423,8 @@ def render_report_payload(
     return {
         "goal_findings": [finding_payload(finding=finding) for finding in goal_findings],
         "reviewer_model": reviewer_model,
+        "pr_number": pull_request_number,
+        "head_sha": head_sha,
         "commits": [
             {
                 "sha": commit_review.sha,
@@ -432,14 +450,24 @@ def render_review_comment(
     goal_findings: Sequence[session.ReviewFinding],
     reviewer_model: str,
     profile_note: str,
+    pull_request_number: int,
+    head_sha: str,
 ) -> str:
-    """Render the aggregated comment: reviewer model, goal evidence, one block per commit."""
+    """Render the aggregated comment: binding, model, goal evidence, commits.
+
+    The header line names the pull request and the exact head this
+    report covers (issue #41); the merge driver reads that line back,
+    so the record it audits and the head it merges are one and the
+    same. Local files alone never gate a merge.
+    """
     all_findings = [
         finding for commit_review in commit_reviews for finding in commit_review.findings
     ] + list(goal_findings)
     total_counts = session.count_by_severity(findings=all_findings)
     comment_parts: list[str] = []
     comment_parts.append("## Reviewer agent report")
+    comment_parts.append("")
+    comment_parts.append(f"Pull request #{pull_request_number}, reviewed head: `{head_sha}`.")
     comment_parts.append("")
     comment_parts.append(
         f"Reviewer model: `{reviewer_model or 'the CLI default'}` (profile: {profile_note})."
@@ -494,7 +522,9 @@ def write_review_context(
     at review time, and records the reviewing model for the audit. The
     merge driver refuses to merge unless the number and the head still
     match - a report for another pull request, or for an older head,
-    is stale and the merge is refused.
+    is stale and the merge is refused. Since issue #41 the report
+    payload carries its own binding too; this context stays as audit
+    metadata, written before the sessions run.
     """
     review_directory.mkdir(parents=True, exist_ok=True)
     (review_directory / "review-context.json").write_text(
@@ -666,6 +696,8 @@ def run_review(*, arguments: argparse.Namespace) -> int:
                 commit_reviews=commit_reviews,
                 goal_findings=goal_findings,
                 reviewer_model=reviewer_model,
+                pull_request_number=arguments.pr_number,
+                head_sha=head_sha,
             ),
             indent=2,
         ),
@@ -677,6 +709,8 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             goal_findings=goal_findings,
             reviewer_model=reviewer_model,
             profile_note=profile_note,
+            pull_request_number=arguments.pr_number,
+            head_sha=head_sha,
         ),
         encoding="utf-8",
     )
