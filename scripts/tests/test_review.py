@@ -196,6 +196,8 @@ def test_render_report_payload_counts_goal_findings_as_blocking() -> None:
         commit_reviews=[_empty_commit_review()],
         goal_findings=[_blocking_goal_finding()],
         reviewer_model="large",
+        pull_request_number=41,
+        head_sha="abc123",
     )
     assert payload["blocking_count"] == 1
     assert payload["goal_findings"] == [
@@ -209,6 +211,19 @@ def test_render_report_payload_counts_goal_findings_as_blocking() -> None:
     ]
 
 
+def test_render_report_payload_carries_its_own_binding() -> None:
+    """The report names the pull request and the head it covers (issue #41)."""
+    payload = review.render_report_payload(
+        commit_reviews=[],
+        goal_findings=[],
+        reviewer_model="large",
+        pull_request_number=41,
+        head_sha="abc123def456",
+    )
+    assert payload["pr_number"] == 41
+    assert payload["head_sha"] == "abc123def456"
+
+
 def test_render_review_comment_renders_the_goal_evidence_section() -> None:
     """The comment carries a driver-verified goal section when findings exist."""
     comment = review.render_review_comment(
@@ -216,9 +231,24 @@ def test_render_review_comment_renders_the_goal_evidence_section() -> None:
         goal_findings=[_blocking_goal_finding()],
         reviewer_model="large",
         profile_note="core",
+        pull_request_number=41,
+        head_sha="abc123",
     )
     assert "Pull request goal evidence (driver-verified)" in comment
     assert "**BLOCKING** 1" in comment
+
+
+def test_render_review_comment_declares_the_reviewed_head() -> None:
+    """The posted report names the head it covers; the merge driver reads it back."""
+    comment = review.render_review_comment(
+        commit_reviews=[],
+        goal_findings=[],
+        reviewer_model="large",
+        profile_note="core",
+        pull_request_number=41,
+        head_sha="abc123def456",
+    )
+    assert "Pull request #41, reviewed head: `abc123def456`." in comment
 
 
 def test_resolve_reviewer_profile_forces_core_on_hard_labels() -> None:
@@ -297,5 +327,7 @@ def test_render_review_comment_names_the_reviewing_model() -> None:
         goal_findings=[],
         reviewer_model="small",
         profile_note="mechanical",
+        pull_request_number=41,
+        head_sha="abc123",
     )
     assert "Reviewer model: `small` (profile: mechanical)." in comment
