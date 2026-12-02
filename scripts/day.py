@@ -56,13 +56,23 @@ from typing import TYPE_CHECKING
 lazy from pathlib import Path
 
 from scripts._shared import (
+    CLAIM_LABEL_NAME,
     EXIT_CODE_SUCCESS,
+    item_label_names,
     try_gh,
 )
 from scripts.labels import (
     PROTOCOL_LABELS,
     create_label,
     fetch_existing_label_names,
+)
+from scripts.night import (
+    DAILY_BRANCH_NAME,
+    TRIAGE_SKIP_LABELS,
+    dependency_skip_reason,
+    fetch_issue,
+    item_has_claim_label,
+    parse_backing_issue_number,
 )
 
 if TYPE_CHECKING:
@@ -439,3 +449,129 @@ def save_consumed_references(*, state_path: Path, consumed: set[tuple[int, int]]
     ]
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+
+
+def fetch_referenced_item(
+    *,
+    repository_slug: str,
+    item_number: int,
+) -> tuple[bool, dict[str, object] | None]:
+    """Fetch one referenced item; the flag tells absent-for-good from parked.
+
+    The issues endpoint serves a pull request as an issue, so one call
+    covers both kinds. HTTP 404 is the only permanent answer - a
+    reference to what does not exist is consumed for good - while any
+    other refusal parks the reference for the next poll.
+    """
+    completed_process = try_gh(
+        arguments=["api", f"repos/{repository_slug}/issues/{item_number}"],
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        if "404" in completed_process.stderr:
+            print(f"Warning: referenced item {item_number} does not exist (HTTP 404).")
+            return (True, None)
+        print(
+            f"Warning: could not fetch referenced item {item_number}:"
+            f" {completed_process.stderr.strip()} - parked for the next poll."
+        )
+        return (False, None)
+    try:
+        payload: object = json.loads(completed_process.stdout)
+    except json.JSONDecodeError:
+        payload = None
+    if not isinstance(payload, dict):
+        print(f"Warning: referenced item {item_number} has an unexpected payload.")
+        return (False, None)
+    return (False, payload)
+
+
+def fetch_pull_request(*, repository_slug: str, pr_number: int) -> dict[str, object] | None:
+    """Fetch a pull request through the pulls endpoint; None parks the reference.
+
+    The issues payload hides the head and base refs the recovery
+    contract reads; the pulls endpoint carries them.
+    """
+    completed_process = try_gh(
+        arguments=["api", f"repos/{repository_slug}/pulls/{pr_number}"],
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(
+            f"Warning: could not fetch pull request {pr_number}:"
+            f" {completed_process.stderr.strip()} - parked for the next poll."
+        )
+        return None
+    try:
+        payload: object = json.loads(completed_process.stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        print(f"Warning: pull request {pr_number} has an unexpected payload.")
+        return None
+    return payload
+
+
+def recovery_ineligibility_reason(
+    *,
+    repository_slug: str,
+    pull_request: dict[str, object],
+) -> str | None:
+    """The night recovery contract (ADR-0007) applied to a referenced pull request."""
+    head = pull_request.get("head")
+    head_ref = head.get("ref") if isinstance(head, dict) else None
+    backing_issue_number = parse_backing_issue_number(head_ref=head_ref)
+    if backing_issue_number is None:
+        return f"its head branch `{head_ref}` is not feat/N or fix/N"
+    base = pull_request.get("base")
+    base_ref = base.get("ref") if isinstance(base, dict) else None
+    if base_ref != DAILY_BRANCH_NAME:
+        return f"it targets `{base_ref}`, not `{DAILY_BRANCH_NAME}`"
+    backing_issue = fetch_issue(
+        repository_slug=repository_slug,
+        issue_number=backing_issue_number,
+    )
+    if backing_issue is None:
+        return f"its backing issue {backing_issue_number} could not be checked"
+    if not item_has_claim_label(item=backing_issue):
+        return f"its backing issue {backing_issue_number} carries no {CLAIM_LABEL_NAME}"
+    return None
+
+
+def item_skip_reason(
+    *,
+    repository_slug: str,
+    item: dict[str, object],
+    is_pull_request: bool,
+) -> str | None:
+    """The day triage gate; a reason means: skip (consumed for good)."""
+    if item.get("state") == "closed":
+        return "it is closed"
+    label_names = item_label_names(item=item)
+    for label in TRIAGE_SKIP_LABELS:
+        if label in label_names:
+            return f"it is labeled {label}"
+    if is_pull_request:
+        return recovery_ineligibility_reason(
+            repository_slug=repository_slug,
+            pull_request=item,
+        )
+    body = item.get("body")
+    if not isinstance(body, str) or not body.strip():
+        return "it has no acceptance criteria (triage gate)"
+    return dependency_skip_reason(repository_slug=repository_slug, issue=item)
+
+
+def claim_referenced_item(
+    *,
+    item_number: int,
+    is_pull_request: bool,
+) -> bool:
+    """Claim the item first (ADR-0007 concurrency guard); False means: no work.
+
+    The loop claims, not the session: two loops never work the same
+    item, and a failed attempt stays claimed for the human.
+    """
+    edit_target = "pr" if is_pull_request else "issue"
+    completed_process = try_gh(
+        arguments=[edit_target, "edit", str(item_number), "--add-label", CLAIM_LABEL_NAME],
+    )
+    return completed_process.returncode == EXIT_CODE_SUCCESS
