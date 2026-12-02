@@ -137,7 +137,7 @@ blocks. Zero findings is a valid answer. You never merge, never modify \
 code, and never soften a violation.\""""
 
 
-REVIEWER_PROMPT_TEXT = """You are reviewing one commit of a pull \
+REVIEWER_PROMPT_TEXT = f"""You are reviewing one commit of a pull \
 request. The file `bundle.md` in this directory is your ENTIRE context: \
 the role contract, the architecture rules, the review checklist, the \
 decisions (ADRs), the pull request goal, the commit message of the \
@@ -149,7 +149,12 @@ against its own message and the pull request's goal, seeking \
 counterexamples, then answer with a single JSON object, nothing else, \
 in exactly the shape the role contract in the bundle defines (findings \
 with severity, file, line, rule, evidence, then recommendation). Zero \
-findings is a valid answer."""
+findings is a valid answer.
+Budget your session: it ends after at most {MAXIMUM_SESSION_TURNS} \
+turns, whatever you have found by then. Reserve your final turn for \
+the answer itself - a session that ends before its JSON answer is \
+written produces no review at all, and nothing it found along the way \
+is kept."""
 
 
 COMPOSITION_SYSTEM_PROMPT_TEXT = """You are the reviewer agent of this \
@@ -212,7 +217,7 @@ never merge, never modify code, never soften a violation, and never \
 supersede a finding the head state still carries."""
 
 
-COMPOSITION_PROMPT_TEXT = """You are closing the review of a pull \
+COMPOSITION_PROMPT_TEXT = f"""You are closing the review of a pull \
 request with its composition pass. The file `bundle.md` in this \
 directory is your ENTIRE context: the role contract, the architecture \
 rules, the review checklist, the decisions (ADRs), the pull request \
@@ -225,7 +230,12 @@ per-commit findings against it, seeking counterexamples, then answer \
 with a single JSON object, nothing else, in exactly the shape the role \
 contract in the bundle defines (findings, then supersessions, then \
 recommendation). Zero findings and zero supersessions are valid \
-answers."""
+answers.
+Budget your session: it ends after at most {MAXIMUM_SESSION_TURNS} \
+turns, whatever you have found by then. Reserve your final turn for \
+the answer itself - a session that ends before its JSON answer is \
+written produces no review at all, and nothing it found along the way \
+is kept."""
 
 
 def load_model_name() -> str:
