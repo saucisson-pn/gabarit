@@ -545,11 +545,32 @@ def test_render_report_payload_counts_only_standing_findings() -> None:
     assert payload["to_fix_count"] == 1
     assert payload["suggestion_count"] == 1
     assert payload["superseded_count"] == 1
-    commit_payload = payload["commits"][0]
-    assert commit_payload["blocking_count"] == 0
-    assert commit_payload["to_fix_count"] == 1
-    assert commit_payload["findings"][0]["superseded_evidence"] == "Resolved at head"
-    assert "superseded_evidence" not in commit_payload["findings"][1]
+    assert payload["commits"] == [
+        {
+            "sha": "1" * 40,
+            "subject": "feat: one",
+            "findings": [
+                {
+                    "severity": "BLOCKING",
+                    "file": "scripts/probe.py",
+                    "line": 10,
+                    "rule": "D5",
+                    "evidence": "An oversized commit.",
+                    "superseded_evidence": "Resolved at head",
+                },
+                {
+                    "severity": "TO-FIX",
+                    "file": "scripts/probe.py",
+                    "line": 10,
+                    "rule": "D7",
+                    "evidence": "A trailing blank line.",
+                },
+            ],
+            "blocking_count": 0,
+            "to_fix_count": 1,
+            "suggestion_count": 0,
+        }
+    ]
     assert payload["composition_findings"] == [
         {
             "severity": "SUGGESTION",
