@@ -382,10 +382,17 @@ ports-and-adapters ceremony.
   nothing is squashed or rewritten at merge time, so squash happens
   in the branch before the PR is merged; one-idea units arrive
   intact on `main`, and review follows the same grain (H5).
-- **R8.** PR size budget: ~500 changed lines for all repos. If a
-  change genuinely cannot split, the split proposal in the PR body is
-  the escape valve, and the reviewer flags the exception. Review
-  locality is the one constraint the whole chain depends on (H3).
+- **R8.** Size budgets: ~500 changed lines for all repos, at both
+  grains. The PR budget keeps the whole review tractable; a change
+  that genuinely cannot split into several PRs escapes through the
+  split proposal in the PR body, and the reviewer flags the exception.
+  The per-commit budget keeps ONE reviewer session tractable (H5: the
+  commit is the review grain): `make probe-merge` refuses a commit
+  over it BEFORE any review - re-splitting the history after a review
+  invalidates the reviewed head (issue #41) - and a commit that
+  genuinely cannot split declares a `Size-Exception: <reason>` trailer
+  in its message, which the reviewer judges like any other claim.
+  Review locality is the one constraint the whole chain depends on (H3).
 
 ---
 

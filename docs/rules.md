@@ -259,6 +259,8 @@ binary**: yes or no, with `file:line` evidence for every "no".
 - [ ] Pull request under ~500 changed lines, or split proposed in the
       pull request body via `gh pr edit <N> --body-file ...` (the
       only body-update path).
+- [ ] Every commit under ~500 changed lines, or its message declares
+      a `Size-Exception: <reason>` trailer the evidence supports.
 - [ ] Errors: typed domain errors, causes preserved, nothing swallowed.
 - [ ] Conventional Commit message matching the actual change.
 
