@@ -15,12 +15,14 @@ repos:
     hooks:
       - id: mypy
         args: ["tools/notify/src", "tools/notify/tests", "scripts"]
+        pass_filenames: false
         additional_dependencies:
           - pydantic>=2.11
           - pydantic-settings>=2.9
           - structlog>=25.1
           - httpx>=0.28
           - hypothesis>=6.130
+          - pytest>=8.0
 
   - repo: local
     hooks:
