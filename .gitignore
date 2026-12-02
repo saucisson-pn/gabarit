@@ -26,6 +26,9 @@ htmlcov/
 # Unattended loop trace (ADR-0007) - verbose worklists, anti-spin decisions.
 .night/
 
+# Attended day loop state (ADR-0015) - trace, prompts, consumed references.
+.day/
+
 # uv lock is COMMITTED (ADR-0001) - never ignore it.
 
 # Editors and OS
