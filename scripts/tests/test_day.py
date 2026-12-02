@@ -1,11 +1,14 @@
 """Tests for the attended day loop scripts/day.py (ADR-0015)."""
 
+from __future__ import annotations
+
 import argparse
 import json
 from typing import TYPE_CHECKING
 
 from scripts import day
 from scripts._shared import EXIT_CODE_SUCCESS
+from scripts.night import NightJournal
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -468,3 +471,99 @@ def test_consumed_references_state_round_trips(tmp_path: Path) -> None:
     state_path.write_text("not json", encoding="utf-8")
     assert day.load_consumed_references(state_path=state_path) == set()
     assert day.load_consumed_references(state_path=tmp_path / "absent.json") == set()
+
+
+def test_fetch_pull_request_parks_on_refusal_and_returns_the_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused pulls call parks the reference (None); a payload is parsed."""
+
+    def fake_try_gh(*, arguments: list[str]) -> argparse.Namespace:
+        if arguments[-1].endswith("pulls/12"):
+            return argparse.Namespace(
+                returncode=EXIT_CODE_SUCCESS,
+                stdout='{"number": 12, "head": {"ref": "fix/48"}}',
+                stderr="",
+            )
+        return argparse.Namespace(returncode=1, stdout="", stderr="gh: HTTP 500")
+
+    monkeypatch.setattr(day, "try_gh", fake_try_gh)
+    assert day.fetch_pull_request(repository_slug="owner/repository", pr_number=12) == {
+        "number": 12,
+        "head": {"ref": "fix/48"},
+    }
+    assert day.fetch_pull_request(repository_slug="owner/repository", pr_number=13) is None
+
+
+def test_work_reference_runs_exactly_one_session_and_posts_the_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """One reference buys one session; the verdict lands on the control issue."""
+    reference = day.ItemReference(comment_id=9, item_number=12)
+    context = day.DayLoopContext(
+        repository_slug="owner/repository",
+        control_issue_number=100,
+        prompt_directory=tmp_path,
+        prompt_template="template",
+        journal=NightJournal(log_file=tmp_path / "day-loop.log"),
+        routing_table=None,
+        maximum_session_turns=10,
+        session_time_limit_seconds=60,
+        heartbeat_seconds=5,
+    )
+    sessions: list[int] = []
+    control_comments: list[str] = []
+    cost_comments: list[str] = []
+    monkeypatch.setattr(
+        day,
+        "fetch_referenced_item",
+        lambda *, repository_slug, item_number: (
+            False,
+            {"number": item_number, "state": "open", "labels": [], "body": "criteria"},
+        ),
+    )
+    monkeypatch.setattr(day, "item_skip_reason", lambda **_kwargs: None)
+    monkeypatch.setattr(day, "claim_referenced_item", lambda **_kwargs: True)
+
+    def fake_run_item_session(
+        *,
+        context: day.DayLoopContext,
+        reference: day.ItemReference,
+        item: dict[str, object],
+        is_pull_request: bool,
+        authorized_logins: set[str],
+    ) -> day.DaySessionOutcome:
+        sessions.append(reference.item_number)
+        return day.DaySessionOutcome(
+            prompt_path=tmp_path / "item-12-9.md",
+            exit_code=0,
+            elapsed_seconds=5,
+            export_payload=None,
+        )
+
+    monkeypatch.setattr(day, "run_item_session", fake_run_item_session)
+    monkeypatch.setattr(
+        day,
+        "fetch_issue",
+        lambda *, repository_slug, issue_number: {"state": "open", "labels": []},
+    )
+    monkeypatch.setattr(
+        day,
+        "post_control_comment",
+        lambda *, repository_slug, control_issue_number, comment_text: control_comments.append(
+            comment_text
+        ),
+    )
+    monkeypatch.setattr(
+        day,
+        "post_cost_comment",
+        lambda *, repository_slug, issue_number, comment_text: cost_comments.append(comment_text),
+    )
+    monkeypatch.setattr(day, "verify_escalation_evidence", lambda **_kwargs: None)
+    assert day.work_reference(context=context, reference=reference, authorized_logins={"member"})
+    assert sessions == [12]
+    assert len(cost_comments) == 1
+    assert len(control_comments) == 1
+    assert "exited 0" in control_comments[0]
+    assert day.ITEM_REFERENCE_PATTERN.search(control_comments[0]) is None
