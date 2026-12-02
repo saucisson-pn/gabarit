@@ -116,8 +116,10 @@ DAY_POLL_SECONDS_VARIABLE = "DAY_POLL_SECONDS"
 DEFAULT_DAY_POLL_SECONDS = 120
 DAY_LOG_FILE_VARIABLE = "DAY_LOG_FILE"
 DEFAULT_DAY_LOG_FILE_NAME = ".day/day-loop.log"
-PROMPTS_DIRECTORY_NAME = ".day/sessions"
+DAY_STATE_DIRECTORY_NAME = ".day"
+PROMPTS_DIRECTORY_NAME = f"{DAY_STATE_DIRECTORY_NAME}/sessions"
 CONSUMED_STATE_FILE_NAME = "consumed-references.json"
+HTTP_NOT_FOUND_MARKER = "HTTP 404"
 PROMPT_TEMPLATE_PATH = ".vibe/prompts/day-item.md"
 ITEM_PLACEHOLDER = "{{item}}"
 AUTHORIZED_AUTHORS_PLACEHOLDER = "{{authorized-authors}}"
@@ -437,6 +439,10 @@ def comment_created_after(*, comment: dict[str, object], started_at: str) -> boo
         return datetime.fromisoformat(created_at) > datetime.fromisoformat(started_at)
     except ValueError:
         return False
+    except TypeError:
+        # A naive timestamp against an aware one; an unverifiable
+        # comparison never counts, same as an unparseable one.
+        return False
 
 
 def scan_stop_command(
@@ -523,7 +529,7 @@ def fetch_referenced_item(
         arguments=["api", f"repos/{repository_slug}/issues/{item_number}"],
     )
     if completed_process.returncode != EXIT_CODE_SUCCESS:
-        if "404" in completed_process.stderr:
+        if HTTP_NOT_FOUND_MARKER in completed_process.stderr:
             print(f"Warning: referenced item {item_number} does not exist (HTTP 404).")
             return (True, None)
         print(
@@ -1008,7 +1014,7 @@ def run(*, arguments: argparse.Namespace) -> int:
     )
     context.prompt_directory.mkdir(parents=True, exist_ok=True)
     journal.log(text=f"session prompts: {context.prompt_directory}")
-    state_path = REPOSITORY_ROOT / ".day" / CONSUMED_STATE_FILE_NAME
+    state_path = REPOSITORY_ROOT / DAY_STATE_DIRECTORY_NAME / CONSUMED_STATE_FILE_NAME
     consumed = load_consumed_references(state_path=state_path)
     references_worked = 0
     while True:
