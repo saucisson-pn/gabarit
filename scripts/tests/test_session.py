@@ -330,3 +330,26 @@ def test_render_commit_section_lists_superseded_findings_with_their_evidence() -
     assert "1 finding(s) superseded at head" in section
     assert "Superseded at head: commit c rewrites the design at head" in section
     assert "Original: the recorded design" in section
+
+
+def test_prompts_carry_the_turn_budget_bound_to_the_constant() -> None:
+    """Both task prompts state the turn budget, anchored to the constant.
+
+    The stated number is the interpolated ``MAXIMUM_SESSION_TURNS`` and
+    the last-turn clause keeps a session from dying before its answer
+    is written (issue #54): losing either binding fails this anchor.
+    """
+    for prompt_text in (session.REVIEWER_PROMPT_TEXT, session.COMPOSITION_PROMPT_TEXT):
+        assert f"at most {session.MAXIMUM_SESSION_TURNS} turns" in prompt_text
+        assert "Reserve your final turn for the answer itself" in prompt_text
+
+
+def test_default_session_time_limit_clears_a_large_model_walk() -> None:
+    """The default wall-clock budget stays wide enough for a large model.
+
+    A mistral-large session died on the old 600 s default mid-walk (the
+    review of PR #44, 2026-12-02), wasting the whole run: lowering the
+    default must be a visible decision that changes this anchor too
+    (issue #54).
+    """
+    assert session.DEFAULT_SESSION_TIME_LIMIT_SECONDS == 1800
