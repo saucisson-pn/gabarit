@@ -521,9 +521,7 @@ def apply_supersessions(
     for commit_review in commit_reviews:
         rebuilt_findings: list[session.ReviewFinding] = []
         for finding_index, finding in enumerate(commit_review.findings):
-            superseded_evidence = superseded_evidence_by_key.get(
-                (commit_review.sha, finding_index)
-            )
+            superseded_evidence = superseded_evidence_by_key.get((commit_review.sha, finding_index))
             if superseded_evidence is None:
                 rebuilt_findings.append(finding)
             else:
