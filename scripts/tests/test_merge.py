@@ -310,7 +310,7 @@ def test_posted_report_refuses_an_empty_record() -> None:
 
 def test_posted_report_refuses_a_pre_binding_comment() -> None:
     """A posted report that declares no head predates the binding."""
-    comment = {"body": "## Reviewer agent report\n\nReviewer model: `large`."}
+    comment: dict[str, object] = {"body": "## Reviewer agent report\n\nReviewer model: `large`."}
     with pytest.raises(SystemExit) as exit_information:
         merge.check_posted_report(comments=[comment], head_sha="abc123")
     assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
