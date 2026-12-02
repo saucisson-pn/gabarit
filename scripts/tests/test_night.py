@@ -1,24 +1,44 @@
-"""Pin the headless session command and the session cost trace."""
+"""Pin the session command, the cost trace, and the label-driven model routing."""
 
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from scripts import night
+from scripts._shared import ModelProfile, item_label_names, section_string_list
 from scripts.night import (
     SESSION_EXPORT_FILE_NAME,
     SESSION_OUTPUT_FORMAT,
     build_session_command,
     dependency_skip_reason,
+    extend_command_with_route,
     extract_dependency_numbers,
+    profile_strength,
     read_session_export,
     render_cost_comment,
     render_cost_summary,
     resolve_export_directory,
+    resolve_profile_for_labels,
+    strongest_profile,
 )
 
 if TYPE_CHECKING:
     import pytest
+
+ROUTING_TABLE = {
+    "profiles": {
+        "core": {"model": "large", "thinking": "high"},
+        "balanced": {"model": "large", "thinking": "medium"},
+        "mechanical": {"model": "small", "thinking": "low"},
+    },
+    "night": {
+        "hard_profile": "core",
+        "mechanical_profile": "mechanical",
+        "default_profile": "balanced",
+        "hard_labels": ["area:kernel", "area:auth", "type:adr"],
+        "mechanical_labels": ["area:devops", "type:harness"],
+    },
+}
 
 
 def test_session_command_uses_text_output_and_an_export_directory() -> None:
@@ -202,3 +222,95 @@ def test_render_cost_comment_labels_the_money_indicative() -> None:
     comment = render_cost_comment(summary_text="cost: 0.42", export_directory=export_directory)
     assert "indicative" in comment
     assert str(export_directory / SESSION_EXPORT_FILE_NAME) in comment
+
+
+def test_item_label_names_narrows_the_payload() -> None:
+    """Label names are extracted; a missing or malformed list is empty."""
+    assert item_label_names(
+        item={"labels": [{"name": "area:kernel"}, {"name": "needs-human"}]}
+    ) == {"area:kernel", "needs-human"}
+    assert item_label_names(item={"labels": "not a list"}) == set()
+    assert item_label_names(item={}) == set()
+
+
+def test_section_string_list_reads_only_strings() -> None:
+    """A routing list yields its strings; anything else is skipped."""
+    section: dict[str, object] = {"hard_labels": ["area:auth", 42, None]}
+    assert section_string_list(section=section, key="hard_labels") == ("area:auth",)
+    assert section_string_list(section=section, key="absent") == ()
+
+
+def test_resolve_profile_for_labels_applies_the_one_way_floor() -> None:
+    """A hard label forces core even when mechanical labels are present."""
+    route = resolve_profile_for_labels(
+        label_names={"area:kernel", "area:devops"},
+        routing_table=ROUTING_TABLE,
+    )
+    assert route == ModelProfile(name="core", model="large", thinking="high")
+
+
+def test_resolve_profile_for_labels_routes_mechanical_and_default() -> None:
+    """Mechanical labels select the cheap profile; the rest is balanced."""
+    mechanical = resolve_profile_for_labels(
+        label_names={"area:devops"},
+        routing_table=ROUTING_TABLE,
+    )
+    default = resolve_profile_for_labels(label_names=set(), routing_table=ROUTING_TABLE)
+    assert mechanical == ModelProfile(name="mechanical", model="small", thinking="low")
+    assert default == ModelProfile(name="balanced", model="large", thinking="medium")
+
+
+def test_resolve_profile_for_labels_without_a_table_is_unrouted() -> None:
+    """No table (or an incomplete one) means unrouted, never a guess."""
+    assert resolve_profile_for_labels(label_names={"area:auth"}, routing_table=None) is None
+    assert resolve_profile_for_labels(label_names=set(), routing_table={"night": {}}) is None
+
+
+def test_strongest_profile_takes_the_strongest_present() -> None:
+    """A worklist with a hard item routes at core; all-mechanical stays cheap."""
+    items: list[tuple[int, dict[str, object]]] = [
+        (12, {"labels": [{"name": "area:devops"}]}),
+        (13, {"labels": [{"name": "area:kernel"}]}),
+    ]
+    strongest = strongest_profile(items=items, routing_table=ROUTING_TABLE)
+    assert strongest is not None
+    assert strongest.name == "core"
+    mechanical_only: list[tuple[int, dict[str, object]]] = [
+        (12, {"labels": [{"name": "area:devops"}]}),
+    ]
+    cheapest = strongest_profile(items=mechanical_only, routing_table=ROUTING_TABLE)
+    assert cheapest is not None
+    assert cheapest.name == "mechanical"
+
+
+def test_strongest_profile_is_unrouted_when_any_item_is_unroutable() -> None:
+    """One unroutable item disables routing for the session (conservative)."""
+    broken_table = {"profiles": {}, "night": ROUTING_TABLE["night"]}
+    items: list[tuple[int, dict[str, object]]] = [
+        (12, {"labels": [{"name": "area:devops"}]}),
+        (13, {"labels": [{"name": "area:kernel"}]}),
+    ]
+    assert strongest_profile(items=items, routing_table=broken_table) is None
+    assert strongest_profile(items=items, routing_table=None) is None
+
+
+def test_extend_command_with_route_respects_night_model() -> None:
+    """NIGHT_MODEL wins over the route; the thinking level still applies."""
+    route = ModelProfile(name="mechanical", model="small", thinking="low")
+    overridden = extend_command_with_route(
+        command=["vibe"],
+        route=route,
+        developer_model="flagship",
+    )
+    assert overridden == ["vibe", "--model", "flagship", "--thinking", "low"]
+    routed = extend_command_with_route(command=["vibe"], route=route, developer_model="")
+    assert routed == ["vibe", "--model", "small", "--thinking", "low"]
+    unrouted = extend_command_with_route(command=["vibe"], route=None, developer_model="")
+    assert unrouted == ["vibe"]
+
+
+def test_profile_strength_is_conservative_for_unknown_names() -> None:
+    """An unknown profile name is treated as the strongest, never the cheapest."""
+    assert profile_strength(profile_name="mechanical") == 0
+    assert profile_strength(profile_name="core") == 2
+    assert profile_strength(profile_name="flagship") == 2

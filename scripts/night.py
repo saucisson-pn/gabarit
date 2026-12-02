@@ -27,6 +27,13 @@ runtime profile (``.vibe/``, ADR-0006), allowlisted commands run, and
 a denied call is a stop signal the session escalates honestly - never
 an obstacle to route around.
 
+Model routing (ADR-0014) is data in ``.vibe/routing.toml``: hard
+labels force the core profile, mechanical labels select the cheap
+profile, everything else routes balanced; ``NIGHT_MODEL`` keeps the
+last word on the model. A missing or unreadable table warns once and
+disables routing for the run - fail-open on an optimization, never on
+the protocol.
+
 The loop itself is honest glue: it fetches the issues and the
 recoverable pull requests, applies the triage gate, renders the
 versioned prompt, runs the session, records the exit code, and moves
@@ -67,7 +74,12 @@ from scripts._shared import (
     EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
     REPOSITORY_ROOT,
+    ModelProfile,
+    item_label_names,
+    load_routing_table,
+    parse_model_profiles,
     resolve_repository_slug,
+    section_string_list,
     try_gh,
 )
 
@@ -122,6 +134,10 @@ NIGHT_HEAD_BRANCH_PATTERN = re.compile(r"^(?:feat|fix)/(\d+)(?:-.*)?$")
 TRIAGE_SKIP_LABELS = ("blocked", "needs-human", CLAIM_LABEL_NAME)
 DEPENDENCY_LINE_PATTERN = re.compile(r"^\s*depends on:\s*#(\d+)\s*$", re.IGNORECASE)
 ESCALATION_LABEL_NAMES = ("blocked", "needs-human")
+# The auto-discovery strength order, weakest first: a worklist routes at
+# the strongest profile its items resolve to, so a session that ends up
+# on a mechanical item pays the stronger model - never the reverse.
+PROFILE_STRENGTH_ORDER = ("mechanical", "balanced", "core")
 
 
 def parse_issue_list(*, raw_issue_list: str) -> list[int]:
@@ -824,6 +840,103 @@ def resolve_export_directory(*, prompt_path: Path) -> Path:
     return prompt_path.parent / f"{prompt_path.stem}-export"
 
 
+def profile_strength(*, profile_name: str) -> int:
+    """The strength of a profile name; an unknown name sits at the top (conservative)."""
+    if profile_name in PROFILE_STRENGTH_ORDER:
+        return PROFILE_STRENGTH_ORDER.index(profile_name)
+    return len(PROFILE_STRENGTH_ORDER) - 1
+
+
+def resolve_profile_for_labels(
+    *,
+    label_names: set[str],
+    routing_table: dict[str, object] | None,
+) -> ModelProfile | None:
+    """Resolve one item's profile from its labels; None means: unrouted.
+
+    The label floor is one-way: a hard label forces the hard profile, a
+    mechanical label (with no hard label present) selects the mechanical
+    profile, everything else routes at the default - a session can be
+    upgraded by its item's labels, a hard item is never downgraded.
+    """
+    if routing_table is None:
+        return None
+    night_section: object = routing_table.get("night")
+    if not isinstance(night_section, dict):
+        print("Warning: the routing table has no [night] section - sessions run unrouted.")
+        return None
+    hard_profile_name = night_section.get("hard_profile")
+    mechanical_profile_name = night_section.get("mechanical_profile")
+    default_profile_name = night_section.get("default_profile")
+    if (
+        not isinstance(hard_profile_name, str)
+        or not isinstance(mechanical_profile_name, str)
+        or not isinstance(default_profile_name, str)
+    ):
+        print("Warning: the [night] section is incomplete - sessions run unrouted.")
+        return None
+    hard_labels = set(section_string_list(section=night_section, key="hard_labels"))
+    mechanical_labels = set(section_string_list(section=night_section, key="mechanical_labels"))
+    profile_name = default_profile_name
+    if hard_labels & label_names:
+        profile_name = hard_profile_name
+    elif mechanical_labels & label_names:
+        profile_name = mechanical_profile_name
+    profile = parse_model_profiles(routing_table=routing_table).get(profile_name)
+    if profile is None:
+        print(f"Warning: the routing table has no profile {profile_name} - sessions run unrouted.")
+        return None
+    return profile
+
+
+def strongest_profile(
+    *,
+    items: Sequence[tuple[int, dict[str, object]]],
+    routing_table: dict[str, object] | None,
+) -> ModelProfile | None:
+    """The strongest profile across the worklist's items; None means: unrouted.
+
+    Auto-discovery cannot know which item the session will pick, so the
+    whole worklist routes at the strongest profile present; one
+    unroutable item disables routing for that session (the configured
+    default model is the conservative fallback).
+    """
+    if routing_table is None:
+        return None
+    resolved_profiles: list[ModelProfile] = []
+    for _, item in items:
+        item_profile = resolve_profile_for_labels(
+            label_names=item_label_names(item=item),
+            routing_table=routing_table,
+        )
+        if item_profile is None:
+            return None
+        resolved_profiles.append(item_profile)
+    if not resolved_profiles:
+        return None
+    return max(
+        resolved_profiles,
+        key=lambda resolved: profile_strength(profile_name=resolved.name),
+    )
+
+
+def extend_command_with_route(
+    *,
+    command: Sequence[str],
+    route: ModelProfile | None,
+    developer_model: str,
+) -> list[str]:
+    """Apply the route to the session command; the human's NIGHT_MODEL wins."""
+    extended_command = list(command)
+    if developer_model:
+        extended_command.extend(["--model", developer_model])
+    elif route is not None:
+        extended_command.extend(["--model", route.model])
+    if route is not None and route.thinking:
+        extended_command.extend(["--thinking", route.thinking])
+    return extended_command
+
+
 def build_session_command(
     *,
     prompt_path: Path,
@@ -1016,6 +1129,7 @@ def run_developer_session(
     session_label: str,
     journal: NightJournal,
     heartbeat_seconds: int,
+    route: ModelProfile | None = None,
 ) -> tuple[int, int, dict[str, object] | None]:
     """Run one headless developer session; return (exit code, seconds, export).
 
@@ -1027,19 +1141,31 @@ def run_developer_session(
     the loop's terminal as it happens. The heartbeat keeps the trace
     alive while the session itself stays silent: every
     ``heartbeat_seconds`` (0 disables it) the loop logs that the
-    session is still running and how much of its budget is spent.
+    session is still running and how much of its budget is spent. The
+    route, when the routing table resolves one, names the session's
+    model and thinking level in the trace before the session starts.
     """
     export_directory = resolve_export_directory(prompt_path=prompt_path)
     export_directory.mkdir(parents=True, exist_ok=True)
-    command = build_session_command(
-        prompt_path=prompt_path,
-        export_directory=export_directory,
-        maximum_session_turns=maximum_session_turns,
-        session_time_limit_seconds=session_time_limit_seconds,
+    command = extend_command_with_route(
+        command=build_session_command(
+            prompt_path=prompt_path,
+            export_directory=export_directory,
+            maximum_session_turns=maximum_session_turns,
+            session_time_limit_seconds=session_time_limit_seconds,
+        ),
+        route=route,
+        developer_model=os.environ.get(NIGHT_MODEL_VARIABLE, "").strip(),
     )
-    developer_model = os.environ.get(NIGHT_MODEL_VARIABLE, "").strip()
-    if developer_model:
-        command.extend(["--model", developer_model])
+    if route is None:
+        journal.log(text=f"{session_label}: route: unrouted")
+    else:
+        journal.log(
+            text=(
+                f"{session_label}: route: {route.name}"
+                f" (model {route.model}, thinking {route.thinking or 'default'})"
+            ),
+        )
     started_at = time.monotonic()
     process = subprocess.Popen(command, cwd=REPOSITORY_ROOT)
     if heartbeat_seconds > 0:
@@ -1184,6 +1310,7 @@ def run_explicit_directive(
     prompt_template: str,
     arguments: argparse.Namespace,
     journal: NightJournal,
+    routing_table: dict[str, object] | None,
 ) -> None:
     """Explicit mode: one session per issue of the human's list."""
     for issue_number in issue_numbers:
@@ -1241,6 +1368,10 @@ def run_explicit_directive(
             session_label=f"issue #{issue_number}",
             journal=journal,
             heartbeat_seconds=arguments.heartbeat,
+            route=resolve_profile_for_labels(
+                label_names=item_label_names(item=issue),
+                routing_table=routing_table,
+            ),
         )
         fresh_issue = fetch_issue(
             repository_slug=repository_slug,
@@ -1295,6 +1426,7 @@ def run_auto_discovered_sessions(
     prompt_template: str,
     arguments: argparse.Namespace,
     journal: NightJournal,
+    routing_table: dict[str, object] | None,
 ) -> None:
     """Auto-discovery: each session picks one item and claims it first."""
     if arguments.max_sessions < 1:
@@ -1357,6 +1489,10 @@ def run_auto_discovered_sessions(
             session_label=f"session {sessions_started + 1}",
             journal=journal,
             heartbeat_seconds=arguments.heartbeat,
+            route=strongest_profile(
+                items=[*issues, *pull_requests],
+                routing_table=routing_table,
+            ),
         )
         sessions_started += 1
         fresh_issues = fetch_candidate_issues(
@@ -1460,6 +1596,13 @@ def run(*, arguments: argparse.Namespace) -> int:
             f", repository={repository_slug}"
         ),
     )
+    routing_table = load_routing_table()
+    journal.log(
+        text=(
+            "night loop routing: "
+            f"{'table loaded' if routing_table is not None else 'disabled (no readable table)'}"
+        ),
+    )
     prompt_directory = (
         REPOSITORY_ROOT / PROMPTS_DIRECTORY_NAME / time.strftime(RUN_DIRECTORY_FORMAT)
     )
@@ -1476,6 +1619,7 @@ def run(*, arguments: argparse.Namespace) -> int:
             prompt_template=prompt_template,
             arguments=arguments,
             journal=journal,
+            routing_table=routing_table,
         )
     else:
         prompt_template = load_prompt_template(template_path=AUTO_PROMPT_TEMPLATE_PATH)
@@ -1486,6 +1630,7 @@ def run(*, arguments: argparse.Namespace) -> int:
             prompt_template=prompt_template,
             arguments=arguments,
             journal=journal,
+            routing_table=routing_table,
         )
     print("\n=== Night summary ===")
     for result in journal.summary_lines:

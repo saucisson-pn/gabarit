@@ -1,0 +1,34 @@
+# Night model routing (ADR-0014): label-driven, deterministic, data.
+#
+# Profiles refer to the [[models]] aliases of .vibe/config.toml; the
+# label lists are the instance's vocabulary: an instance adapts these
+# lists (and may add profiles) in its instance adaptation ADR.
+
+[profiles.core]
+model = "large"
+thinking = "high"
+
+[profiles.balanced]
+model = "large"
+thinking = "medium"
+
+[profiles.mechanical]
+model = "small"
+thinking = "low"
+
+[night]
+# Hard labels force the hard profile: a one-way floor, never downgraded.
+hard_profile = "core"
+hard_labels = [
+    "area:kernel",
+    "area:auth",
+    "type:adr",
+    "type:migration",
+    "priority:high",
+    "needs-human",
+]
+# Mechanical labels select the mechanical profile when no hard label is present.
+mechanical_profile = "mechanical"
+mechanical_labels = ["area:devops", "area:content", "type:harness"]
+# Everything else routes balanced.
+default_profile = "balanced"
