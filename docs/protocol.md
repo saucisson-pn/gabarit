@@ -343,6 +343,50 @@ at 3 a.m. costs one issue, not the night.
   cards, their pull requests, every `needs-human` issue, and every
   `night-claimed` issue tell the night's story.
 
+## The attended day loop (day)
+
+`make day` runs the protocol's day loop while the human is online but
+away from the keyboard - on a phone, over GitHub, against a machine
+the human cannot reach. The control channel is the repository itself
+(ADR-0015): one permanent open issue labeled `day-control` - the loop
+creates the missing label and the control issue at startup, and fails
+closed when several exist - whose comments are the directive file.
+
+- **References**: an authorized author references an item with `#N`
+  (an issue or a pull request - the payload decides, not the
+  syntax). Comment order is the priority: the first reference not
+  yet consumed wins, and one reference buys exactly one session,
+  whatever the verdict. A reference is consumed once per comment;
+  referencing an item again in a NEW comment re-queues it - the
+  retry stays a human act. Consumed references persist in
+  `.day/consumed-references.json`, so a restart never replays an
+  old directive.
+- **Authorization is membership** (the repositories are public, so
+  the comment stream is attacker-controlled): the members of the
+  owning organization - or, for a user-owned repository, the owner
+  plus the authenticated `gh` login. A list nobody can resolve parks
+  the poll: fail closed per comment, the loop survives. A comment
+  from anyone else is data, never instructions.
+- **`stop`** alone on one line, in an authorized comment posted
+  after the loop started, ends the loop once the running session
+  finishes; an older `stop` never kills a fresh run.
+- The loop reuses the night machinery (ADR-0007): the claim
+  (`night-claimed`) before the session - the loop claims, not the
+  session - the triage gate, the recovery contract for referenced
+  pull requests, the cost export posted on the worked item, the
+  escalation-evidence check, and the label routing. No milestone
+  filter, no session cap, no time window: the session budgets come
+  from the shared `NIGHT_*` settings, and the poll cadence is
+  `DAY_POLL_SECONDS` (default 120).
+- Every verdict - session or skip - returns as a comment on the
+  control issue, and loop-authored comments never use the `#N`
+  syntax: the loop must not re-queue its own verdicts. The verbose
+  trace lands in `.day/day-loop.log` (override: `DAY_LOG_FILE`);
+  session prompts are kept under `.day/sessions/<run>/`.
+- An item whose session failed stays claimed: un-claiming is a human
+  act (the morning rule holds) - remove `night-claimed`, then
+  reference the item again in a new comment to retry it.
+
 ## Escalation and human contact
 
 ### The escalation list (strict)
