@@ -186,10 +186,15 @@ the same commit.
    The driver fetches the PR, builds one bundle per commit, runs
    one isolated reviewer session per commit (each sees the pull
    request goal, that commit's message, and that commit's diff),
-   posts one comment block per commit, and returns the aggregated
-   exit code. It refuses to start (exit 3) unless the pull request
-   head is the local HEAD and every CI check on that head has
-   concluded "success".
+   then closes the walk with one composition-pass session - it sees
+   the commit walk, every per-commit finding, and the whole
+   base-to-head diff, and it may supersede a per-commit finding
+   the head dissolves; the driver resolves every supersession
+   fail-closed and gates on the standing counts - posts one
+   comment block per commit plus the composition pass, and returns
+   the aggregated exit code. It refuses to start (exit 3) unless
+   the pull request head is the local HEAD and every CI check on
+   that head has concluded "success".
 
 2. **Exit 0** (zero BLOCKING findings): run `make merge-pr PR=N`. The
    driver re-checks the merge criteria, merges into `daily` pinned to
