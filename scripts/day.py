@@ -49,15 +49,18 @@ replays an old directive. The poll cadence is ``DAY_POLL_SECONDS``
 
 import dataclasses
 import json
+import os
 import re
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
-lazy from pathlib import Path
 
 from scripts._shared import (
     CLAIM_LABEL_NAME,
+    EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
+    REPOSITORY_ROOT,
     item_label_names,
     try_gh,
 )
@@ -68,11 +71,24 @@ from scripts.labels import (
 )
 from scripts.night import (
     DAILY_BRANCH_NAME,
+    SESSION_EXPORT_FILE_NAME,
     TRIAGE_SKIP_LABELS,
+    NightJournal,
+    build_prompt,
     dependency_skip_reason,
     fetch_issue,
+    format_duration,
     item_has_claim_label,
     parse_backing_issue_number,
+    post_cost_comment,
+    render_cost_comment,
+    render_cost_summary,
+    render_issue_section,
+    render_pull_request_section,
+    resolve_export_directory,
+    resolve_profile_for_labels,
+    run_developer_session,
+    verify_escalation_evidence,
 )
 
 if TYPE_CHECKING:
@@ -575,3 +591,307 @@ def claim_referenced_item(
         arguments=[edit_target, "edit", str(item_number), "--add-label", CLAIM_LABEL_NAME],
     )
     return completed_process.returncode == EXIT_CODE_SUCCESS
+
+
+@dataclasses.dataclass(frozen=True)
+class DaySessionOutcome:
+    """What one day session left behind: prompt, exit, duration, export."""
+
+    prompt_path: Path
+    exit_code: int
+    elapsed_seconds: int
+    export_payload: dict[str, object] | None
+
+
+@dataclasses.dataclass(frozen=True)
+class DayLoopContext:
+    """The fixed facts one day loop runs with."""
+
+    repository_slug: str
+    control_issue_number: int
+    prompt_directory: Path
+    prompt_template: str
+    journal: NightJournal
+    routing_table: dict[str, object] | None
+    maximum_session_turns: int
+    session_time_limit_seconds: int
+    heartbeat_seconds: int
+
+
+def render_authorized_authors(*, authorized_logins: set[str]) -> str:
+    """Render the authorized logins for the session prompt."""
+    return ", ".join(f"@{login}" for login in sorted(authorized_logins))
+
+
+def load_day_prompt_template() -> str:
+    """Load the versioned day-session prompt (ADR-0015); missing fails closed."""
+    resolved_path = REPOSITORY_ROOT / PROMPT_TEMPLATE_PATH
+    if not resolved_path.is_file():
+        print(
+            f"Error: the day-session prompt is missing: {PROMPT_TEMPLATE_PATH}.",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)
+    return resolved_path.read_text(encoding="utf-8")
+
+
+def render_item_section(
+    *,
+    item: dict[str, object],
+    item_number: int,
+    is_pull_request: bool,
+) -> str:
+    """Render the referenced item as the prompt's item section."""
+    if is_pull_request:
+        return render_pull_request_section(pull_request=item, pr_number=item_number)
+    return render_issue_section(issue=item, issue_number=item_number)
+
+
+def resolve_day_log_file_path() -> Path:
+    """Resolve the day trace location: stdout stays for the human."""
+    configured_path = os.environ.get(DAY_LOG_FILE_VARIABLE, "").strip()
+    log_file = Path(configured_path) if configured_path else Path(DEFAULT_DAY_LOG_FILE_NAME)
+    if log_file.is_absolute():
+        return log_file
+    return REPOSITORY_ROOT / log_file
+
+
+def post_control_comment(
+    *,
+    repository_slug: str,
+    control_issue_number: int,
+    comment_text: str,
+) -> None:
+    """Post a verdict on the control issue; warn on failure, never block."""
+    completed_process = try_gh(
+        arguments=["issue", "comment", str(control_issue_number), "--body", comment_text],
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(
+            f"Warning: could not post the verdict on the control issue"
+            f" {control_issue_number}: {completed_process.stderr.strip()}",
+            file=sys.stderr,
+        )
+
+
+def render_skip_verdict(*, item_number: int, reason: str) -> str:
+    """The control-issue comment for a consumed-but-not-worked reference.
+
+    Loop-authored comments never use the ``#N`` syntax: a reference is
+    a human act, and the loop must not re-queue its own verdicts.
+    """
+    return (
+        f"{VERDICT_HEADER}\n\n"
+        f"Referenced item {item_number} was skipped: {reason}.\n\n"
+        "The reference is consumed. Reference the item again in a new"
+        " comment once the reason is gone - the retry stays yours."
+    )
+
+
+def render_session_verdict(
+    *,
+    item_number: int,
+    is_pull_request: bool,
+    exit_code: int,
+    elapsed_seconds: int,
+    cost_summary: str,
+    stays_claimed: bool,
+) -> str:
+    """The control-issue comment after one session; no ``#N`` syntax either."""
+    kind = "pull request" if is_pull_request else "issue"
+    lines = [
+        VERDICT_HEADER,
+        "",
+        f"The session on {kind} {item_number} exited {exit_code}"
+        f" after {format_duration(seconds=elapsed_seconds)}.",
+        f"Cost: {cost_summary}.",
+    ]
+    if stays_claimed:
+        lines.append(
+            f"The item is still open and carries `{CLAIM_LABEL_NAME}`:"
+            " to retry it, remove the label, then reference it in a new comment."
+        )
+    return "\n".join(lines) + "\n"
+
+
+def run_item_session(
+    *,
+    context: DayLoopContext,
+    reference: ItemReference,
+    item: dict[str, object],
+    is_pull_request: bool,
+    authorized_logins: set[str],
+) -> DaySessionOutcome:
+    """Run one headless session on the referenced item (ADR-0015)."""
+    item_number = reference.item_number
+    prompt_path = context.prompt_directory / f"item-{item_number}-{reference.comment_id}.md"
+    template_with_authors = build_prompt(
+        template=context.prompt_template,
+        placeholder=AUTHORIZED_AUTHORS_PLACEHOLDER,
+        replacement=render_authorized_authors(authorized_logins=authorized_logins),
+    )
+    prompt_path.write_text(
+        build_prompt(
+            template=template_with_authors,
+            placeholder=ITEM_PLACEHOLDER,
+            replacement=render_item_section(
+                item=item,
+                item_number=item_number,
+                is_pull_request=is_pull_request,
+            ),
+        ),
+        encoding="utf-8",
+    )
+    context.journal.log(text=f"item {item_number} prompt: {prompt_path}")
+    exit_code, elapsed_seconds, export_payload = run_developer_session(
+        prompt_path=prompt_path,
+        maximum_session_turns=context.maximum_session_turns,
+        session_time_limit_seconds=context.session_time_limit_seconds,
+        session_label=f"item {item_number}",
+        journal=context.journal,
+        heartbeat_seconds=context.heartbeat_seconds,
+        route=resolve_profile_for_labels(
+            label_names=item_label_names(item=item),
+            routing_table=context.routing_table,
+        ),
+    )
+    return DaySessionOutcome(
+        prompt_path=prompt_path,
+        exit_code=exit_code,
+        elapsed_seconds=elapsed_seconds,
+        export_payload=export_payload,
+    )
+
+
+def work_reference(
+    *,
+    context: DayLoopContext,
+    reference: ItemReference,
+    authorized_logins: set[str],
+) -> bool:
+    """Work one pending reference; False means: parked for the next poll."""
+    item_number = reference.item_number
+    absent, item = fetch_referenced_item(
+        repository_slug=context.repository_slug,
+        item_number=item_number,
+    )
+    if absent:
+        reason = "it does not exist (HTTP 404)"
+        context.journal.record(
+            line=f"Item {item_number}: skipped - {reason}",
+            text=f"item {item_number}: {reason}",
+        )
+        post_control_comment(
+            repository_slug=context.repository_slug,
+            control_issue_number=context.control_issue_number,
+            comment_text=render_skip_verdict(item_number=item_number, reason=reason),
+        )
+        return True
+    if item is None:
+        return False
+    is_pull_request = "pull_request" in item
+    if is_pull_request:
+        pull_request = fetch_pull_request(
+            repository_slug=context.repository_slug,
+            pr_number=item_number,
+        )
+        if pull_request is None:
+            return False
+        item = pull_request
+    skip_reason = item_skip_reason(
+        repository_slug=context.repository_slug,
+        item=item,
+        is_pull_request=is_pull_request,
+    )
+    if skip_reason is not None:
+        context.journal.record(
+            line=f"Item {item_number}: skipped - {skip_reason}",
+            text=f"item {item_number} skipped: {skip_reason}",
+        )
+        post_control_comment(
+            repository_slug=context.repository_slug,
+            control_issue_number=context.control_issue_number,
+            comment_text=render_skip_verdict(item_number=item_number, reason=skip_reason),
+        )
+        return True
+    if not claim_referenced_item(item_number=item_number, is_pull_request=is_pull_request):
+        reason = f"the {CLAIM_LABEL_NAME} claim was refused"
+        context.journal.record(
+            line=f"Item {item_number}: skipped - {reason}",
+            text=f"item {item_number}: {reason}",
+        )
+        post_control_comment(
+            repository_slug=context.repository_slug,
+            control_issue_number=context.control_issue_number,
+            comment_text=render_skip_verdict(item_number=item_number, reason=reason),
+        )
+        return True
+    print(f"\n=== Session on item {item_number} ===")
+    session_started_at = datetime.now(UTC).isoformat()
+    outcome = run_item_session(
+        context=context,
+        reference=reference,
+        item=item,
+        is_pull_request=is_pull_request,
+        authorized_logins=authorized_logins,
+    )
+    fresh_item = fetch_issue(
+        repository_slug=context.repository_slug,
+        issue_number=item_number,
+    )
+    stays_claimed = (
+        fresh_item is not None
+        and fresh_item.get("state") == "open"
+        and item_has_claim_label(item=fresh_item)
+    )
+    export_directory = resolve_export_directory(prompt_path=outcome.prompt_path)
+    cost_summary = (
+        render_cost_summary(export_payload=outcome.export_payload)
+        if outcome.export_payload is not None
+        else f"no {SESSION_EXPORT_FILE_NAME} in {export_directory}"
+    )
+    context.journal.log(text=f"item {item_number}: cost: {cost_summary}")
+    post_cost_comment(
+        repository_slug=context.repository_slug,
+        issue_number=item_number,
+        comment_text=render_cost_comment(
+            summary_text=cost_summary,
+            export_directory=export_directory,
+        ),
+    )
+    context.journal.record(
+        line=(
+            f"Item {item_number}: session exit {outcome.exit_code}"
+            f" ({format_duration(seconds=outcome.elapsed_seconds)}),"
+            f" cost: {cost_summary}"
+        ),
+        text=(
+            f"item {item_number}: session exit {outcome.exit_code}"
+            f" after {format_duration(seconds=outcome.elapsed_seconds)},"
+            f" cost: {cost_summary}"
+        ),
+    )
+    post_control_comment(
+        repository_slug=context.repository_slug,
+        control_issue_number=context.control_issue_number,
+        comment_text=render_session_verdict(
+            item_number=item_number,
+            is_pull_request=is_pull_request,
+            exit_code=outcome.exit_code,
+            elapsed_seconds=outcome.elapsed_seconds,
+            cost_summary=cost_summary,
+            stays_claimed=stays_claimed,
+        ),
+    )
+    verify_escalation_evidence(
+        repository_slug=context.repository_slug,
+        item_number=item_number,
+        session_started_at=session_started_at,
+        session_label=f"item {item_number}",
+        journal=context.journal,
+    )
+    print(
+        f"Session exited {outcome.exit_code}"
+        f" after {format_duration(seconds=outcome.elapsed_seconds)}."
+    )
+    return True
