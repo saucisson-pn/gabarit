@@ -159,9 +159,11 @@ like a comment.
 ## Decisions
 
 Every non-obvious choice has an ADR in `docs/decisions/`. The index
-and the process are documented in `docs/decisions/README.md`. Numbers
-0001-0099 belong to the template; a project instantiated from it
-numbers its own ADRs from 0100 upward.
+and the process are documented in `docs/decisions/README.md`. The
+numbering follows the repository role, and the adr-sequence gate
+enforces it: the template carries only template decisions, numbered
+0001-0099 and contiguous from 0001; a project instantiated from it
+commits only its own decisions, numbered from 0100 upward.
 
 Admission follows ADR-0011: an ADR is admitted only if reversing it
 next week would cost more than writing it today;
