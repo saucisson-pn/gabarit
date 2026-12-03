@@ -1,5 +1,6 @@
 """Tests for the merge driver scripts/merge.py (ADR-0005, A1)."""
 
+import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
@@ -8,6 +9,7 @@ from scripts import merge
 from scripts._shared import EXIT_CODE_CRITERIA_UNMET, EXIT_CODE_PROTOCOL_FAILURE
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
 
@@ -373,3 +375,65 @@ def test_load_review_context_refuses_a_non_object(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as exit_information:
         merge.load_review_context(context_file=str(context_path))
     assert exit_information.value.code == EXIT_CODE_PROTOCOL_FAILURE
+
+
+def _completed_process(*, returncode: int, stderr: str = "") -> subprocess.CompletedProcess[str]:
+    """One subprocess result carrying only what the driver reads."""
+    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout="", stderr=stderr)
+
+
+def test_fast_forward_accepts_a_head_ahead_of_daily(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetched daily that is an ancestor of the head opens the gate."""
+    outcomes = [_completed_process(returncode=0), _completed_process(returncode=0)]
+    monkeypatch.setattr(merge, "try_git", lambda *, arguments: outcomes.pop(0))
+    merge.check_fast_forward(head_sha="abc123")
+
+
+def test_fast_forward_refuses_a_head_behind_daily(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A head that is not a fast-forward is refused, never rebased here."""
+    outcomes = [_completed_process(returncode=0), _completed_process(returncode=1)]
+    monkeypatch.setattr(merge, "try_git", lambda *, arguments: outcomes.pop(0))
+    with pytest.raises(SystemExit) as exit_information:
+        merge.check_fast_forward(head_sha="abc123")
+    assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
+
+
+def test_fast_forward_fails_closed_when_the_fetch_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused fetch is a protocol failure, never a pass."""
+    monkeypatch.setattr(
+        merge, "try_git", lambda *, arguments: _completed_process(returncode=2, stderr="boom")
+    )
+    with pytest.raises(SystemExit) as exit_information:
+        merge.check_fast_forward(head_sha="abc123")
+    assert exit_information.value.code == EXIT_CODE_PROTOCOL_FAILURE
+
+
+def test_push_head_onto_daily_fails_closed_on_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server-side rejection of the push is a protocol failure."""
+    monkeypatch.setattr(
+        merge,
+        "try_git",
+        lambda *, arguments: _completed_process(returncode=1, stderr="rejected"),
+    )
+    with pytest.raises(SystemExit) as exit_information:
+        merge.push_head_onto_daily(head_sha="abc123")
+    assert exit_information.value.code == EXIT_CODE_PROTOCOL_FAILURE
+
+
+def test_push_head_onto_daily_pushes_the_reviewed_sha(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The push carries the exact reviewed head SHA and nothing else."""
+    pushed: list[Sequence[str]] = []
+
+    def fake_try_git(*, arguments: Sequence[str]) -> object:
+        pushed.append(arguments)
+        return _completed_process(returncode=0)
+
+    monkeypatch.setattr(merge, "try_git", fake_try_git)
+    merge.push_head_onto_daily(head_sha="abc123")
+    assert pushed == [["push", "origin", "abc123:refs/heads/daily"]]

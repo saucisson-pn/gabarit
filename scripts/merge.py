@@ -1,4 +1,4 @@
-"""Merge driver: merge one reviewed pull request into daily (ADR-0005).
+"""Merge driver: merge one reviewed pull request into daily (ADR-0005, ADR-0101).
 
 The developer agent merges each completed pull request into ``daily``
 - through this driver and nothing else. The driver IS the codified
@@ -9,16 +9,19 @@ head - a binding written with the counts, at aggregation time
 (issue #41) - is POSTED on the pull request and covers the current
 head (a merge on local files alone is never an option), contains
 zero BLOCKING findings, the pull request is open and mergeable, and
-every check run on its head has concluded "success". Then it merges
-through the ``gh`` CLI with the linear method the repository allows
-- rebase preferred - the
-branch's own one-idea commits land intact (I3; squash happens in
-the branch, never at merge time) - squash only when rebase is
-disabled; a merge commit is never issued
-(linear history on ``daily``, ADR-0005) - and deletes the branch.
+every check run on its head has concluded "success". Then it lands
+the branch by ONE fast-forward push of the reviewed head onto
+``daily`` (ADR-0101): the branch's own one-idea commits land with
+their exact reviewed SHAs - nothing is rewritten, nothing is
+squashed, no merge commit is issued - and a head that is not a
+fast-forward of ``daily`` is refused, never rebased here. GitHub
+closes the pull request when its commits land; the driver deletes
+the branch.
 
 The reviewer session never merges: it writes the report; this driver
-reads it. ``main`` is never merged here - that stays a human action.
+reads it. ``main`` is never merged here - that stays a human action
+(ADR-0101: the coverage-proven sync runs in ``scripts/sync_main.py``,
+and only on an explicit human order).
 """
 
 import json
@@ -38,6 +41,7 @@ from scripts._shared import (
     resolve_repository_slug,
     run_gh_json,
     try_gh,
+    try_git,
 )
 
 if TYPE_CHECKING:
@@ -47,9 +51,9 @@ if TYPE_CHECKING:
 DEFAULT_REPORT_FILE_NAME = ".review/review-report.json"
 DEFAULT_CONTEXT_FILE_NAME = ".review/review-context.json"
 BASE_BRANCH_NAME = "daily"  # ADR-0005: agent merges land on daily, never main
-MERGE_METHOD_PREFERENCE = ("rebase", "squash")
 REPORT_HEADER_MARK = "## Reviewer agent report"
 REVIEWED_HEAD_RE = re.compile(r"reviewed head: `([0-9a-f]+)`", re.IGNORECASE)
+REVIEWED_WALK_RE = re.compile(r"reviewed walk: `([0-9a-f]+)\.\.\.([0-9a-f]+)`", re.IGNORECASE)
 COMMENT_PAGE_SIZE = 100
 SHORT_SHA_LENGTH = 12
 EXIT_CODE_MERGED = EXIT_CODE_SUCCESS  # a subcommand-local alias, same protocol code
@@ -268,36 +272,55 @@ def fetch_pull_request_comments(
     return [entry for entry in payload if isinstance(entry, dict)]
 
 
-def resolve_merge_method(
+def check_fast_forward(
     *,
-    repository_slug: str,
-) -> str:
-    """Return the linear merge method the repository allows (ADR-0005).
+    head_sha: str,
+) -> None:
+    """Refuse unless the head fast-forwards ``origin/daily``; never rebase here.
 
-    Rebase is preferred: the branch's own one-idea commits land intact
-    (I3 - squash happens in the branch, never at merge time); a squash
-    merge is the accepted fallback when the repository forbids rebase -
-    both keep the history of ``daily`` linear, so no merge commit is
-    ever issued. A repository allowing neither is a human decision
-    away, not an agent one.
+    ``daily`` only ever moves forward (ADR-0005), so a branch that is
+    not ahead of it is stale: the honest state is a refusal telling
+    the caller to rebase, re-push, and rerun the review on the new
+    head - a driver-side rebase would land commits no report covers.
     """
-    repository = run_gh_json(arguments=["api", f"repos/{repository_slug}"])
-    if not isinstance(repository, dict):
+    fetch_result = try_git(arguments=["fetch", "origin", BASE_BRANCH_NAME])
+    if fetch_result.returncode != EXIT_CODE_SUCCESS:
+        print(
+            f"Error: fetching origin/{BASE_BRANCH_NAME} failed:"
+            f" {fetch_result.stderr.strip()}",
+            file=sys.stderr,
+        )
         raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)
-    allowed_methods = {
-        "squash": repository.get("allow_squash_merge"),
-        "rebase": repository.get("allow_rebase_merge"),
-    }
-    for method in MERGE_METHOD_PREFERENCE:
-        if allowed_methods.get(method) is True:
-            return method
-    print(
-        "Merge refused: the repository allows neither squash nor rebase"
-        " merges - enabling one of the two is a human decision"
-        " (repository settings), not an agent one.",
-        file=sys.stderr,
+    ancestry_result = try_git(
+        arguments=["merge-base", "--is-ancestor", f"origin/{BASE_BRANCH_NAME}", head_sha]
     )
-    raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)
+    if ancestry_result.returncode != EXIT_CODE_SUCCESS:
+        print(
+            "Merge refused: the head is not a fast-forward of `daily` -"
+            " rebase the branch on daily, push, wait for CI, and rerun"
+            " `make review` on the new head; this driver never rebases.",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_CODE_CRITERIA_UNMET)
+
+
+def push_head_onto_daily(
+    *,
+    head_sha: str,
+) -> None:
+    """Land the reviewed head on daily by one fast-forward push; fail closed.
+
+    The push carries the exact reviewed SHA - the commits that land
+    are the commits the report names, nothing else. GitHub closes
+    the pull request when its commits reach the base branch. A push
+    the server refuses is a protocol failure: the ancestry was checked
+    just above, so a rejection means a race or a protection the
+    driver does not model - never a silent pass.
+    """
+    push_result = try_git(arguments=["push", "origin", f"{head_sha}:refs/heads/{BASE_BRANCH_NAME}"])
+    if push_result.returncode != EXIT_CODE_SUCCESS:
+        print(f"Error: the fast-forward push failed: {push_result.stderr.strip()}", file=sys.stderr)
+        raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)
 
 
 def extract_base_ref(*, pull_request: dict[str, object]) -> str:
@@ -353,42 +376,6 @@ def evaluate_merge_criteria(  # noqa: PLR0911 - one return per codified criterio
     if refusal_reason is not None:
         return False, refusal_reason
     return True, "criteria satisfied: review clean, CI green, PR mergeable"
-
-
-def merge_pull_request(
-    *,
-    repository_slug: str,
-    pull_request_number: int,
-    head_sha: str,
-    merge_method: str,
-) -> None:
-    """Merge the pull request with the given linear method; fail closed.
-
-    A refusal GitHub reports as HTTP 405 (head moved on, not
-    mergeable anymore) is criteria unmet, not a protocol failure.
-    The status code is parsed from the ``gh`` stderr - the only
-    channel the CLI gives; see the bootstrap worklog card.
-    """
-    completed_process = try_gh(
-        arguments=[
-            "api",
-            "-X",
-            "PUT",
-            f"repos/{repository_slug}/pulls/{pull_request_number}/merge",
-            "-f",
-            f"sha={head_sha}",
-            "-f",
-            f"merge_method={merge_method}",
-        ]
-    )
-    if completed_process.returncode == EXIT_CODE_SUCCESS:
-        return
-    standard_error = completed_process.stderr.strip()
-    if "405" in standard_error:
-        print(f"Merge refused by GitHub: {standard_error}", file=sys.stderr)
-        raise SystemExit(EXIT_CODE_CRITERIA_UNMET)
-    print(f"Error: the merge call failed: {standard_error}", file=sys.stderr)
-    raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)
 
 
 def delete_branch(
@@ -478,17 +465,15 @@ def run(*, arguments: argparse.Namespace) -> int:
     if not criteria_met:
         print(f"Merge refused: {reason}.")
         return EXIT_CODE_CRITERIA_UNMET
-    merge_method = resolve_merge_method(repository_slug=repository_slug)
-    print(f"Criteria met ({reason}); merging PR #{arguments.pr_number}.")
-    merge_pull_request(
-        repository_slug=repository_slug,
-        pull_request_number=arguments.pr_number,
-        head_sha=head_sha,
-        merge_method=merge_method,
-    )
+    check_fast_forward(head_sha=head_sha)
+    print(f"Criteria met ({reason}); landing PR #{arguments.pr_number} on daily.")
+    push_head_onto_daily(head_sha=head_sha)
     delete_branch(
         repository_slug=repository_slug,
         head_ref=head_ref,
     )
-    print(f"PR #{arguments.pr_number} merged into daily ({merge_method} merge); branch deleted.")
+    print(
+        f"PR #{arguments.pr_number} landed on daily by fast-forward push of"
+        f" {head_sha[:SHORT_SHA_LENGTH]}; branch deleted."
+    )
     return EXIT_CODE_MERGED
