@@ -19,8 +19,15 @@ worked example of every rule.
 ```console
 uv sync                 # exact environment from the committed lockfile
 make check              # the full quality gate (the Python tools)
+uv run gabarit --help   # the driver command: one subcommand per make target
 uv run notify smoke    # prove the notification pipeline is alive
 ```
+
+The **`gabarit` command** (the `saucisson-gabarit` package, ADR-0018) is
+the only invocation surface of the drivers: `uv run gabarit
+<subcommand>` - `review`, `merge-pr`, `probe-merge`, `night`, `day`,
+... - with the make targets as thin sugar over it. A module path is
+implementation, not interface; the documentation never cites one.
 
 To receive Discord notifications:
 
