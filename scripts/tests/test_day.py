@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING
 
 from scripts import day
 from scripts._shared import EXIT_CODE_SUCCESS
-from scripts.night import NightJournal
+from scripts.night import (
+    DEFAULT_MAXIMUM_SESSION_TURNS,
+    DEFAULT_SESSION_HEARTBEAT_SECONDS,
+    DEFAULT_SESSION_TIME_LIMIT_SECONDS,
+    NightJournal,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -567,3 +572,133 @@ def test_work_reference_runs_exactly_one_session_and_posts_the_verdict(
     assert len(control_comments) == 1
     assert "exited 0" in control_comments[0]
     assert day.ITEM_REFERENCE_PATTERN.search(control_comments[0]) is None
+
+
+def test_comment_created_after_returns_false_on_a_naive_aware_comparison() -> None:
+    """A naive timestamp against an aware waterline never counts (TypeError path)."""
+    comment = fake_comment(
+        comment_id=1, login="owner", body="stop", created_at="2026-12-03T10:00:00"
+    )
+    assert (
+        day.comment_created_after(comment=comment, started_at="2026-12-03T09:00:00+00:00") is False
+    )
+
+
+def test_fetch_referenced_item_parks_a_bare_404_without_the_http_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the exact HTTP 404 marker is permanent; a bare 404 parks the reference."""
+    monkeypatch.setattr(
+        day,
+        "try_gh",
+        lambda *, arguments: argparse.Namespace(
+            returncode=1, stdout="", stderr="gh: error 404 while listing"
+        ),
+    )
+    assert day.fetch_referenced_item(repository_slug="owner/repository", item_number=7) == (
+        False,
+        None,
+    )
+
+
+def test_announce_loop_start_reads_the_poll_interval_and_logs_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The poll interval comes from the setting; the start lands in the trace."""
+    log_file = tmp_path / "day-loop.log"
+    journal = NightJournal(log_file=log_file)
+    monkeypatch.setattr(
+        day,
+        "read_integer_setting",
+        lambda *, variable_name, default_value: 42,
+    )
+    interval = day.announce_loop_start(
+        repository_slug="owner/repository", control_issue_number=100, journal=journal
+    )
+    assert interval == 42
+    assert "day loop started: control issue 100" in log_file.read_text(encoding="utf-8")
+
+
+def test_build_day_loop_context_assembles_prompts_and_shared_budgets(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The context wires the prompt directory, template and the shared budgets."""
+    monkeypatch.setattr(day, "REPOSITORY_ROOT", tmp_path)
+    monkeypatch.setattr(day, "load_day_prompt_template", lambda: "template text")
+    monkeypatch.setattr(day, "load_routing_table", lambda: None)
+    monkeypatch.setattr(
+        day,
+        "read_integer_setting",
+        lambda *, variable_name, default_value: default_value + 1,
+    )
+    journal = NightJournal(log_file=tmp_path / "day-loop.log")
+    context = day.build_day_loop_context(
+        repository_slug="owner/repository", control_issue_number=100, journal=journal
+    )
+    assert context.repository_slug == "owner/repository"
+    assert context.control_issue_number == 100
+    assert context.prompt_template == "template text"
+    assert context.prompt_directory.parent == tmp_path / ".day" / "sessions"
+    assert context.maximum_session_turns == DEFAULT_MAXIMUM_SESSION_TURNS + 1
+    assert context.session_time_limit_seconds == DEFAULT_SESSION_TIME_LIMIT_SECONDS + 1
+    assert context.heartbeat_seconds == DEFAULT_SESSION_HEARTBEAT_SECONDS + 1
+
+
+def test_register_wires_the_day_subcommand_to_the_runner() -> None:
+    """`day` parses to the polling entry point, with no option of its own."""
+    parser = argparse.ArgumentParser()
+    subparsers = parser.add_subparsers()
+    day.register(subparsers)
+    arguments = parser.parse_args(["day"])
+    assert arguments.runner is day.run
+
+
+def test_run_stops_on_the_authorized_stop_command_and_posts_the_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The loop exits cleanly when an authorized stop lands on the first poll."""
+    monkeypatch.setattr("shutil.which", lambda _command: "/usr/bin/vibe")
+    monkeypatch.setattr(day, "resolve_repository_slug", lambda: "owner/repository")
+    monkeypatch.setattr(day, "resolve_day_log_file_path", lambda: tmp_path / "day-loop.log")
+    monkeypatch.setattr(day, "resolve_control_issue_number", lambda *, repository_slug: 100)
+    monkeypatch.setattr(day, "read_integer_setting", lambda *, variable_name, default_value: 1)
+    context = day.DayLoopContext(
+        repository_slug="owner/repository",
+        control_issue_number=100,
+        prompt_directory=tmp_path / "prompts",
+        prompt_template="template",
+        journal=NightJournal(log_file=tmp_path / "day-loop.log"),
+        routing_table=None,
+        maximum_session_turns=10,
+        session_time_limit_seconds=60,
+        heartbeat_seconds=5,
+    )
+    monkeypatch.setattr(day, "build_day_loop_context", lambda **_kwargs: context)
+
+    def no_consumed_state(*, state_path: Path) -> set[tuple[int, int]]:
+        return set()
+
+    monkeypatch.setattr(day, "load_consumed_references", no_consumed_state)
+    monkeypatch.setattr(
+        day,
+        "fetch_item_comments",
+        lambda *, repository_slug, item_number: [
+            fake_comment(comment_id=1, login="owner", body="stop")
+        ],
+    )
+    monkeypatch.setattr(day, "resolve_authorized_logins", lambda *, repository_slug: {"owner"})
+    monkeypatch.setattr(day, "scan_stop_command", lambda **_kwargs: "owner")
+    control_comments: list[str] = []
+    monkeypatch.setattr(
+        day,
+        "post_control_comment",
+        lambda *, repository_slug, control_issue_number, comment_text: control_comments.append(
+            comment_text
+        ),
+    )
+    assert day.run(arguments=argparse.Namespace()) == EXIT_CODE_SUCCESS
+    assert len(control_comments) == 1
+    assert "stopped" in control_comments[0]
