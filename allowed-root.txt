@@ -18,6 +18,5 @@ docs
 gates.yaml
 license-allowlist.txt
 pyproject.toml
-scripts
 tools
 uv.lock

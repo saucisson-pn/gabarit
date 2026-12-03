@@ -138,7 +138,8 @@ checklist - the full version is `docs/rules.md`. The short version:
   dynamic escape.
 - Logging replaces comments: `DEBUG` events narrate sections with
   named fields, tests pin them, no secrets ever logged. Direct
-  stdout writes are banned outside entry points and `scripts/`.
+  stdout writes are banned outside entry points and the `gabarit`
+  drivers.
 - Errors: typed domain errors, causes preserved, nothing swallowed.
 - **HTTP APIs**: REST with best practices - resource URLs, standard
   verbs, truthful status codes, typed error payloads, pagination,

@@ -148,8 +148,8 @@ are the honest state, silent rule-bending is not.
   **final** state - a green gate on an earlier commit is not evidence
   about the one you push.
 - Every new piece of logic ships tests, in a location the runner
-  collects (`tools/<tool>/tests` for a tool, `scripts/tests/` for a
-  script): tests the gate never collects are theater.
+  collects (`tools/<tool>/tests` for a tool, `tools/gabarit/tests`
+  for a driver): tests the gate never collects are theater.
 - Rebase on `daily` before opening the pull request. Keep it under
   ~500 changed lines; split earlier rather than larger.
 
