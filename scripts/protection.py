@@ -1,4 +1,4 @@
-"""Protection gate: the GitHub settings match the merge protocol (ADR-0101).
+"""Protection gate: the GitHub settings match the merge protocol (ADR-0016).
 
 The merge protocol constrains three GitHub surfaces, and a setting
 that drifts silently unwrites the protocol: the repository's merge
@@ -38,26 +38,26 @@ REQUIRED_CHECK_CONTEXTS = ("quality gate", "security gates")
 
 
 def evaluate_repository_settings(*, repository: dict[str, object]) -> list[str]:
-    """Return the problems of the repository-level merge settings (ADR-0101)."""
+    """Return the problems of the repository-level merge settings (ADR-0016)."""
     problems: list[str] = []
     if repository.get("allow_rebase_merge") is not False:
         problems.append(
             "the repository allows rebase merges - disable them"
             " (Settings > General > Pull Requests): a rebase button rewrites"
-            " the SHAs every review record names (ADR-0101)"
+            " the SHAs every review record names (ADR-0016)"
         )
     if repository.get("allow_squash_merge") is not False:
         problems.append(
             "the repository allows squash merges - disable them"
             " (Settings > General > Pull Requests): a squash button rewrites"
-            " the SHAs every review record names (ADR-0101)"
+            " the SHAs every review record names (ADR-0016)"
         )
     if repository.get("allow_merge_commit") is not True:
         problems.append(
             "the repository forbids merge commits - enable them"
             " (Settings > General > Pull Requests): the human's merge button"
             " on `main` issues a merge commit, the one method that preserves"
-            " every SHA (ADR-0101)"
+            " every SHA (ADR-0016)"
         )
     return problems
 
@@ -101,7 +101,7 @@ def evaluate_branch_protection(
         problems.append(
             f"`{branch_name}` allows force pushes - forbid them"
             " (Settings > Branches): a rewritten branch unwrites every"
-            " record that names its SHAs (ADR-0101)"
+            " record that names its SHAs (ADR-0016)"
         )
     linear_history = protection_flag(protection=protection, key="required_linear_history")
     if linear_history is not expected_linear_history:
@@ -110,7 +110,7 @@ def evaluate_branch_protection(
             f"`{branch_name}` has required linear history {linear_history}"
             f" - it must be {expected_text} (Settings > Branches): daily moves"
             " by fast-forward push only, and the human's merge button on"
-            " main issues a merge commit (ADR-0101)"
+            " main issues a merge commit (ADR-0016)"
         )
     contexts = required_check_contexts(protection=protection)
     for required_context in REQUIRED_CHECK_CONTEXTS:
@@ -119,7 +119,7 @@ def evaluate_branch_protection(
                 f"`{branch_name}` does not require the check"
                 f" `{required_context}` - require it (Settings > Branches):"
                 " a merge the quality or security gates refused must not"
-                " reach a protected branch (ADR-0101)"
+                " reach a protected branch (ADR-0016)"
             )
     return problems
 
@@ -166,8 +166,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     """Register the protection subcommand."""
     subparser = subparsers.add_parser(
         "protection",
-        help="Verify the GitHub merge settings and branch protections (ADR-0101).",
-        description="Verify the GitHub merge settings and branch protections (ADR-0101).",
+        help="Verify the GitHub merge settings and branch protections (ADR-0016).",
+        description="Verify the GitHub merge settings and branch protections (ADR-0016).",
     )
     subparser.set_defaults(runner=run)
 
@@ -197,9 +197,9 @@ def run(*, arguments: argparse.Namespace) -> int:
     if problems:
         print(
             f"protection: {len(problems)} problem(s) - the GitHub settings"
-            " must match the merge protocol (ADR-0101); fixing them is a"
+            " must match the merge protocol (ADR-0016); fixing them is a"
             " human action."
         )
         return EXIT_CODE_CRITERIA_UNMET
-    print("protection: repository settings and branch protections match the protocol (ADR-0101).")
+    print("protection: repository settings and branch protections match the protocol (ADR-0016).")
     return EXIT_CODE_SUCCESS

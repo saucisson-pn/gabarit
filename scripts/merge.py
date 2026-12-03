@@ -1,4 +1,4 @@
-"""Merge driver: merge one reviewed pull request into daily (ADR-0005, ADR-0101).
+"""Merge driver: merge one reviewed pull request into daily (ADR-0005, ADR-0016).
 
 The developer agent merges each completed pull request into ``daily``
 - through this driver and nothing else. The driver IS the codified
@@ -11,7 +11,7 @@ head (a merge on local files alone is never an option), contains
 zero BLOCKING findings, the pull request is open and mergeable, and
 every check run on its head has concluded "success". Then it lands
 the branch by ONE fast-forward push of the reviewed head onto
-``daily`` (ADR-0101): the branch's own one-idea commits land with
+``daily`` (ADR-0016): the branch's own one-idea commits land with
 their exact reviewed SHAs - nothing is rewritten, nothing is
 squashed, no merge commit is issued - and a head that is not a
 fast-forward of ``daily`` is refused, never rebased here. GitHub
@@ -20,7 +20,7 @@ the branch.
 
 The reviewer session never merges: it writes the report; this driver
 reads it. ``main`` is never merged here - that stays a human action
-(ADR-0101: the coverage-proven sync runs in ``scripts/sync_main.py``,
+(ADR-0016: the coverage-proven sync runs in ``scripts/sync_main.py``,
 and only on an explicit human order).
 """
 

@@ -1,4 +1,4 @@
-"""Tests for the main sync gate scripts/sync_main.py (ADR-0101)."""
+"""Tests for the main sync gate scripts/sync_main.py (ADR-0016)."""
 
 import argparse
 from typing import TYPE_CHECKING
@@ -23,7 +23,7 @@ def _daily_to_main_pull_request() -> dict[str, object]:
 
 
 def _report_comment(*, walk_base: str, walk_head: str) -> dict[str, object]:
-    """One posted reviewer report declaring a walk (ADR-0101)."""
+    """One posted reviewer report declaring a walk (ADR-0016)."""
     return {
         "body": (
             "## Reviewer agent report\n\n"

@@ -1,10 +1,10 @@
-"""Main sync gate: prove the daily-to-main range before any sync (ADR-0101).
+"""Main sync gate: prove the daily-to-main range before any sync (ADR-0016).
 
 ``main`` moves only through ``daily`` (ADR-0005) and only through a
 human action. The human's lever used to be a full reviewer session
 over the whole ``main..daily`` range - a review of rebase-merged
 history that never saw the SHAs that actually landed (the records
-name branch heads the merge rewrote). Since ADR-0101 two things
+name branch heads the merge rewrote). Since ADR-0016 two things
 changed: pull requests land on ``daily`` by fast-forward push (the
 reviewed SHAs are the landed SHAs), and the posted review report
 declares the exact base-to-head walk it walked. A walk on the record
@@ -134,7 +134,7 @@ def collect_posted_walks(
 
     Only the newest report per pull request counts - the same rule
     the merge driver applies - and a pull request whose record
-    predates the walk declaration (ADR-0101) contributes nothing:
+    predates the walk declaration (ADR-0016) contributes nothing:
     its commits stay uncovered, fail closed, never a benefit of
     the doubt.
     """
@@ -233,7 +233,7 @@ def render_coverage_record(
     parts.append("")
     parts.append(
         "Every commit in the range is accounted for; no reviewer session ran"
-        " over this range. The human merges (ADR-0101): the GitHub merge"
+        " over this range. The human merges (ADR-0016): the GitHub merge"
         " button, or an explicit order to the agent (`make sync-main PR=N"
         " MERGE=1`)."
     )
@@ -264,7 +264,7 @@ def push_daily_head_onto_main(
 ) -> None:
     """Land the daily head on main by one fast-forward push; fail closed.
 
-    This runs ONLY on an explicit human order (``--merge``, ADR-0101).
+    This runs ONLY on an explicit human order (``--merge``, ADR-0016).
     The push carries the exact SHAs the coverage record lists; a
     server-side rejection (a race, a protection the driver does not
     model) is a protocol failure, never a silent pass.
@@ -281,9 +281,9 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     """Register the sync-main subcommand."""
     subparser = subparsers.add_parser(
         "sync-main",
-        help="Prove the daily-to-main range, post the record; merge only on --merge (ADR-0101).",
+        help="Prove the daily-to-main range, post the record; merge only on --merge (ADR-0016).",
         description=(
-            "Prove the daily-to-main range, post the record; merge only on --merge (ADR-0101)."
+            "Prove the daily-to-main range, post the record; merge only on --merge (ADR-0016)."
         ),
     )
     subparser.add_argument(
@@ -295,7 +295,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     subparser.add_argument(
         "--merge",
         action="store_true",
-        help="Push the daily head onto main - ONLY on an explicit human order (ADR-0101).",
+        help="Push the daily head onto main - ONLY on an explicit human order (ADR-0016).",
     )
     subparser.set_defaults(runner=run)
 
@@ -356,6 +356,6 @@ def run(*, arguments: argparse.Namespace) -> int:
     push_daily_head_onto_main(daily_sha=daily_sha)
     print(
         f"main fast-forwarded to {daily_sha[:SHORT_SHA_LENGTH]} on explicit"
-        " human order (ADR-0101)."
+        " human order (ADR-0016)."
     )
     return EXIT_CODE_SUCCESS

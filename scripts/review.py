@@ -632,7 +632,7 @@ def render_review_comment(
 
     The header line names the pull request, the exact head this report
     covers and the exact base-to-head walk the sessions walked (issue
-    #41, ADR-0101); the merge driver reads the head line back, and the
+    #41, ADR-0016); the merge driver reads the head line back, and the
     main sync gate reads the walk line back, so the record each gate
     audits is the one the sessions produced. Local files alone never
     gate a merge. The comment closes

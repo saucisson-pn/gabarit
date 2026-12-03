@@ -18,8 +18,8 @@ Two roles, never one agent doing both:
 
 | Branch             | Purpose                             | Who merges                                    |
 | ------------------ | ----------------------------------- | --------------------------------------------- |
-| `main`             | The tested, releasable product      | **Human only**, after human tests - GitHub merge button, or an explicit order to the agent (ADR-0101) |
-| `daily`            | One working day of agent work       | Developer agent, via `make merge-pr` (fast-forward push, ADR-0101), on the criteria below |
+| `main`             | The tested, releasable product      | **Human only**, after human tests - GitHub merge button, or an explicit order to the agent (ADR-0016) |
+| `daily`            | One working day of agent work       | Developer agent, via `make merge-pr` (fast-forward push, ADR-0016), on the criteria below |
 | `feat/...`, `fix/...` | One issue each, short-lived      | Same driver, same criteria, into `daily`      |
 
 `main` and `daily` are both protected branches. `daily` exists so that
@@ -54,7 +54,7 @@ that a human always stands between "the agents believe it works" and
    head, the developer agent runs `make review PR=N` (local reviewer
    session), then lands the branch via `make merge-pr PR=N`: one
    fast-forward push of the reviewed head, the same SHAs, nothing
-   rewritten (ADR-0101; see the criteria below).
+   rewritten (ADR-0016; see the criteria below).
 5. **End of day** - freeze merges, `make smoke-test`, then the
    human tests, runs `make audit-cards` (it lists every commit on
    `daily` since the morning restore point that is neither covered by
@@ -62,10 +62,10 @@ that a human always stands between "the agents believe it works" and
    audits the day's cards in `docs/worklog/` and their pull requests
    (one card per pull request or direct commit, none missing), runs
    `make verify-protection` (the GitHub settings and branch
-   protections match the merge protocol, ADR-0101), runs
+   protections match the merge protocol, ADR-0016), runs
    `make sync-main PR=N` (the coverage gate: every commit on
    `main..daily` covered by a posted review walk or its worklog card,
-   the record posted on the daily-to-main pull request, ADR-0101),
+   the record posted on the daily-to-main pull request, ADR-0016),
    and merges `daily` into `main` - by the GitHub merge button, or by
    an explicit order to the agent (`make sync-main PR=N MERGE=1`).
 6. **Mutation testing** runs on `daily` at EOD (`make mutate`, workflow
@@ -108,7 +108,7 @@ resumes.
 
 On a clean verdict the agent lands the branch via `make merge-pr
 PR=N`: one fast-forward push of the reviewed head onto `daily`
-(ADR-0101) - the reviewed SHAs are the landed SHAs, nothing is
+(ADR-0016) - the reviewed SHAs are the landed SHAs, nothing is
 rewritten, and a head that is not a fast-forward is refused, never
 rebased by the driver. The driver merges only when **all three** hold:
 
@@ -208,7 +208,7 @@ the same commit.
 
 2. **Exit 0** (zero BLOCKING findings): run `make merge-pr PR=N`. The
    driver re-checks the merge criteria and lands the branch on `daily`
-   by one fast-forward push of the reviewed head (ADR-0101) - the
+   by one fast-forward push of the reviewed head (ADR-0016) - the
    reviewed SHAs are the landed SHAs - and deletes the branch. Then
    **clear the session** (`/clear` in the
    Vibe Code CLI; a new session elsewhere): the next issue starts
@@ -244,7 +244,7 @@ decides, in the open, on the record.
   `make merge-pr`, into `daily`, on a zero-BLOCKING report you did not
   write (the reviewer session did), and `make sync-main PR=N MERGE=1`,
   into `main`, ONLY on an explicit human order, after the coverage
-  gate passed (ADR-0101).
+  gate passed (ADR-0016).
 - Write GitHub by any surface other than `gh` (curl, scripted
   HTTP): the bash allowlist covers `gh` and the merge driver only,
   and a denied call is the allowlist working.

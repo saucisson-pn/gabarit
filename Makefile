@@ -75,10 +75,10 @@ review: ## Run the per-commit review of pull request PR=N (ADR-0006).
 merge-pr: ## Merge pull request PR=N into daily after review and CI (ADR-0005).
 	$(PYTHON) -m scripts merge-pr --pr-number $(PR)
 
-sync-main: ## Prove the daily-to-main range, post the record; MERGE=1 only on human order (ADR-0101).
+sync-main: ## Prove the daily-to-main range, post the record; MERGE=1 only on human order (ADR-0016).
 	$(PYTHON) -m scripts sync-main --pr-number $(PR) $(if $(MERGE),--merge)
 
-verify-protection: ## Verify the GitHub merge settings and branch protections (ADR-0101).
+verify-protection: ## Verify the GitHub merge settings and branch protections (ADR-0016).
 	$(PYTHON) -m scripts protection
 
 probe-merge: ## Replay this branch onto BASE=origin/daily, probe each commit (ADR-0008 N5/H5).

@@ -1,4 +1,4 @@
-"""Tests for the protection gate scripts/protection.py (ADR-0101)."""
+"""Tests for the protection gate scripts/protection.py (ADR-0016)."""
 
 import argparse
 import subprocess
