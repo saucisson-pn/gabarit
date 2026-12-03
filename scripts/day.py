@@ -47,6 +47,8 @@ replays an old directive. The poll cadence is ``DAY_POLL_SECONDS``
 (default 120).
 """
 
+from __future__ import annotations
+
 import dataclasses
 import json
 import os
