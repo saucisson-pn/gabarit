@@ -30,14 +30,13 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
 REVIEWER_CLI_COMMAND = "vibe"
 REVIEWER_MODEL_VARIABLE = "REVIEWER_MODEL"
@@ -268,17 +267,18 @@ def load_time_limit_seconds() -> int:
         raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE) from None
 
 
-def run_reviewer_session(*, model_name: str, bundle_path: Path) -> str:
+def run_reviewer_session(*, model_name: str, bundle_path: Path, session_directory: Path) -> str:
     """Run the headless per-commit reviewer session; return its final answer text."""
     return run_headless_session(
         model_name=model_name,
         bundle_path=bundle_path,
         system_prompt_text=SYSTEM_PROMPT_TEXT,
         prompt_text=REVIEWER_PROMPT_TEXT,
+        session_directory=session_directory,
     )
 
 
-def run_composition_session(*, model_name: str, bundle_path: Path) -> str:
+def run_composition_session(*, model_name: str, bundle_path: Path, session_directory: Path) -> str:
     """Run the headless composition-pass session; return its final answer text.
 
     Same isolation, same budget, same fail-closed contract as a
@@ -290,6 +290,7 @@ def run_composition_session(*, model_name: str, bundle_path: Path) -> str:
         bundle_path=bundle_path,
         system_prompt_text=COMPOSITION_SYSTEM_PROMPT_TEXT,
         prompt_text=COMPOSITION_PROMPT_TEXT,
+        session_directory=session_directory,
     )
 
 
@@ -299,49 +300,52 @@ def run_headless_session(
     bundle_path: Path,
     system_prompt_text: str,
     prompt_text: str,
+    session_directory: Path,
 ) -> str:
     """Run one headless reviewer session; return its final answer text.
 
-    The session runs in a fresh empty directory containing only the
-    bundle and the two prompt files - isolation by construction: no
-    repository, no project configuration, no session history. The
-    session cannot spend approval prompts either: programmatic mode
-    denies any tool call that would need one, so the review answers
-    from the bundle alone.
+    The session runs in the given directory of the repository
+    workdir, which holds only the bundle and the two prompt files
+    - isolation by construction: no repository, no project
+    configuration, no session history. TMPDIR points inside the
+    same directory, so the CLI's own scratch stays in the workdir
+    too (auditable after a session that dies on its budget, swept
+    by `make clean` like every review artifact) instead of the
+    system temp directory. The session cannot spend approval
+    prompts either: programmatic mode denies any tool call that
+    would need one, so the review answers from the bundle alone.
     """
-    session_directory = Path(tempfile.mkdtemp(prefix="reviewer-session-"))
-    try:
-        shutil.copyfile(bundle_path, session_directory / BUNDLE_FILE_NAME)
-        (session_directory / SYSTEM_PROMPT_FILE_NAME).write_text(
-            system_prompt_text, encoding="utf-8"
-        )
-        (session_directory / PROMPT_FILE_NAME).write_text(prompt_text, encoding="utf-8")
-        command = [
-            REVIEWER_CLI_COMMAND,
-            "--prompt-file",
-            str(session_directory / PROMPT_FILE_NAME),
-            "--system-prompt-file",
-            str(session_directory / SYSTEM_PROMPT_FILE_NAME),
-            "--output",
-            "json",
-            "--max-turns",
-            str(MAXIMUM_SESSION_TURNS),
-            "--time-limit",
-            str(load_time_limit_seconds()),
-        ]
-        if model_name:
-            command += ["--model", model_name]
-        if load_max_tokens():
-            command += ["--max-tokens", load_max_tokens()]
-        completed_process = subprocess.run(
-            command,
-            cwd=session_directory,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    finally:
-        shutil.rmtree(session_directory, ignore_errors=True)
+    session_directory.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(bundle_path, session_directory / BUNDLE_FILE_NAME)
+    (session_directory / SYSTEM_PROMPT_FILE_NAME).write_text(
+        system_prompt_text, encoding="utf-8"
+    )
+    (session_directory / PROMPT_FILE_NAME).write_text(prompt_text, encoding="utf-8")
+    command = [
+        REVIEWER_CLI_COMMAND,
+        "--prompt-file",
+        str(session_directory / PROMPT_FILE_NAME),
+        "--system-prompt-file",
+        str(session_directory / SYSTEM_PROMPT_FILE_NAME),
+        "--output",
+        "json",
+        "--max-turns",
+        str(MAXIMUM_SESSION_TURNS),
+        "--time-limit",
+        str(load_time_limit_seconds()),
+    ]
+    if model_name:
+        command += ["--model", model_name]
+    if load_max_tokens():
+        command += ["--max-tokens", load_max_tokens()]
+    completed_process = subprocess.run(
+        command,
+        cwd=session_directory,
+        env={**os.environ, "TMPDIR": str(session_directory)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if completed_process.returncode != 0:  # 0: the CLI finished the run
         print(
             f"Error: the reviewer session exited with code"
