@@ -27,6 +27,7 @@ dev = [
     "pytest>=8.4",
     "pytest-cov>=7.0",
     "ruff>=0.17",
+    "saucisson-gabarit",
 ]
 
 [build-system]
@@ -38,6 +39,16 @@ build-backend = "hatchling.build"
 # code lives in its own directory, not in this template.
 packages = ["tools/notify/src/notify"]
 
+[tool.uv.workspace]
+# ADR-0018: the template tooling ships as the `saucisson-gabarit`
+# workspace member (tools/gabarit); `notify` stays the worked example.
+members = ["tools/gabarit"]
+
+[tool.uv.sources]
+# The dev environment consumes the template's own package the same way
+# an instance will: as a dependency (ADR-0018).
+saucisson-gabarit = { workspace = true }
+
 # ---------------------------------------------------------------------------
 # Ruff: linting, formatting and the mechanically-enforced style contract.
 # ADR-0002 (readability-first style) and ADR-0003 (precise typing) live here.
@@ -45,7 +56,13 @@ packages = ["tools/notify/src/notify"]
 [tool.ruff]
 target-version = "py315"
 line-length = 100
-src = ["tools/notify/src", "tools/notify/tests", "scripts"]
+src = [
+    "tools/notify/src",
+    "tools/notify/tests",
+    "tools/gabarit/src",
+    "tools/gabarit/tests",
+    "scripts",
+]
 
 [tool.ruff.lint]
 # T20 bans print() outside CLI entry points (see per-file-ignores below).
@@ -102,15 +119,18 @@ convention = "google"
 # S101: the narrowing assertion in select_dispatcher is the mypy-canonical
 # pattern for Optional narrowing after an early return.
 "tools/notify/src/notify/main.py" = ["T201", "S101"]
-# scripts/*: T201 stdout is the interface, stderr carries the failure
-# reason; S603 git/uv are invoked with fixed literals, no untrusted input
-# ever reaches argv; S607 git/uv are resolved through PATH, like every
-# documented git invocation (trusted machine, not a seccomp boundary).
+# scripts/* survives only until the deletion commits retire it
+# (issue #80): the old driver directory keeps its console-argv
+# exemptions until its last file is gone.
 "scripts/*" = ["T201", "S603", "S607"]
-# A driver's tests live in scripts/tests/ (ADR-0001) and are
-# collected by the same gate as the tools' tests (see testpaths
-# below); they get the same test exemptions.
-"scripts/tests/*" = [
+"scripts/tests/*" = ["S101", "D", "PLR2004"]
+# The package drivers (ADR-0018) carry the console-argv exemptions:
+# stdout is the interface; the git/uv argv is fixed literals on a
+# trusted machine.
+"tools/gabarit/src/*" = ["T201", "S603", "S607"]
+# The package's tests (ADR-0018) get the same test exemptions as every
+# other test tree.
+"tools/gabarit/tests/*" = [
     "S101",     # asserts are the point of tests
     "D",        # docstrings optional in tests
     "PLR2004",  # magic values are fine in test scenarios
@@ -168,10 +188,13 @@ layers = [
 # pytest and coverage (ADR-0004): 90% minimum, no silent skips.
 # ---------------------------------------------------------------------------
 [tool.pytest.ini_options]
-# scripts/ is collected too: a script's tests live in scripts/tests/
-# (ADR-0001) and run in the same gate as the tools' tests - a test the
-# runner never collects is theater.
-testpaths = ["tools/notify/tests", "scripts"]
+# The package's tests live in tools/gabarit/tests/ (ADR-0018) and run
+# in the same gate as the tools' tests - a test the runner never
+# collects is theater.
+testpaths = [
+    "tools/notify/tests",
+    "tools/gabarit/tests",
+]
 addopts = "--strict-markers --cov=notify --cov-branch --cov-report=term-missing --cov-fail-under=90"
 markers = [
     "integration: exercises adapter boundaries through injected fakes (http, filesystem).",
