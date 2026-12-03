@@ -27,7 +27,7 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 - Superseded ADRs are removed from the repository; ADR numbers are
   never reused.
 - **Numbering** (docs/rules.md, by repository role): the template's own
-  decisions number `0001`-`0099` (currently 0001-0017). A project
+  decisions number `0001`-`0099` (currently 0001-0018). A project
   instantiated from this template commits only its own,
   project-specific decisions, numbered from `0100` upward, so a
   template update can add new template decisions without ever
@@ -63,3 +63,4 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 | [0015](adr-0015-attended-day-loop.md) | Attended day loop: one day-control issue, one session per authorized reference, membership-gated, stop command |
 | [0016](adr-0016-fast-forward-integration.md) | Fast-forward integration and the coverage-proven main sync: ff-only landings, declared review walks, the sync coverage gate, protection verification |
 | [0017](adr-0017-depends-on-triage-gate.md) | The `Depends on: #N` rule in the triage gate: fail-closed dependency triage |
+| [0018](adr-0018-published-tooling-package.md) | The published tooling package: sync-by-bump instances, the single CLI `gabarit`, semver, tag-only trusted publishing |
