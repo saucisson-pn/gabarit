@@ -41,7 +41,7 @@ uv run notify send --severity question --message "Need a decision on X." --issue
 | Day audit         | `docs/worklog/` - one hand-written file per record          |
 | Agent runtime     | `.vibe/` permissions profile - ADR-0006                      |
 | Human contact     | the `notify` tool in `tools/notify/` - ADR-0006               |
-| Drivers           | `scripts/` - a small CLI package; one subcommand per make target - ADR-0001 |
+| Drivers           | `tools/gabarit/` - the `saucisson-gabarit` package; one subcommand per make target - ADR-0001, ADR-0018 |
 | Gates manifest    | `gates.yaml` + `docs/gates.md` - activation, catalog, formats - ADR-0012 |
 | Root inventory    | `allowed-root.txt` - the tracked top-level whitelist - ADR-0012 |
 
@@ -53,7 +53,7 @@ docs/protocol.md         day cycle, branch model, developer and escalation contr
 docs/rules.md            architecture and style rules, review checklist, reviewer contract
 docs/decisions/          the ADRs and their process
 docs/worklog/            the human's audit trail (agents never read it)
-scripts/                 the drivers: review, merge-pr, probe-merge, night, ...
+tools/gabarit/            the drivers package: review, merge-pr, probe-merge, night, ... (ADR-0018)
 tools/notify/            the notification tool (reference application)
 tools/gates/             per-environment gate flavors (react ships first, ADR-0012)
 gates.yaml               the gate activation manifest (ADR-0012)

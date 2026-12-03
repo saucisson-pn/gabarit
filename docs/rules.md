@@ -24,7 +24,7 @@ Every directory has exactly one job:
 
 ```text
 tools/notify/ the agent-to-owner notification tool (a utility, not the product)
-scripts/      day-cycle and review orchestration scripts
+tools/gabarit/ the drivers package: day-cycle and review orchestration (ADR-0018)
 docs/         constitutional documents and ADRs
 ```
 
@@ -154,7 +154,7 @@ like a comment.
 - Rendering: JSON in production, console locally - configured **only
   in the composition root**.
 - Direct stdout/stderr writes are banned outside entry points and
-  `scripts/`.
+  the `gabarit` drivers.
 
 ## Decisions
 
@@ -219,7 +219,8 @@ binary**: yes or no, with `file:line` evidence for every "no".
 - [ ] Every logical section narrates a `DEBUG` event (executable comment).
 - [ ] All events use named fields, never positional format strings.
 - [ ] No secret ever logged; credentials stay in protected settings types.
-- [ ] No direct stdout/stderr write outside entry points and `scripts/`.
+- [ ] No direct stdout/stderr write outside entry points and the `gabarit`
+      drivers.
 - [ ] No comment that merely repeats the code below it - it should have
       been a log event or a docstring.
 

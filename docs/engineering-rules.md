@@ -175,8 +175,8 @@ ports-and-adapters ceremony.
   named fields, the narration is pinned by tests,
   `INFO`/`WARNING`/`ERROR` follow the milestone/recoverable/failure
   contract, rendering is configured only in the composition root, no
-  direct stdout outside entry points and `scripts/`, no secret ever
-  logged.
+  direct stdout outside entry points and the `gabarit` drivers, no
+  secret ever logged.
 - **D3.** Error messages are written for the machine that will read
   them to debug: what was attempted, on what input, which invariant
   broke, where. A good error message shrinks the agent's repair loop;
