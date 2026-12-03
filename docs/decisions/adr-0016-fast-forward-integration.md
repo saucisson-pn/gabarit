@@ -9,6 +9,11 @@
   "light review" for the daily-to-main sync with the merge reserved to
   the owner's GitHub button click or an explicit order, and directed
   that the agent verify the branch protections match those constraints.
+  A later owner directive of 2026-12-03 (chat) fixed the protections
+  as option A: no linear-history requirement on either branch; the
+  merge commit stays the only merge method everywhere; rebase and
+  squash stay disabled; force pushes stay forbidden; the quality and
+  security gates stay required.
 
 ## Context
 
@@ -51,13 +56,15 @@ of re-running the sessions.
   of `daily` onto `main`: same SHAs, nothing rewritten.
 - The repository settings match the protocol, and
   `make verify-protection` checks them, fail closed: merge commits are
-  the only allowed merge method (the human's button on `main`); rebase
-  and squash are disabled repository-wide (no button anywhere can
-  rewrite a SHA); `daily` and `main` are protected, force pushes are
-  forbidden on both, the quality and security gates are required on
-  both; `daily` requires linear history (pushes only), `main` does
-  not (the human's merge button issues a merge commit, the one method
-  that preserves every SHA).
+  the only allowed merge method, on both branches (the human's
+  button); rebase and squash are disabled repository-wide (no button
+  anywhere can rewrite a SHA); `daily` and `main` are protected, force
+  pushes are forbidden on both, the quality and security gates are
+  required on both, and neither branch requires linear history
+  (owner directive of 2026-12-03, protections option A): the agent
+  path into `daily` is the fast-forward push - linear by construction
+  - and the requirement would refuse the human's merge button, the
+  one allowed method, which preserves every SHA.
 
 ## Consequences
 
