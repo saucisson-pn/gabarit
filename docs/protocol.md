@@ -271,14 +271,22 @@ decides, in the open, on the record.
 
 Everything lands in `daily`; `main` receives nothing else. Template
 syncs and hotfixes are pull requests into `daily` like any other
-change, and the human merges `daily` into `main` at the end of the
-day, by rebase pull request. The branches therefore never diverge:
+change, and the day's reviewed work reaches `main` through the
+coverage-proven sync (ADR-0016). The branches therefore never
+diverge:
 
 - `daily` is never rewritten and never force-pushed: with nothing
   writing `main` behind its back, it only ever moves forward.
-- The evening merge of `daily` into `main` is a plain rebase replay
-  of the day's reviewed commits - no reconciliation step, no sync
-  driver, nothing to conflict with in the morning.
+- The evening sync (`make sync-main PR=N`) proves the `main..daily`
+  range from the posted coverage records - every commit covered by
+  a merged pull request's review walk, or carrying its worklog card
+  (issue #22) - and posts the coverage record on the daily-to-main
+  pull request (ADR-0016).
+- The human merges that pull request - by the GitHub merge button,
+  or by an explicit order (`make sync-main PR=N MERGE=1`), which
+  makes the driver push `daily` onto `main` as a fast-forward: same
+  SHAs, nothing rewritten. No session pushes it on its own
+  initiative.
 - A milestone tag (ADR-0009) names a commit on `main`; it writes
   no commit, so it never diverges anything.
 
@@ -467,10 +475,15 @@ human-accepted) comes first.
 - Require status checks: the `check` and `security` jobs from `ci.yml`.
   There is no `reviewer` status check: the review runs locally and the
   merge driver enforces its verdict.
-- Require linear history (the merge driver rebase-merges; squash only
-  where rebase is forbidden - I3).
+- Merge commits are the only merge method, on both branches: rebase
+  and squash are disabled repository-wide - no button anywhere can
+  rewrite a SHA (ADR-0016). Neither branch requires linear history
+  (protections option A): the agent path into `daily` is the
+  fast-forward push - linear by construction - and the requirement
+  would refuse the human's merge button, the one allowed method.
 - Forbid force pushes on both: `daily` never needs one anymore -
-  it never diverges, only the merge driver writes it (ADR-0005).
+  it never diverges, only the merge driver and the human's merge
+  button write it (ADR-0016).
 - Delete head branches on merge (the driver also deletes them).
 - `CODEOWNERS` reserves `docs/decisions/` and tool configuration for
   the human owner.
