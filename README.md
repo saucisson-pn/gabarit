@@ -111,6 +111,18 @@ architecture and style rules (ADR-0001).
    token of their own. `REVIEWER_MODEL` and `REVIEWER_MAX_TOKENS` in
    `.env` tune the session.
 
+## Releasing the drivers package
+
+`saucisson-gabarit` is versioned semver in `tools/gabarit/pyproject.toml`
+(breaking major, feature minor, fix patch - no dynamic version
+machinery). A release is a human act: create a `vX.Y.Z` tag on the
+commit to publish (`git tag vX.Y.Z && git push origin vX.Y.Z`); the
+`publish` workflow then builds the wheel and the sdist and publishes
+them to PyPI through trusted publishing (OIDC, no stored credential).
+No branch or pull request can publish. Registering the trusted
+publisher on pypi.org is a one-time human action outside this
+repository.
+
 ## License
 
 MIT - see `LICENSE`.
