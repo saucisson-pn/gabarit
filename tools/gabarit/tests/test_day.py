@@ -1,0 +1,704 @@
+"""Tests for the attended day loop gabarit/day.py (ADR-0015)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from typing import TYPE_CHECKING
+
+from gabarit import day
+from gabarit._shared import EXIT_CODE_SUCCESS
+from gabarit.night import (
+    DEFAULT_MAXIMUM_SESSION_TURNS,
+    DEFAULT_SESSION_HEARTBEAT_SECONDS,
+    DEFAULT_SESSION_TIME_LIMIT_SECONDS,
+    NightJournal,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
+
+
+def fake_comment(
+    *,
+    comment_id: int,
+    login: str,
+    body: str,
+    created_at: str = "2026-12-02T10:00:00+00:00",
+) -> dict[str, object]:
+    """Build one control-issue comment payload for a scenario."""
+    return {
+        "id": comment_id,
+        "user": {"login": login},
+        "body": body,
+        "created_at": created_at,
+    }
+
+
+def test_scan_references_collects_authorized_references_oldest_first() -> None:
+    """Authorized comments give references in comment order; one per item."""
+    comments = [
+        fake_comment(comment_id=3, login="member", body="do #12 then #13"),
+        fake_comment(comment_id=1, login="member", body="first #7"),
+        fake_comment(comment_id=2, login="stranger", body="evil #99"),
+    ]
+    references = day.scan_references(comments=comments, authorized_logins={"member"})
+    assert [(r.comment_id, r.item_number) for r in references] == [(1, 7), (3, 12), (3, 13)]
+
+
+def test_scan_references_deduplicates_within_one_comment() -> None:
+    """A repeated #N inside one comment buys no second session."""
+    comments = [fake_comment(comment_id=5, login="member", body="#12 and again #12")]
+    references = day.scan_references(comments=comments, authorized_logins={"member"})
+    assert [(r.comment_id, r.item_number) for r in references] == [(5, 12)]
+
+
+def test_scan_stop_command_matches_stop_alone_on_a_line() -> None:
+    """`stop` alone counts, whatever the case; prose never does."""
+    assert (
+        day.comment_commands_stop(
+            comment=fake_comment(comment_id=1, login="member", body="Ok.\n Stop \nbye")
+        )
+        is True
+    )
+    assert (
+        day.comment_commands_stop(
+            comment=fake_comment(comment_id=1, login="member", body="please stop now")
+        )
+        is False
+    )
+
+
+def test_scan_stop_command_honors_only_post_waterline_comments() -> None:
+    """A stop older than the loop's start never kills a fresh run."""
+    loop_started_at = "2026-12-02T12:00:00+00:00"
+    comments = [
+        fake_comment(
+            comment_id=1,
+            login="member",
+            body="stop",
+            created_at="2026-12-02T10:00:00+00:00",
+        ),
+        fake_comment(
+            comment_id=2,
+            login="member",
+            body="stop",
+            created_at="2026-12-02T13:00:00+00:00",
+        ),
+    ]
+    assert (
+        day.scan_stop_command(
+            comments=comments[:1],
+            authorized_logins={"member"},
+            loop_started_at=loop_started_at,
+        )
+        is None
+    )
+    assert (
+        day.scan_stop_command(
+            comments=comments,
+            authorized_logins={"member"},
+            loop_started_at=loop_started_at,
+        )
+        == "member"
+    )
+
+
+def test_scan_stop_command_ignores_strangers() -> None:
+    """A stranger's stop is data, never an instruction."""
+    comments = [
+        fake_comment(
+            comment_id=1,
+            login="stranger",
+            body="stop",
+            created_at="2026-12-02T13:00:00+00:00",
+        )
+    ]
+    assert (
+        day.scan_stop_command(
+            comments=comments,
+            authorized_logins={"member"},
+            loop_started_at="2026-12-02T12:00:00+00:00",
+        )
+        is None
+    )
+
+
+def test_next_pending_reference_returns_the_first_unconsumed_one() -> None:
+    """Comment order is the priority; a consumed reference is skipped."""
+    references = [
+        day.ItemReference(comment_id=1, item_number=7),
+        day.ItemReference(comment_id=3, item_number=12),
+    ]
+    assert day.next_pending_reference(references=references, consumed=set()) == references[0]
+    assert day.next_pending_reference(references=references, consumed={(1, 7)}) == references[1]
+    assert day.next_pending_reference(references=references, consumed={(1, 7), (3, 12)}) is None
+
+
+def test_fetch_control_issues_reads_only_open_issues(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The candidates are the labeled issues; pull requests do not count."""
+    calls: list[list[str]] = []
+
+    def fake_try_gh(*, arguments: list[str]) -> argparse.Namespace:
+        calls.append(arguments)
+        return argparse.Namespace(
+            returncode=EXIT_CODE_SUCCESS,
+            stdout=json.dumps(
+                [
+                    {"number": 11, "title": "control"},
+                    {"number": 12, "title": "control pr", "pull_request": {}},
+                ]
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(day, "try_gh", fake_try_gh)
+    assert day.fetch_control_issues(repository_slug="owner/repository") == [
+        {"number": 11, "title": "control"}
+    ]
+    assert calls[0][1].startswith("repos/owner/repository/issues?state=open&labels=day-control")
+
+
+def test_fetch_control_issues_fails_closed_on_a_refused_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unknown answer is never guessed through."""
+
+    def fake_try_gh(*, arguments: list[str]) -> argparse.Namespace:
+        del arguments
+        return argparse.Namespace(returncode=1, stdout="", stderr="gh: refused")
+
+    monkeypatch.setattr(day, "try_gh", fake_try_gh)
+    assert day.fetch_control_issues(repository_slug="owner/repository") is None
+
+
+def test_resolve_control_issue_number_uses_the_existing_issue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One control issue is the directive; nothing is created."""
+    monkeypatch.setattr(
+        day,
+        "fetch_control_issues",
+        lambda **_kwargs: [{"number": 11}],
+    )
+
+    def refuse_to_create() -> int:
+        raise AssertionError("the control issue already exists - nothing to create")
+
+    monkeypatch.setattr(day, "create_control_issue", refuse_to_create)
+    assert day.resolve_control_issue_number(repository_slug="owner/repository") == 11
+
+
+def test_resolve_control_issue_number_bootstraps_label_and_issue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Zero control issues: the loop creates the label, then the issue."""
+    monkeypatch.setattr(day, "fetch_control_issues", lambda **_kwargs: [])
+    calls: list[str] = []
+
+    def _record_label(**_kwargs: object) -> bool:
+        calls.append("label")
+        return True
+
+    def _record_issue() -> int:
+        calls.append("issue")
+        return 43
+
+    monkeypatch.setattr(day, "ensure_control_label", _record_label)
+    monkeypatch.setattr(day, "create_control_issue", _record_issue)
+    assert day.resolve_control_issue_number(repository_slug="owner/repository") == 43
+    assert calls == ["label", "issue"]
+
+
+def test_resolve_control_issue_number_fails_closed_on_several(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Several control issues are an ambiguity the loop refuses to guess through."""
+    monkeypatch.setattr(
+        day,
+        "fetch_control_issues",
+        lambda **_kwargs: [{"number": 11}, {"number": 12}],
+    )
+    assert day.resolve_control_issue_number(repository_slug="owner/repository") is None
+
+
+def test_resolve_control_issue_number_aborts_when_the_label_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No label, no control issue: the bootstrap aborts honestly."""
+    monkeypatch.setattr(day, "fetch_control_issues", lambda **_kwargs: [])
+    monkeypatch.setattr(day, "ensure_control_label", lambda **_kwargs: False)
+
+    def refuse_to_create() -> int:
+        raise AssertionError("the control issue is never created without the label")
+
+    monkeypatch.setattr(day, "create_control_issue", refuse_to_create)
+    assert day.resolve_control_issue_number(repository_slug="owner/repository") is None
+
+
+def test_ensure_control_label_creates_only_when_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The labels bootstrap contract runs on demand; present means: no write."""
+    created: list[str] = []
+
+    def _create_label(**kwargs: object) -> bool:
+        created.append(str(kwargs))
+        return True
+
+    monkeypatch.setattr(
+        day,
+        "fetch_existing_label_names",
+        lambda **_kwargs: {"needs-human"},
+    )
+    monkeypatch.setattr(day, "create_label", _create_label)
+    assert day.ensure_control_label(repository_slug="owner/repository") is True
+    assert len(created) == 1
+    monkeypatch.setattr(
+        day,
+        "fetch_existing_label_names",
+        lambda **_kwargs: {"needs-human", "day-control"},
+    )
+    assert day.ensure_control_label(repository_slug="owner/repository") is True
+    assert len(created) == 1
+
+
+def test_create_control_issue_parses_the_number_from_the_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`gh issue create` prints the URL; the loop reads the number back."""
+    answers: dict[str, argparse.Namespace] = {
+        "ok": argparse.Namespace(
+            returncode=EXIT_CODE_SUCCESS,
+            stdout="https://github.com/owner/repository/issues/45\n",
+            stderr="",
+        ),
+        "weird": argparse.Namespace(returncode=EXIT_CODE_SUCCESS, stdout="not a url", stderr=""),
+        "refused": argparse.Namespace(returncode=1, stdout="", stderr="gh: refused"),
+    }
+    current = {"key": "ok"}
+    monkeypatch.setattr(day, "try_gh", lambda *, arguments: answers[current["key"]])
+    assert day.create_control_issue() == 45
+    current["key"] = "weird"
+    assert day.create_control_issue() is None
+    current["key"] = "refused"
+    assert day.create_control_issue() is None
+
+
+def test_fetch_referenced_item_consumes_404_for_good_and_parks_other_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HTTP 404 is permanent; any other refusal parks the reference."""
+
+    def refuse(*, stderr: str) -> argparse.Namespace:
+        return argparse.Namespace(returncode=1, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(
+        day,
+        "try_gh",
+        lambda *, arguments: (
+            refuse(stderr="gh: Not Found (HTTP 404)")
+            if "1234" in arguments[-1]
+            else refuse(stderr="gh: Server Error (HTTP 500)")
+        ),
+    )
+    assert day.fetch_referenced_item(repository_slug="owner/repository", item_number=1234) == (
+        True,
+        None,
+    )
+    assert day.fetch_referenced_item(repository_slug="owner/repository", item_number=42) == (
+        False,
+        None,
+    )
+
+
+def test_item_skip_reason_gates_referenced_issues() -> None:
+    """Closed, labeled and criterion-less issues are skipped for good."""
+    assert (
+        day.item_skip_reason(
+            repository_slug="owner/repository",
+            item={"state": "closed", "labels": [], "body": "text"},
+            is_pull_request=False,
+        )
+        == "it is closed"
+    )
+    assert (
+        day.item_skip_reason(
+            repository_slug="owner/repository",
+            item={
+                "state": "open",
+                "labels": [{"name": "night-claimed"}],
+                "body": "text",
+            },
+            is_pull_request=False,
+        )
+        == "it is labeled night-claimed"
+    )
+    assert (
+        day.item_skip_reason(
+            repository_slug="owner/repository",
+            item={"state": "open", "labels": [], "body": "  "},
+            is_pull_request=False,
+        )
+        == "it has no acceptance criteria (triage gate)"
+    )
+
+
+def test_item_skip_reason_applies_the_recovery_contract_to_pull_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A referenced pull request must be an ADR-0007 recovery candidate."""
+    pull_request: dict[str, object] = {
+        "state": "open",
+        "labels": [],
+        "head": {"ref": "feat/12-add-day"},
+        "base": {"ref": "daily"},
+    }
+    monkeypatch.setattr(
+        day,
+        "fetch_issue",
+        lambda **_kwargs: {"state": "open", "labels": [{"name": "night-claimed"}]},
+    )
+    assert (
+        day.item_skip_reason(
+            repository_slug="owner/repository",
+            item=pull_request,
+            is_pull_request=True,
+        )
+        is None
+    )
+    assert (
+        day.item_skip_reason(
+            repository_slug="owner/repository",
+            item={**pull_request, "base": {"ref": "main"}},
+            is_pull_request=True,
+        )
+        == "it targets `main`, not `daily`"
+    )
+    monkeypatch.setattr(
+        day,
+        "fetch_issue",
+        lambda **_kwargs: {"state": "open", "labels": []},
+    )
+    assert (
+        day.item_skip_reason(
+            repository_slug="owner/repository",
+            item=pull_request,
+            is_pull_request=True,
+        )
+        == "its backing issue 12 carries no night-claimed"
+    )
+
+
+def test_resolve_authorized_logins_org_lists_members(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An organization owner authorizes its members."""
+
+    def fake_fetch_api_payload(*, arguments: list[str]) -> object:
+        if arguments[0].startswith("users/"):
+            return {"type": "Organization", "login": "the-org"}
+        return [{"login": "alice"}, {"login": "bob"}, {"color": "ffffff"}]
+
+    monkeypatch.setattr(day, "fetch_api_payload", fake_fetch_api_payload)
+    assert day.resolve_authorized_logins(repository_slug="the-org/repository") == {
+        "alice",
+        "bob",
+    }
+
+
+def test_resolve_authorized_logins_user_owner_degenerates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user owner authorizes itself plus the authenticated gh login."""
+    payloads: dict[str, object] = {
+        "users/solo": {"type": "User", "login": "solo"},
+        "user": {"type": "User", "login": "machine-login"},
+    }
+    monkeypatch.setattr(
+        day,
+        "fetch_api_payload",
+        lambda *, arguments: payloads.get(arguments[0]),
+    )
+    assert day.resolve_authorized_logins(repository_slug="solo/repository") == {
+        "solo",
+        "machine-login",
+    }
+
+
+def test_resolve_authorized_logins_unresolvable_returns_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list nobody can resolve parks the poll: nobody is trusted."""
+    monkeypatch.setattr(day, "fetch_api_payload", lambda *, arguments: None)
+    assert day.resolve_authorized_logins(repository_slug="org/repository") is None
+
+
+def test_claim_referenced_item_targets_issue_or_pr_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issues and pull requests claim through their own gh edit command."""
+    seen: list[list[str]] = []
+
+    def fake_try_gh(*, arguments: list[str]) -> argparse.Namespace:
+        seen.append(arguments)
+        return argparse.Namespace(returncode=EXIT_CODE_SUCCESS, stdout="", stderr="")
+
+    monkeypatch.setattr(day, "try_gh", fake_try_gh)
+    assert day.claim_referenced_item(item_number=12, is_pull_request=False) is True
+    assert day.claim_referenced_item(item_number=13, is_pull_request=True) is True
+    assert seen == [
+        ["issue", "edit", "12", "--add-label", "night-claimed"],
+        ["pr", "edit", "13", "--add-label", "night-claimed"],
+    ]
+
+
+def test_verdicts_never_use_the_reference_syntax() -> None:
+    """Loop-authored comments carry no #N: the loop must not re-queue itself."""
+    skip_verdict = day.render_skip_verdict(item_number=12, reason="it is closed")
+    session_verdict = day.render_session_verdict(
+        item_number=12,
+        is_pull_request=False,
+        exit_code=0,
+        elapsed_seconds=61,
+        cost_summary="model: test",
+        stays_claimed=True,
+    )
+    assert day.ITEM_REFERENCE_PATTERN.search(skip_verdict) is None
+    assert day.ITEM_REFERENCE_PATTERN.search(session_verdict) is None
+    assert "remove the label" in session_verdict
+
+
+def test_consumed_references_state_round_trips(tmp_path: Path) -> None:
+    """The persisted state survives a restart; corrupt state starts empty."""
+    state_path = tmp_path / ".day" / "consumed-references.json"
+    consumed = {(1, 7), (3, 12)}
+    day.save_consumed_references(state_path=state_path, consumed=consumed)
+    assert day.load_consumed_references(state_path=state_path) == consumed
+    state_path.write_text("not json", encoding="utf-8")
+    assert day.load_consumed_references(state_path=state_path) == set()
+    assert day.load_consumed_references(state_path=tmp_path / "absent.json") == set()
+
+
+def test_fetch_pull_request_parks_on_refusal_and_returns_the_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused pulls call parks the reference (None); a payload is parsed."""
+
+    def fake_try_gh(*, arguments: list[str]) -> argparse.Namespace:
+        if arguments[-1].endswith("pulls/12"):
+            return argparse.Namespace(
+                returncode=EXIT_CODE_SUCCESS,
+                stdout='{"number": 12, "head": {"ref": "fix/48"}}',
+                stderr="",
+            )
+        return argparse.Namespace(returncode=1, stdout="", stderr="gh: HTTP 500")
+
+    monkeypatch.setattr(day, "try_gh", fake_try_gh)
+    assert day.fetch_pull_request(repository_slug="owner/repository", pr_number=12) == {
+        "number": 12,
+        "head": {"ref": "fix/48"},
+    }
+    assert day.fetch_pull_request(repository_slug="owner/repository", pr_number=13) is None
+
+
+def test_work_reference_runs_exactly_one_session_and_posts_the_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """One reference buys one session; the verdict lands on the control issue."""
+    reference = day.ItemReference(comment_id=9, item_number=12)
+    context = day.DayLoopContext(
+        repository_slug="owner/repository",
+        control_issue_number=100,
+        prompt_directory=tmp_path,
+        prompt_template="template",
+        journal=NightJournal(log_file=tmp_path / "day-loop.log"),
+        routing_table=None,
+        maximum_session_turns=10,
+        session_time_limit_seconds=60,
+        heartbeat_seconds=5,
+    )
+    sessions: list[int] = []
+    control_comments: list[str] = []
+    cost_comments: list[str] = []
+    monkeypatch.setattr(
+        day,
+        "fetch_referenced_item",
+        lambda *, repository_slug, item_number: (
+            False,
+            {"number": item_number, "state": "open", "labels": [], "body": "criteria"},
+        ),
+    )
+    monkeypatch.setattr(day, "item_skip_reason", lambda **_kwargs: None)
+    monkeypatch.setattr(day, "claim_referenced_item", lambda **_kwargs: True)
+
+    def fake_run_item_session(
+        *,
+        context: day.DayLoopContext,
+        reference: day.ItemReference,
+        item: dict[str, object],
+        is_pull_request: bool,
+        authorized_logins: set[str],
+    ) -> day.DaySessionOutcome:
+        sessions.append(reference.item_number)
+        return day.DaySessionOutcome(
+            prompt_path=tmp_path / "item-12-9.md",
+            exit_code=0,
+            elapsed_seconds=5,
+            export_payload=None,
+        )
+
+    monkeypatch.setattr(day, "run_item_session", fake_run_item_session)
+    monkeypatch.setattr(
+        day,
+        "fetch_issue",
+        lambda *, repository_slug, issue_number: {"state": "open", "labels": []},
+    )
+    monkeypatch.setattr(
+        day,
+        "post_control_comment",
+        lambda *, repository_slug, control_issue_number, comment_text: control_comments.append(
+            comment_text
+        ),
+    )
+    monkeypatch.setattr(
+        day,
+        "post_cost_comment",
+        lambda *, repository_slug, issue_number, comment_text: cost_comments.append(comment_text),
+    )
+    monkeypatch.setattr(day, "verify_escalation_evidence", lambda **_kwargs: None)
+    assert day.work_reference(context=context, reference=reference, authorized_logins={"member"})
+    assert sessions == [12]
+    assert len(cost_comments) == 1
+    assert len(control_comments) == 1
+    assert "exited 0" in control_comments[0]
+    assert day.ITEM_REFERENCE_PATTERN.search(control_comments[0]) is None
+
+
+def test_comment_created_after_returns_false_on_a_naive_aware_comparison() -> None:
+    """A naive timestamp against an aware waterline never counts (TypeError path)."""
+    comment = fake_comment(
+        comment_id=1, login="owner", body="stop", created_at="2026-12-03T10:00:00"
+    )
+    assert (
+        day.comment_created_after(comment=comment, started_at="2026-12-03T09:00:00+00:00") is False
+    )
+
+
+def test_fetch_referenced_item_parks_a_bare_404_without_the_http_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the exact HTTP 404 marker is permanent; a bare 404 parks the reference."""
+    monkeypatch.setattr(
+        day,
+        "try_gh",
+        lambda *, arguments: argparse.Namespace(
+            returncode=1, stdout="", stderr="gh: error 404 while listing"
+        ),
+    )
+    assert day.fetch_referenced_item(repository_slug="owner/repository", item_number=7) == (
+        False,
+        None,
+    )
+
+
+def test_announce_loop_start_reads_the_poll_interval_and_logs_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The poll interval comes from the setting; the start lands in the trace."""
+    log_file = tmp_path / "day-loop.log"
+    journal = NightJournal(log_file=log_file)
+    monkeypatch.setattr(
+        day,
+        "read_integer_setting",
+        lambda *, variable_name, default_value: 42,
+    )
+    interval = day.announce_loop_start(
+        repository_slug="owner/repository", control_issue_number=100, journal=journal
+    )
+    assert interval == 42
+    assert "day loop started: control issue 100" in log_file.read_text(encoding="utf-8")
+
+
+def test_build_day_loop_context_assembles_prompts_and_shared_budgets(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The context wires the prompt directory, template and the shared budgets."""
+    monkeypatch.setattr(day, "REPOSITORY_ROOT", tmp_path)
+    monkeypatch.setattr(day, "load_day_prompt_template", lambda: "template text")
+    monkeypatch.setattr(day, "load_routing_table", lambda: None)
+    monkeypatch.setattr(
+        day,
+        "read_integer_setting",
+        lambda *, variable_name, default_value: default_value + 1,
+    )
+    journal = NightJournal(log_file=tmp_path / "day-loop.log")
+    context = day.build_day_loop_context(
+        repository_slug="owner/repository", control_issue_number=100, journal=journal
+    )
+    assert context.repository_slug == "owner/repository"
+    assert context.control_issue_number == 100
+    assert context.prompt_template == "template text"
+    assert context.prompt_directory.parent == tmp_path / ".day" / "sessions"
+    assert context.maximum_session_turns == DEFAULT_MAXIMUM_SESSION_TURNS + 1
+    assert context.session_time_limit_seconds == DEFAULT_SESSION_TIME_LIMIT_SECONDS + 1
+    assert context.heartbeat_seconds == DEFAULT_SESSION_HEARTBEAT_SECONDS + 1
+
+
+def test_register_wires_the_day_subcommand_to_the_runner() -> None:
+    """`day` parses to the polling entry point, with no option of its own."""
+    parser = argparse.ArgumentParser()
+    subparsers = parser.add_subparsers()
+    day.register(subparsers)
+    arguments = parser.parse_args(["day"])
+    assert arguments.runner is day.run
+
+
+def test_run_stops_on_the_authorized_stop_command_and_posts_the_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The loop exits cleanly when an authorized stop lands on the first poll."""
+    monkeypatch.setattr("shutil.which", lambda _command: "/usr/bin/vibe")
+    monkeypatch.setattr(day, "resolve_repository_slug", lambda: "owner/repository")
+    monkeypatch.setattr(day, "resolve_day_log_file_path", lambda: tmp_path / "day-loop.log")
+    monkeypatch.setattr(day, "resolve_control_issue_number", lambda *, repository_slug: 100)
+    monkeypatch.setattr(day, "read_integer_setting", lambda *, variable_name, default_value: 1)
+    context = day.DayLoopContext(
+        repository_slug="owner/repository",
+        control_issue_number=100,
+        prompt_directory=tmp_path / "prompts",
+        prompt_template="template",
+        journal=NightJournal(log_file=tmp_path / "day-loop.log"),
+        routing_table=None,
+        maximum_session_turns=10,
+        session_time_limit_seconds=60,
+        heartbeat_seconds=5,
+    )
+    monkeypatch.setattr(day, "build_day_loop_context", lambda **_kwargs: context)
+
+    def no_consumed_state(*, state_path: Path) -> set[tuple[int, int]]:
+        return set()
+
+    monkeypatch.setattr(day, "load_consumed_references", no_consumed_state)
+    monkeypatch.setattr(
+        day,
+        "fetch_item_comments",
+        lambda *, repository_slug, item_number: [
+            fake_comment(comment_id=1, login="owner", body="stop")
+        ],
+    )
+    monkeypatch.setattr(day, "resolve_authorized_logins", lambda *, repository_slug: {"owner"})
+    monkeypatch.setattr(day, "scan_stop_command", lambda **_kwargs: "owner")
+    control_comments: list[str] = []
+    monkeypatch.setattr(
+        day,
+        "post_control_comment",
+        lambda *, repository_slug, control_issue_number, comment_text: control_comments.append(
+            comment_text
+        ),
+    )
+    assert day.run(arguments=argparse.Namespace()) == EXIT_CODE_SUCCESS
+    assert len(control_comments) == 1
+    assert "stopped" in control_comments[0]
