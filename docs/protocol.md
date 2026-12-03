@@ -18,8 +18,8 @@ Two roles, never one agent doing both:
 
 | Branch             | Purpose                             | Who merges                                    |
 | ------------------ | ----------------------------------- | --------------------------------------------- |
-| `main`             | The tested, releasable product      | **Human only**, after human tests             |
-| `daily`            | One working day of agent work       | Developer agent, via `make merge-pr`, on the criteria below |
+| `main`             | The tested, releasable product      | **Human only**, after human tests - GitHub merge button, or an explicit order to the agent (ADR-0101) |
+| `daily`            | One working day of agent work       | Developer agent, via `make merge-pr` (fast-forward push, ADR-0101), on the criteria below |
 | `feat/...`, `fix/...` | One issue each, short-lived      | Same driver, same criteria, into `daily`      |
 
 `main` and `daily` are both protected branches. `daily` exists so that
@@ -52,15 +52,22 @@ that a human always stands between "the agents believe it works" and
    owns the queue.
 4. **Review and merge into `daily`** - once CI is green on the pushed
    head, the developer agent runs `make review PR=N` (local reviewer
-   session), then merges via `make merge-pr PR=N` (see the criteria
-   below).
+   session), then lands the branch via `make merge-pr PR=N`: one
+   fast-forward push of the reviewed head, the same SHAs, nothing
+   rewritten (ADR-0101; see the criteria below).
 5. **End of day** - freeze merges, `make smoke-test`, then the
    human tests, runs `make audit-cards` (it lists every commit on
    `daily` since the morning restore point that is neither covered by
    a merged pull request nor carrying its worklog card, issue #22),
    audits the day's cards in `docs/worklog/` and their pull requests
-   (one card per pull request or direct commit, none missing), and
-   merges `daily` into `main`.
+   (one card per pull request or direct commit, none missing), runs
+   `make verify-protection` (the GitHub settings and branch
+   protections match the merge protocol, ADR-0101), runs
+   `make sync-main PR=N` (the coverage gate: every commit on
+   `main..daily` covered by a posted review walk or its worklog card,
+   the record posted on the daily-to-main pull request, ADR-0101),
+   and merges `daily` into `main` - by the GitHub merge button, or by
+   an explicit order to the agent (`make sync-main PR=N MERGE=1`).
 6. **Mutation testing** runs on `daily` at EOD (`make mutate`, workflow
    `mutation.yml`) - surviving mutants become issues.
 
@@ -99,8 +106,11 @@ the head - exit 0 green (the exact precondition above), nonzero red
 or pending. A session that ends "waiting for CI" is a session nobody
 resumes.
 
-On a clean verdict the agent merges via `make merge-pr PR=N`. The
-driver merges only when **all three** hold:
+On a clean verdict the agent lands the branch via `make merge-pr
+PR=N`: one fast-forward push of the reviewed head onto `daily`
+(ADR-0101) - the reviewed SHAs are the landed SHAs, nothing is
+rewritten, and a head that is not a fast-forward is refused, never
+rebased by the driver. The driver merges only when **all three** hold:
 
 1. CI is green on the PR head,
 2. the review report contains **zero BLOCKING findings** and was
@@ -197,11 +207,10 @@ the same commit.
    that head has concluded "success".
 
 2. **Exit 0** (zero BLOCKING findings): run `make merge-pr PR=N`. The
-   driver re-checks the merge criteria, merges into `daily` pinned to
-   the reviewed commit with the linear method the repository allows
-   (rebase preferred - I3: squash happens in the branch, never at
-   merge time - or a squash merge where rebase is forbidden), and
-   deletes the branch. Then **clear the session** (`/clear` in the
+   driver re-checks the merge criteria and lands the branch on `daily`
+   by one fast-forward push of the reviewed head (ADR-0101) - the
+   reviewed SHAs are the landed SHAs - and deletes the branch. Then
+   **clear the session** (`/clear` in the
    Vibe Code CLI; a new session elsewhere): the next issue starts
    from a fresh context, re-anchored on the directive and the
    constitution.
@@ -231,9 +240,11 @@ decides, in the open, on the record.
 
 ### What you never do
 
-- Merge anything by hand or into `main`. The only merge path is
+- Merge anything by hand or into `main`. The only paths are
   `make merge-pr`, into `daily`, on a zero-BLOCKING report you did not
-  write (the reviewer session did).
+  write (the reviewer session did), and `make sync-main PR=N MERGE=1`,
+  into `main`, ONLY on an explicit human order, after the coverage
+  gate passed (ADR-0101).
 - Write GitHub by any surface other than `gh` (curl, scripted
   HTTP): the bash allowlist covers `gh` and the merge driver only,
   and a denied call is the allowlist working.
