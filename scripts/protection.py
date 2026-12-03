@@ -1,13 +1,16 @@
 """Protection gate: the GitHub settings match the merge protocol (ADR-0016).
 
-The merge protocol constrains three GitHub surfaces, and a setting
-that drifts silently unwrites the protocol: the repository's merge
+The merge protocol constrains the GitHub merge-method settings and
+the branch protections, and a setting that drifts silently unwrites
+the protocol: the repository's merge
 methods (a rebase or squash button anywhere rewrites the SHAs the
-records name), the ``daily`` protections (daily moves by
-fast-forward push only, so force pushes are forbidden and merge
-commits are blocked), and the ``main`` protections (the human's
-merge button needs merge commits allowed, and force pushes are as
-forbidden there).
+records name), and the branch protections: force pushes are
+forbidden and the quality and security gates are required on both
+branches, and neither branch requires linear history (owner
+directive, protections option A) - the agent path into ``daily``
+is the fast-forward push, linear by construction, and a
+linear-history requirement would refuse the human's merge button,
+the one allowed method, which preserves every SHA.
 
 This driver reads the settings through ``gh`` and fails closed -
 every mismatch printed with the exact setting to fix, every refused
@@ -108,9 +111,11 @@ def evaluate_branch_protection(
         expected_text = "required" if expected_linear_history else "not required"
         problems.append(
             f"`{branch_name}` has required linear history {linear_history}"
-            f" - it must be {expected_text} (Settings > Branches): daily moves"
-            " by fast-forward push only, and the human's merge button on"
-            " main issues a merge commit (ADR-0016)"
+            f" - it must be {expected_text} (Settings > Branches): the"
+            " agent path into `daily` is a fast-forward push - linear by"
+            " construction - and a linear-history requirement would"
+            " refuse the human's merge button, the one allowed method"
+            " on both branches (ADR-0016, protections option A)"
         )
     contexts = required_check_contexts(protection=protection)
     for required_context in REQUIRED_CHECK_CONTEXTS:
@@ -177,7 +182,7 @@ def run(*, arguments: argparse.Namespace) -> int:
     repository = fetch_repository_settings(repository_slug=repository_slug)
     problems = evaluate_repository_settings(repository=repository)
     for branch_name, expected_linear_history in (
-        (BASE_BRANCH_NAME, True),
+        (BASE_BRANCH_NAME, False),
         (MAIN_BRANCH_NAME, False),
     ):
         protection = fetch_branch_protection(
