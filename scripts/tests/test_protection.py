@@ -88,19 +88,19 @@ def test_evaluate_branch_protection_refuses_an_unprotected_branch() -> None:
 
 
 def test_evaluate_branch_protection_accepts_a_daily_matching_protection() -> None:
-    """daily: no force pushes, linear history required, both gates required."""
+    """daily: no force pushes, no linear-history requirement, both gates."""
     assert (
         protection.evaluate_branch_protection(
             branch_name="daily",
-            protection=_clean_protection(linear_history=True),
-            expected_linear_history=True,
+            protection=_clean_protection(linear_history=False),
+            expected_linear_history=False,
         )
         == []
     )
 
 
 def test_evaluate_branch_protection_accepts_a_main_matching_protection() -> None:
-    """main: merge commits stay possible, so linear history is not required."""
+    """main: the merge button stays usable, so no linear-history requirement."""
     assert (
         protection.evaluate_branch_protection(
             branch_name="main",
@@ -117,10 +117,10 @@ def test_evaluate_branch_protection_reports_every_drift() -> None:
         branch_name="daily",
         protection={
             "allow_force_pushes": {"enabled": True},
-            "required_linear_history": {"enabled": False},
+            "required_linear_history": {"enabled": True},
             "required_status_checks": {"contexts": []},
         },
-        expected_linear_history=True,
+        expected_linear_history=False,
     )
     assert len(problems) == 4
     assert any("force pushes" in problem for problem in problems)
@@ -190,9 +190,7 @@ def test_run_passes_when_every_surface_matches(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(
         protection,
         "fetch_branch_protection",
-        lambda *, repository_slug, branch_name: _clean_protection(
-            linear_history=(branch_name == "daily")
-        ),
+        lambda *, repository_slug, branch_name: _clean_protection(linear_history=False),
     )
     exit_code = protection.run(arguments=argparse.Namespace())
     assert exit_code == EXIT_CODE_SUCCESS
