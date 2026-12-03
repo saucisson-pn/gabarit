@@ -20,6 +20,7 @@ from scripts import (
     night,
     probe,
     review,
+    sync_main,
 )
 from scripts._shared import load_environment_file
 
@@ -41,6 +42,7 @@ COMMAND_MODULES = (
     merge,
     probe,
     review,
+    sync_main,
     night,
     day,
     english,
