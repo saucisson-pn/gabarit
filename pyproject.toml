@@ -61,7 +61,6 @@ src = [
     "tools/notify/tests",
     "tools/gabarit/src",
     "tools/gabarit/tests",
-    "scripts",
 ]
 
 [tool.ruff.lint]
@@ -119,11 +118,6 @@ convention = "google"
 # S101: the narrowing assertion in select_dispatcher is the mypy-canonical
 # pattern for Optional narrowing after an early return.
 "tools/notify/src/notify/main.py" = ["T201", "S101"]
-# scripts/* survives only until the deletion commits retire it
-# (issue #80): the old driver directory keeps its console-argv
-# exemptions until its last file is gone.
-"scripts/*" = ["T201", "S603", "S607"]
-"scripts/tests/*" = ["S101", "D", "PLR2004"]
 # The package drivers (ADR-0018) carry the console-argv exemptions:
 # stdout is the interface; the git/uv argv is fixed literals on a
 # trusted machine.
