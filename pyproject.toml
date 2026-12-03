@@ -38,6 +38,11 @@ build-backend = "hatchling.build"
 # code lives in its own directory, not in this template.
 packages = ["tools/notify/src/notify"]
 
+[tool.uv.workspace]
+# ADR-0018: the template tooling ships as the `saucisson-gabarit`
+# workspace member (tools/gabarit); `notify` stays the worked example.
+members = ["tools/gabarit"]
+
 # ---------------------------------------------------------------------------
 # Ruff: linting, formatting and the mechanically-enforced style contract.
 # ADR-0002 (readability-first style) and ADR-0003 (precise typing) live here.
