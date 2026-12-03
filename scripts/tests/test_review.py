@@ -236,6 +236,7 @@ def test_render_review_comment_renders_the_goal_evidence_section() -> None:
         profile_note="core",
         pull_request_number=41,
         head_sha="abc123",
+        walk_base_sha="0" * 40,
     )
     assert "Pull request goal evidence (driver-verified)" in comment
     assert "**BLOCKING** 1" in comment
@@ -251,8 +252,25 @@ def test_render_review_comment_declares_the_reviewed_head() -> None:
         profile_note="core",
         pull_request_number=41,
         head_sha="abc123def456",
+        walk_base_sha="0" * 40,
     )
     assert "Pull request #41, reviewed head: `abc123def456`." in comment
+
+
+def test_render_review_comment_declares_the_reviewed_walk() -> None:
+    """The posted report names the base-to-head walk; the sync gate reads it back."""
+    base_sha = "0" * 39 + "1"
+    comment = review.render_review_comment(
+        commit_reviews=[_empty_commit_review()],
+        goal_findings=[],
+        composition_findings=[],
+        reviewer_model="large",
+        profile_note="core",
+        pull_request_number=41,
+        head_sha="abc123def456",
+        walk_base_sha=base_sha,
+    )
+    assert f"Reviewed walk: `{base_sha}...abc123def456` (1 commit(s))." in comment
 
 
 def test_resolve_reviewer_profile_forces_core_on_hard_labels() -> None:
@@ -334,6 +352,7 @@ def test_render_review_comment_names_the_reviewing_model() -> None:
         profile_note="mechanical",
         pull_request_number=41,
         head_sha="abc123",
+        walk_base_sha="0" * 40,
     )
     assert "Reviewer model: `small` (profile: mechanical)." in comment
 
@@ -592,6 +611,7 @@ def test_render_review_comment_closes_with_the_composition_pass_section() -> Non
         profile_note="core",
         pull_request_number=50,
         head_sha="abc123",
+        walk_base_sha="0" * 40,
     )
     assert "plus one composition pass over the walk" in comment
     assert f"### {review.COMPOSITION_SECTION_LABEL}" in comment
@@ -622,6 +642,7 @@ def test_render_review_comment_annotates_superseded_findings() -> None:
         profile_note="core",
         pull_request_number=50,
         head_sha="abc123",
+        walk_base_sha="0" * 40,
     )
     assert "Superseded at head: Resolved at head. Original: An oversized commit." in comment
     assert "1 finding(s) superseded at head." in comment

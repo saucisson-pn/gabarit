@@ -41,7 +41,8 @@ by ``.review/review-context.json`` (ADR-0005) AND by the binding the
 report payload itself carries - ``pr_number`` and ``head_sha``
 written with the counts, at aggregation time, so a binding exists
 exactly when a verdict does (issue #41). The posted comment declares
-the reviewed head in a line the merge driver reads back: the record
+the reviewed head and the reviewed base-to-head walk in lines the merge
+driver and the main sync gate read back: the record
 on the pull request, not the local directory, gates the merge.
 A comment with one block per commit and one for the composition pass
 is posted on the pull request -
@@ -625,13 +626,16 @@ def render_review_comment(
     profile_note: str,
     pull_request_number: int,
     head_sha: str,
+    walk_base_sha: str,
 ) -> str:
     """Render the aggregated comment: binding, model, goal evidence, commits.
 
-    The header line names the pull request and the exact head this
-    report covers (issue #41); the merge driver reads that line back,
-    so the record it audits and the head it merges are one and the
-    same. Local files alone never gate a merge. The comment closes
+    The header line names the pull request, the exact head this report
+    covers and the exact base-to-head walk the sessions walked (issue
+    #41, ADR-0101); the merge driver reads the head line back, and the
+    main sync gate reads the walk line back, so the record each gate
+    audits is the one the sessions produced. Local files alone never
+    gate a merge. The comment closes
     with the composition pass section (H5, issue #50) - always
     rendered, even at zero findings, so a report with no composition
     section is a stale one.
@@ -654,6 +658,11 @@ def render_review_comment(
     comment_parts.append("## Reviewer agent report")
     comment_parts.append("")
     comment_parts.append(f"Pull request #{pull_request_number}, reviewed head: `{head_sha}`.")
+    comment_parts.append("")
+    comment_parts.append(
+        f"Reviewed walk: `{walk_base_sha}...{head_sha}`"
+        f" ({len(commit_reviews)} commit(s))."
+    )
     comment_parts.append("")
     comment_parts.append(
         f"Reviewer model: `{reviewer_model or 'the CLI default'}` (profile: {profile_note})."
@@ -936,6 +945,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_CODE_CRITERIA_UNMET
+    walk_base_sha = run_git(arguments=["rev-parse", f"origin/{base_ref}"]).strip()
     goal_text = load_pr_goal(pull_request=pull_request)
     write_pr_goal(goal_text=goal_text, review_directory=REVIEW_DIRECTORY)
     reviewer_profile = resolve_reviewer_profile(
@@ -1010,6 +1020,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             profile_note=profile_note,
             pull_request_number=arguments.pr_number,
             head_sha=head_sha,
+            walk_base_sha=walk_base_sha,
         ),
         encoding="utf-8",
     )
@@ -1027,3 +1038,4 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     if session.count_by_severity(findings=all_findings)[session.FindingSeverity.BLOCKING] > 0:
         return EXIT_CODE_CRITERIA_UNMET
     return EXIT_CODE_SUCCESS
+
