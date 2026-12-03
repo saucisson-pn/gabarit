@@ -24,6 +24,14 @@ repos:
           - hypothesis>=6.130
           - pytest>=8.0
 
+  # The secret scan at commit time (ADR-0004): the hook rides the
+  # installed binary - the same contract as `make security` - while
+  # CI keeps its own pinned, checksum-verified surface in ci.yml.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks-system
+
   - repo: local
     hooks:
       - id: lint-imports
