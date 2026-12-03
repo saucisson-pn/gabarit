@@ -14,7 +14,7 @@ repos:
     rev: v2.4.1
     hooks:
       - id: mypy
-        args: ["tools/notify/src", "tools/notify/tests", "scripts"]
+        args: ["tools/notify/src", "tools/notify/tests", "tools/gabarit/src", "tools/gabarit/tests"]
         pass_filenames: false
         additional_dependencies:
           - pydantic>=2.11
@@ -43,7 +43,7 @@ repos:
 
       - id: english-subject
         name: commit subjects are English (ADR-0008 N4)
-        entry: uv run python -m scripts english-only --subject-file
+        entry: uv run python -m gabarit english-only --subject-file
         language: system
         stages: [commit-msg]
         always_run: true

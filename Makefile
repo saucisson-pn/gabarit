@@ -28,18 +28,18 @@ format: ## Format every file in place (Ruff).
 	$(UV) run ruff format .
 
 english-only: ## Fail on French artifacts over the repository (ADR-0008 G4/N4).
-	$(PYTHON) -m scripts english-only
+	$(PYTHON) -m gabarit english-only
 
 adr-sequence: ## Fail on a broken ADR series: duplicates, gaps, misnamed files (issue #21).
-	$(PYTHON) -m scripts adr-sequence
+	$(PYTHON) -m gabarit adr-sequence
 
 audit-cards: ## List the card-less changes on daily since the morning restore point (issue #22).
-	$(PYTHON) -m scripts audit-cards
+	$(PYTHON) -m gabarit audit-cards
 
 labels: ## Create the protocol labels on GitHub when missing (gh).
-	$(PYTHON) -m scripts labels
+	$(PYTHON) -m gabarit labels
 typecheck: ## Run the reference type checker (mypy strict, ADR-0003).
-	$(UV) run mypy tools/notify/src tools/notify/tests scripts
+	$(UV) run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests
 
 imports: ## Verify the onion layer contract (import-linter, ADR-0002).
 	$(UV) run lint-imports
@@ -70,23 +70,23 @@ notify: ## Notify the owner: make notify severity=... message=... [issue-identif
 		--issue-identifier "$(issue_identifier)"
 
 review: ## Run the per-commit review of pull request PR=N (ADR-0006).
-	$(PYTHON) -m scripts review --pr-number $(PR)
+	$(PYTHON) -m gabarit review --pr-number $(PR)
 
 merge-pr: ## Merge pull request PR=N into daily after review and CI (ADR-0005).
-	$(PYTHON) -m scripts merge-pr --pr-number $(PR)
+	$(PYTHON) -m gabarit merge-pr --pr-number $(PR)
 
 sync-main: ## Prove the daily-to-main range, post the record; MERGE=1 only on human order (ADR-0016).
-	$(PYTHON) -m scripts sync-main --pr-number $(PR) $(if $(MERGE),--merge)
+	$(PYTHON) -m gabarit sync-main --pr-number $(PR) $(if $(MERGE),--merge)
 
 verify-protection: ## Verify the GitHub merge settings and branch protections (ADR-0016).
-	$(PYTHON) -m scripts protection
+	$(PYTHON) -m gabarit protection
 
 probe-merge: ## Replay this branch onto BASE=origin/daily, probe each commit (ADR-0008 N5/H5).
-	$(PYTHON) -m scripts probe-merge --base-ref "$(BASE)"
+	$(PYTHON) -m gabarit probe-merge --base-ref "$(BASE)"
 night: ## Run the unattended loop: ISSUES="12,13,14", MILESTONES="3,4", or auto-discovery when empty (ADR-0007).
-	$(PYTHON) -m scripts night --issues "$(ISSUES)" --milestones "$(MILESTONES)"
+	$(PYTHON) -m gabarit night --issues "$(ISSUES)" --milestones "$(MILESTONES)"
 day: ## Run the attended day loop: poll the day-control issue, one session per reference (ADR-0015).
-	$(PYTHON) -m scripts day
+	$(PYTHON) -m gabarit day
 clean: ## Remove caches, build outputs and mutation cache.
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .mutmut-cache htmlcov \
 		build dist .coverage coverage.xml .review
