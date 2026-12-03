@@ -1,0 +1,1049 @@
+"""Local review orchestrator: one reviewer session per commit (ADR-0006).
+
+``review`` runs on the developer machine, on the pull request branch
+checkout: it fetches the pull request through ``gh``, checks the
+preconditions (local HEAD pushed, clean tree, CI green on the head),
+then reviews the pull request COMMIT BY COMMIT. The developer agent
+is expected to have reworked the branch first so each commit explains
+itself (one idea, a Conventional Commit message), and
+``make probe-merge`` attests every commit green. For each commit the
+driver builds one deterministic bundle - the rules corpus, the pull
+request goal, that commit's own message, and that commit's diff - and
+runs one isolated reviewer session over it (the session machinery
+lives in ``gabarit/session.py``): the commit message states what the
+commit does, and the reviewer judges the diff against that stated
+intent. Nothing else enters the prompt: context isolation is
+enforced by construction, not by prompt discipline.
+
+Before the per-commit sessions run, the driver verifies the pull
+request goal's own mechanical claims: every backticked path-like
+token the goal cites must exist in the head tree, and every "lands
+with issue #N" claim must name a closed item - a violated or
+unverifiable claim is one BLOCKING finding in the aggregated report,
+fail closed, whatever the commits look like (issue #20).
+
+After the per-commit sessions, the walk closes with one composition
+pass (engineering rule H5): one final isolated session sees the whole
+sequence - the commit walk, every per-commit finding, and the whole
+base-to-head diff - and judges what one-commit isolation cannot: the
+goal at the head state, one commit undoing another, the
+pull-request-level checklist items. It may supersede a per-commit
+finding the head dissolves: the supersession cites its head evidence,
+the finding stays on the record and stops counting toward the merge
+gate, and a supersession the walk cannot resolve is a warning under
+which the finding stands - fail closed (issue #50).
+
+Every count is recomputed locally (never trusted from a session);
+the aggregated report (one section per commit, the composition pass,
+and totals) is what
+the merge driver gates on, bound to this pull request and this head
+by ``.review/review-context.json`` (ADR-0005) AND by the binding the
+report payload itself carries - ``pr_number`` and ``head_sha``
+written with the counts, at aggregation time, so a binding exists
+exactly when a verdict does (issue #41). The posted comment declares
+the reviewed head and the reviewed base-to-head walk in lines the merge
+driver and the main sync gate read back: the record
+on the pull request, not the local directory, gates the merge.
+A comment with one block per commit and one for the composition pass
+is posted on the pull request -
+a posting failure warns and never masks the verdict, but a merge
+with no posted report covering the current head is refused.
+The reviewer's model is routed per
+pull request (ADR-0014): hard labels or hard paths force the core
+profile, only an all-mechanical change surface reviews on the cheap
+profile, and ``REVIEWER_MODEL`` keeps the last word; the chosen model
+is printed, posted, and recorded in the report and the review context.
+Exit codes: 0 zero BLOCKING, 1
+at least one BLOCKING, 2 protocol failure, 3 preconditions unmet
+(the head was not pushed or CI had not concluded on it - not a
+verdict, not an attempt).
+
+Stdlib only, even for the GitHub transport: ``gh`` is called over
+subprocess, never an HTTP client (ADR-0001).
+"""
+
+import fnmatch
+import json
+import re
+import shutil
+import sys
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
+
+from gabarit import session
+from gabarit._shared import (
+    EXIT_CODE_CRITERIA_UNMET,
+    EXIT_CODE_PROTOCOL_FAILURE,
+    EXIT_CODE_SUCCESS,
+    REPOSITORY_ROOT,
+    ModelProfile,
+    extract_head_sha,
+    fetch_check_runs,
+    fetch_pull_request,
+    item_label_names,
+    load_routing_table,
+    parse_model_profiles,
+    resolve_repository_slug,
+    run_git,
+    section_string_list,
+    try_gh,
+)
+
+if TYPE_CHECKING:
+    import argparse
+    from collections.abc import Sequence
+    from pathlib import Path
+
+REVIEW_DIRECTORY = REPOSITORY_ROOT / ".review"
+RULES_DOCUMENT_PATH = REPOSITORY_ROOT / "docs/rules.md"
+ENGINEERING_RULES_DOCUMENT_PATH = REPOSITORY_ROOT / "docs/engineering-rules.md"
+DECISIONS_DIRECTORY_PATH = REPOSITORY_ROOT / "docs/decisions"
+SECTION_SEPARATOR = "\n\n---\n\n"
+NO_DESCRIPTION_TEXT = "No pull request description was provided."
+BACKTICKED_TOKEN_RE = re.compile(r"`([^`\n]+)`")
+PATH_LIKE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]{1,12}$")
+LANDED_CLAIM_RE = re.compile(r"land(?:s|ed)? with issue #(\d+)", re.IGNORECASE)
+GOAL_EVIDENCE_FILE = "pull-request-goal.md"
+GOAL_FINDING_RULE = "evidence-truthfulness (issue #20)"
+COMPOSITION_BUNDLE_FILE_NAME = "composition-bundle.md"
+COMPOSITION_SECTION_TITLE = "COMMIT WALK AND PER-COMMIT FINDINGS"
+COMPOSITION_SECTION_LABEL = "Composition pass over the commit walk (H5)"
+SHORT_SHA_LENGTH = 12
+EXIT_CODE_FAILURE = EXIT_CODE_CRITERIA_UNMET  # local alias: a bundle component is missing
+EXIT_CODE_PRECONDITIONS_UNMET = 3  # the review never started: not a verdict, not an attempt
+
+
+@dataclass(frozen=True)
+class CommitReview:
+    """One commit's verified review result."""
+
+    sha: str
+    subject: str
+    findings: list[session.ReviewFinding]
+    counts: dict[session.FindingSeverity, int]
+
+
+@dataclass(frozen=True)
+class CommitWalkEntry:
+    """One commit of the walk, as the composition pass sees it.
+
+    ``message`` is the full commit message: the composition session
+    reads the whole sequence of stated intents, not isolated subjects.
+    """
+
+    sha: str
+    subject: str
+    message: str
+
+
+def read_text_file(*, path: Path) -> str:
+    """Read one text file, failing loudly on a missing bundle component."""
+    if not path.is_file():
+        print(f"Error: bundle component missing: {path}", file=sys.stderr)
+        raise SystemExit(EXIT_CODE_FAILURE)
+    return path.read_text(encoding="utf-8")
+
+
+def collect_decisions() -> list[tuple[str, str]]:
+    """Return every ADR as (title, content), in numeric order."""
+    decision_paths = sorted(DECISIONS_DIRECTORY_PATH.glob("adr-*.md"))
+    decisions: list[tuple[str, str]] = []
+    for decision_path in decision_paths:
+        decision_title = decision_path.stem.replace("-", " ").capitalize()
+        decisions.append((decision_title, decision_path.read_text(encoding="utf-8")))
+    return decisions
+
+
+def render_bundle(
+    *,
+    diff_text: str,
+    description_text: str,
+    decisions: Sequence[tuple[str, str]],
+    commit_section: str | None = None,
+    commit_section_title: str = "COMMIT UNDER REVIEW",
+) -> str:
+    """Assemble the bundle sections in a fixed, deterministic order."""
+    sections: list[str] = []
+    sections.append("## RULES AND CHECKLIST\n\n" + read_text_file(path=RULES_DOCUMENT_PATH))
+    sections.append(
+        "## ENGINEERING RULES AND CHECKLIST\n\n"
+        + read_text_file(path=ENGINEERING_RULES_DOCUMENT_PATH)
+    )
+    for decision_title, decision_content in decisions:
+        sections.append(f"## DECISION - {decision_title}\n\n{decision_content}")
+    sections.append(f"## PULL REQUEST GOAL\n\n{description_text}")
+    if commit_section is not None:
+        sections.append(f"## {commit_section_title}\n\n{commit_section}")
+    sections.append(f"## DIFF UNDER REVIEW\n\n{diff_text}")
+    return SECTION_SEPARATOR.join(sections)
+
+
+def review_preconditions_refusal(
+    *,
+    head_sha: str,
+    local_head: str,
+    pending_changes: str,
+    check_runs: Sequence[dict[str, object]],
+) -> str | None:
+    """Return the reason the review cannot start; None means: proceed.
+
+    The review is the last gate: it never substitutes for a failing or
+    unfinished local gate (ADR-0006). Every refusal exits with code 3
+    (preconditions unmet): not a review verdict, not an attempt - the
+    developer agent waits (or pushes), then re-runs ``make review``.
+    """
+    if head_sha != local_head:
+        return (
+            f"the pull request head {head_sha} is not the local HEAD"
+            f" {local_head} - push, wait for CI, then re-run `make review`"
+        )
+    if pending_changes:
+        return (
+            "uncommitted changes are present - commit, push, wait for CI, then re-run `make review`"
+        )
+    if not check_runs:
+        return "no CI check runs on the head yet - wait for CI, then re-run `make review`"
+    for check_run in check_runs:
+        name = str(check_run.get("name", "unnamed check"))
+        if check_run.get("status") != "completed":
+            return f"CI check {name} is still running - wait for CI, then re-run `make review`"
+        if check_run.get("conclusion") != "success":
+            return f"CI check {name} did not succeed - fix CI first, then re-run `make review`"
+    return None
+
+
+def load_pr_goal(*, pull_request: dict[str, object]) -> str:
+    """Return the pull request goal (title and description)."""
+    title = pull_request.get("title")
+    title_text = title.strip() if isinstance(title, str) else ""
+    description = pull_request.get("body")
+    description_text = description.strip() if isinstance(description, str) else ""
+    if not description_text:
+        description_text = NO_DESCRIPTION_TEXT
+    if title_text:
+        return f"# {title_text}\n\n{description_text}"
+    return description_text
+
+
+def write_pr_goal(*, goal_text: str, review_directory: Path) -> None:
+    """Keep the pull request goal beside the bundles, for the audit."""
+    review_directory.mkdir(parents=True, exist_ok=True)
+    (review_directory / "pull-request-goal.md").write_text(goal_text, encoding="utf-8")
+
+
+def extract_cited_paths(*, goal_text: str) -> list[str]:
+    """Return the goal's backticked path-like tokens, deduplicated.
+
+    A path-like token carries a file extension: branch names
+    (``feat/6``) and commands (``make check``) are not file claims.
+    """
+    cited_paths: set[str] = set()
+    for match in BACKTICKED_TOKEN_RE.finditer(goal_text):
+        token = match.group(1).strip()
+        if PATH_LIKE_TOKEN_RE.match(token):
+            cited_paths.add(token)
+    return sorted(cited_paths)
+
+
+def extract_landed_issue_claims(*, goal_text: str) -> list[int]:
+    """Return the issue numbers the goal claims as already landed."""
+    claimed_numbers: set[int] = set()
+    for match in LANDED_CLAIM_RE.finditer(goal_text):
+        claimed_numbers.add(int(match.group(1)))
+    return sorted(claimed_numbers)
+
+
+def fetch_issue_state(*, repository_slug: str, issue_number: int) -> str | None:
+    """Fetch the item's state through gh; None means the fetch refused."""
+    completed_process = try_gh(arguments=["api", f"repos/{repository_slug}/issues/{issue_number}"])
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        return None
+    payload = json.loads(completed_process.stdout)
+    state = payload.get("state") if isinstance(payload, dict) else None
+    return state if isinstance(state, str) else None
+
+
+def goal_evidence_finding(*, evidence: str) -> session.ReviewFinding:
+    """Build one BLOCKING goal-evidence finding; the merge driver gates on it."""
+    return session.ReviewFinding(
+        severity=session.FindingSeverity.BLOCKING,
+        file=GOAL_EVIDENCE_FILE,
+        line=1,
+        rule=GOAL_FINDING_RULE,
+        evidence=evidence,
+    )
+
+
+def verify_goal_evidence(
+    *,
+    goal_text: str,
+    repository_slug: str,
+) -> list[session.ReviewFinding]:
+    """Verify the goal's mechanical claims; every miss is BLOCKING.
+
+    The reviewer session sees only its bundle, so it cannot check a
+    claim about another item; the driver can, and a goal citing a path
+    the head tree does not carry, or claiming an open item as landed,
+    is false evidence whatever the commits look like. An unverifiable
+    claim blocks too: fail closed, never a benefit of the doubt.
+    """
+    findings: list[session.ReviewFinding] = []
+    tracked_files = {line for line in run_git(arguments=["ls-files"]).splitlines() if line}
+    for cited_path in extract_cited_paths(goal_text=goal_text):
+        if cited_path not in tracked_files:
+            findings.append(
+                goal_evidence_finding(
+                    evidence=(
+                        f"cited path `{cited_path}` exists neither in the head tree nor in the diff"
+                    ),
+                )
+            )
+    for issue_number in extract_landed_issue_claims(goal_text=goal_text):
+        issue_state = fetch_issue_state(repository_slug=repository_slug, issue_number=issue_number)
+        if issue_state == "closed":
+            continue
+        findings.append(
+            goal_evidence_finding(
+                evidence=(
+                    f"claims as landed issue #{issue_number}, whose state is"
+                    f" {issue_state if issue_state is not None else 'unverifiable'}"
+                ),
+            )
+        )
+    return findings
+
+
+def list_commit_shas(*, base_ref: str) -> list[str]:
+    """List the branch's own commits over the base, oldest first.
+
+    Rebase-only integration means no merge commits ever reach a pull
+    request; ``--no-merges`` makes that an invariant instead of a hope.
+    """
+    run_git(arguments=["fetch", "origin", base_ref])
+    raw_output = run_git(
+        arguments=["rev-list", "--reverse", "--no-merges", f"origin/{base_ref}..HEAD"]
+    )
+    return [line.strip() for line in raw_output.splitlines() if line.strip()]
+
+
+def commit_subject(*, commit_sha: str) -> str:
+    """Return the commit's subject line."""
+    return run_git(arguments=["show", "-s", "--format=%s", commit_sha]).strip()
+
+
+def commit_message(*, commit_sha: str) -> str:
+    """Return the commit's full message: the claim the reviewer judges."""
+    return run_git(arguments=["show", "-s", "--format=%B", commit_sha]).strip()
+
+
+def commit_diff(*, commit_sha: str) -> str:
+    """Return the commit's own diff against its parent."""
+    return run_git(arguments=["show", "--no-color", "--format=", commit_sha])
+
+
+def touched_paths(*, base_ref: str) -> list[str]:
+    """The paths the branch touches over the base, from git, never from a session."""
+    raw_output = run_git(arguments=["diff", "--name-only", f"origin/{base_ref}..HEAD"])
+    return [line.strip() for line in raw_output.splitlines() if line.strip()]
+
+
+def matches_any_pattern(*, path: str, patterns: Sequence[str]) -> bool:
+    """Tell whether a touched path matches any of the section's patterns."""
+    return any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
+
+
+def resolve_reviewer_profile(
+    *,
+    label_names: set[str],
+    paths: Sequence[str],
+    routing_table: dict[str, object] | None,
+) -> ModelProfile | None:
+    """Resolve the reviewer profile for one pull request; None means: unrouted.
+
+    Conservative by construction: a hard label or a hard path forces the
+    core profile, and only a pull request whose EVERY touched path
+    matches the mechanical patterns reviews on the cheap profile -
+    anything mixed, empty or unknown stays core, because the review is
+    the merge gate and a weak reviewer on a hard surface is a false
+    economy.
+    """
+    if routing_table is None:
+        return None
+    review_section: object = routing_table.get("review")
+    if not isinstance(review_section, dict):
+        print("Warning: the routing table has no [review] section - the reviewer runs unrouted.")
+        return None
+    core_profile_name = review_section.get("core_profile")
+    mechanical_profile_name = review_section.get("mechanical_profile")
+    if not isinstance(core_profile_name, str) or not isinstance(mechanical_profile_name, str):
+        print("Warning: the [review] section is incomplete - the reviewer runs unrouted.")
+        return None
+    hard_labels = set(section_string_list(section=review_section, key="hard_labels"))
+    hard_patterns = section_string_list(section=review_section, key="hard_path_patterns")
+    mechanical_patterns = section_string_list(
+        section=review_section, key="mechanical_path_patterns"
+    )
+    hard_label_present = bool(hard_labels & label_names)
+    hard_path_present = any(
+        matches_any_pattern(path=path, patterns=hard_patterns) for path in paths
+    )
+    mechanical_only = bool(paths) and all(
+        matches_any_pattern(path=path, patterns=mechanical_patterns) for path in paths
+    )
+    profile_name = core_profile_name
+    if not hard_label_present and not hard_path_present and mechanical_only:
+        profile_name = mechanical_profile_name
+    profile = parse_model_profiles(routing_table=routing_table).get(profile_name)
+    if profile is None:
+        print(
+            f"Warning: the routing table has no profile {profile_name}"
+            " - the reviewer runs unrouted."
+        )
+        return None
+    return profile
+
+
+def build_commit_bundle(
+    *,
+    goal_text: str,
+    commit_sha: str,
+    commit_message_text: str,
+    commit_diff_text: str,
+    decisions: Sequence[tuple[str, str]],
+) -> str:
+    """Build one commit's bundle: the PR goal, the commit's message, its diff."""
+    commit_section = f"Commit {commit_sha}\n\n{commit_message_text}"
+    return render_bundle(
+        diff_text=commit_diff_text,
+        description_text=goal_text,
+        decisions=decisions,
+        commit_section=commit_section,
+    )
+
+
+def render_walk_section(
+    *,
+    walk: Sequence[CommitWalkEntry],
+    commit_reviews: Sequence[CommitReview],
+) -> str:
+    """Render the commit walk with each commit's per-commit findings.
+
+    The composition session reads the sequence oldest first, with
+    every per-commit finding indexed - the index is what a
+    supersession cites, so it must match the finding's position in the
+    session's own answer, exactly as the driver received it.
+    """
+    reviews_by_sha = {commit_review.sha: commit_review for commit_review in commit_reviews}
+    walk_blocks: list[str] = []
+    for entry in walk:
+        block_parts = [f"Commit {entry.sha}", "", entry.message, ""]
+        commit_review = reviews_by_sha.get(entry.sha)
+        findings = commit_review.findings if commit_review is not None else []
+        if findings:
+            for finding_index, finding in enumerate(findings):
+                block_parts.append(
+                    f"- finding {finding_index}: [{finding.severity.value}]"
+                    f" {finding.file}:{finding.line} - {finding.rule} - {finding.evidence}"
+                )
+        else:
+            block_parts.append("- (no per-commit findings)")
+        walk_blocks.append("\n".join(block_parts))
+    return "\n\n".join(walk_blocks)
+
+
+def build_composition_bundle(
+    *,
+    goal_text: str,
+    walk: Sequence[CommitWalkEntry],
+    commit_reviews: Sequence[CommitReview],
+    full_diff_text: str,
+    decisions: Sequence[tuple[str, str]],
+) -> str:
+    """Build the composition pass bundle (issue #50).
+
+    Same corpus as a per-commit bundle, but the commit section is the
+    whole walk with the per-commit findings, and the diff is the whole
+    base-to-head diff: the one session that sees the sequence.
+    """
+    commit_section = render_walk_section(walk=walk, commit_reviews=commit_reviews)
+    return render_bundle(
+        diff_text=full_diff_text,
+        description_text=goal_text,
+        decisions=decisions,
+        commit_section=commit_section,
+        commit_section_title=COMPOSITION_SECTION_TITLE,
+    )
+
+
+def apply_supersessions(
+    *,
+    commit_reviews: Sequence[CommitReview],
+    supersessions: Sequence[session.Supersession],
+) -> tuple[list[CommitReview], int]:
+    """Resolve every supersession against the walk; fail closed.
+
+    A supersession names (commit full SHA, finding index); one that
+    cannot be resolved - an unknown commit, an out-of-range index -
+    prints a warning and the finding stands. The first supersession
+    for a given finding wins; a duplicate warns and changes nothing.
+    Returns the rebuilt reviews - superseded findings annotated, their
+    counts recomputed standing - and the number of findings
+    superseded (issue #50).
+    """
+    superseded_evidence_by_key: dict[tuple[str, int], str] = {}
+    findings_by_sha = {
+        commit_review.sha: commit_review.findings for commit_review in commit_reviews
+    }
+    for supersession in supersessions:
+        commit_findings = findings_by_sha.get(supersession.commit)
+        if commit_findings is None:
+            print(
+                f"Warning: a supersession names commit {supersession.commit},"
+                " which the walk does not carry - the finding stands."
+            )
+            continue
+        if not 0 <= supersession.finding_index < len(commit_findings):
+            print(
+                f"Warning: a supersession names finding {supersession.finding_index}"
+                f" of commit {supersession.commit[:SHORT_SHA_LENGTH]}, which"
+                f" reported {len(commit_findings)} finding(s) - the finding stands."
+            )
+            continue
+        key = (supersession.commit, supersession.finding_index)
+        if key in superseded_evidence_by_key:
+            print(
+                f"Warning: finding {supersession.finding_index} of commit"
+                f" {supersession.commit[:SHORT_SHA_LENGTH]} is superseded twice"
+                " - the first supersession wins."
+            )
+            continue
+        superseded_evidence_by_key[key] = supersession.evidence
+    rebuilt_reviews: list[CommitReview] = []
+    superseded_count = 0
+    for commit_review in commit_reviews:
+        rebuilt_findings: list[session.ReviewFinding] = []
+        for finding_index, finding in enumerate(commit_review.findings):
+            superseded_evidence = superseded_evidence_by_key.get((commit_review.sha, finding_index))
+            if superseded_evidence is None:
+                rebuilt_findings.append(finding)
+            else:
+                rebuilt_findings.append(replace(finding, superseded_evidence=superseded_evidence))
+                superseded_count += 1
+        rebuilt_reviews.append(
+            CommitReview(
+                sha=commit_review.sha,
+                subject=commit_review.subject,
+                findings=rebuilt_findings,
+                counts=session.count_standing_by_severity(findings=rebuilt_findings),
+            )
+        )
+    return rebuilt_reviews, superseded_count
+
+
+def finding_payload(*, finding: session.ReviewFinding) -> dict[str, object]:
+    """Render one finding as plain JSON data."""
+    payload: dict[str, object] = {
+        "severity": finding.severity.value,
+        "file": finding.file,
+        "line": finding.line,
+        "rule": finding.rule,
+        "evidence": finding.evidence,
+    }
+    if finding.superseded_evidence is not None:
+        payload["superseded_evidence"] = finding.superseded_evidence
+    return payload
+
+
+def render_report_payload(
+    *,
+    commit_reviews: Sequence[CommitReview],
+    goal_findings: Sequence[session.ReviewFinding],
+    composition_findings: Sequence[session.ReviewFinding],
+    reviewer_model: str,
+    pull_request_number: int,
+    head_sha: str,
+) -> dict[str, object]:
+    """Aggregate the per-commit reports; the merge driver gates on the totals.
+
+    The payload binds itself to this pull request and this head
+    (issue #41): ``pr_number`` and ``head_sha`` are written with the
+    counts, at aggregation time, so a binding exists exactly when a
+    verdict does - a review run that dies mid-loop can never leave a
+    fresh binding beside a stale report.
+
+    The totals count only what stands at the head (issue #50): a
+    superseded per-commit finding stays listed, with its superseding
+    evidence, and leaves every gate count. The composition findings
+    count at their own severity.
+    """
+    standing_findings = [
+        finding
+        for commit_review in commit_reviews
+        for finding in commit_review.findings
+        if finding.superseded_evidence is None
+    ]
+    all_findings = standing_findings + list(goal_findings) + list(composition_findings)
+    total_counts = session.count_by_severity(findings=all_findings)
+    superseded_count = sum(
+        1
+        for commit_review in commit_reviews
+        for finding in commit_review.findings
+        if finding.superseded_evidence is not None
+    )
+    return {
+        "goal_findings": [finding_payload(finding=finding) for finding in goal_findings],
+        "composition_findings": [
+            finding_payload(finding=finding) for finding in composition_findings
+        ],
+        "reviewer_model": reviewer_model,
+        "pr_number": pull_request_number,
+        "head_sha": head_sha,
+        "superseded_count": superseded_count,
+        "commits": [
+            {
+                "sha": commit_review.sha,
+                "subject": commit_review.subject,
+                "findings": [
+                    finding_payload(finding=finding) for finding in commit_review.findings
+                ],
+                "blocking_count": commit_review.counts[session.FindingSeverity.BLOCKING],
+                "to_fix_count": commit_review.counts[session.FindingSeverity.TO_FIX],
+                "suggestion_count": commit_review.counts[session.FindingSeverity.SUGGESTION],
+            }
+            for commit_review in commit_reviews
+        ],
+        "blocking_count": total_counts[session.FindingSeverity.BLOCKING],
+        "to_fix_count": total_counts[session.FindingSeverity.TO_FIX],
+        "suggestion_count": total_counts[session.FindingSeverity.SUGGESTION],
+    }
+
+
+def render_review_comment(
+    *,
+    commit_reviews: Sequence[CommitReview],
+    goal_findings: Sequence[session.ReviewFinding],
+    composition_findings: Sequence[session.ReviewFinding],
+    reviewer_model: str,
+    profile_note: str,
+    pull_request_number: int,
+    head_sha: str,
+    walk_base_sha: str,
+) -> str:
+    """Render the aggregated comment: binding, model, goal evidence, commits.
+
+    The header line names the pull request, the exact head this report
+    covers and the exact base-to-head walk the sessions walked (issue
+    #41, ADR-0016); the merge driver reads the head line back, and the
+    main sync gate reads the walk line back, so the record each gate
+    audits is the one the sessions produced. Local files alone never
+    gate a merge. The comment closes
+    with the composition pass section (H5, issue #50) - always
+    rendered, even at zero findings, so a report with no composition
+    section is a stale one.
+    """
+    standing_findings = [
+        finding
+        for commit_review in commit_reviews
+        for finding in commit_review.findings
+        if finding.superseded_evidence is None
+    ]
+    all_findings = standing_findings + list(goal_findings) + list(composition_findings)
+    total_counts = session.count_by_severity(findings=all_findings)
+    superseded_count = sum(
+        1
+        for commit_review in commit_reviews
+        for finding in commit_review.findings
+        if finding.superseded_evidence is not None
+    )
+    comment_parts: list[str] = []
+    comment_parts.append("## Reviewer agent report")
+    comment_parts.append("")
+    comment_parts.append(f"Pull request #{pull_request_number}, reviewed head: `{head_sha}`.")
+    comment_parts.append("")
+    comment_parts.append(
+        f"Reviewed walk: `{walk_base_sha}...{head_sha}` ({len(commit_reviews)} commit(s))."
+    )
+    comment_parts.append("")
+    comment_parts.append(
+        f"Reviewer model: `{reviewer_model or 'the CLI default'}` (profile: {profile_note})."
+    )
+    comment_parts.append("")
+    comment_parts.append(
+        f"{len(commit_reviews)} commit(s) reviewed, each by one isolated"
+        " reviewer session, plus one composition pass over the walk:"
+        f" **BLOCKING** {total_counts[session.FindingSeverity.BLOCKING]},"
+        f" **TO-FIX** {total_counts[session.FindingSeverity.TO_FIX]},"
+        f" **SUGGESTION** {total_counts[session.FindingSeverity.SUGGESTION]},"
+        f" {superseded_count} finding(s) superseded at head."
+    )
+    if goal_findings:
+        comment_parts.append("")
+        comment_parts.append(
+            session.render_commit_section(
+                commit_label="Pull request goal evidence (driver-verified)",
+                findings=goal_findings,
+                counts=session.count_by_severity(findings=goal_findings),
+            )
+        )
+    for commit_review in commit_reviews:
+        comment_parts.append("")
+        comment_parts.append(
+            session.render_commit_section(
+                commit_label=(
+                    f"Commit {commit_review.sha[:SHORT_SHA_LENGTH]}: {commit_review.subject}"
+                ),
+                findings=commit_review.findings,
+                counts=commit_review.counts,
+            )
+        )
+    comment_parts.append("")
+    comment_parts.append(
+        session.render_commit_section(
+            commit_label=COMPOSITION_SECTION_LABEL,
+            findings=composition_findings,
+            counts=session.count_by_severity(findings=composition_findings),
+        )
+    )
+    comment_parts.append("")
+    comment_parts.append(
+        "The reviewer never merges and never modifies code (ADR-0006)."
+        " The merge driver (`make merge-pr`) refuses to merge while any"
+        " BLOCKING finding stands (ADR-0005)."
+    )
+    return "\n".join(comment_parts)
+
+
+def write_review_context(
+    *,
+    pull_request_number: int,
+    head_sha: str,
+    reviewer_model: str,
+    review_directory: Path,
+) -> None:
+    """Write the review context the merge driver will verify (ADR-0005).
+
+    The report alone cannot prove which pull request it reviewed; this
+    context binds it to the pull request number and the exact head SHA
+    at review time, and records the reviewing model for the audit. The
+    merge driver refuses to merge unless the number and the head still
+    match - a report for another pull request, or for an older head,
+    is stale and the merge is refused. Since issue #41 the report
+    payload carries its own binding too; this context stays as audit
+    metadata, written before the sessions run.
+    """
+    review_directory.mkdir(parents=True, exist_ok=True)
+    (review_directory / "review-context.json").write_text(
+        json.dumps(
+            {
+                "pr_number": pull_request_number,
+                "head_sha": head_sha,
+                "reviewer_model": reviewer_model,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def post_review_comment(
+    *,
+    pull_request_number: int,
+    review_directory: Path,
+) -> None:
+    """Post the review comment through gh; warn, never mask the verdict."""
+    comment_path = review_directory / "review-comment.md"
+    if not comment_path.is_file():
+        print("Warning: no review comment was produced (protocol failure?).")
+        return
+    completed_process = try_gh(
+        arguments=[
+            "pr",
+            "comment",
+            str(pull_request_number),
+            "--body-file",
+            str(comment_path),
+        ]
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(
+            f"Warning: could not post the review comment"
+            f" ({completed_process.stderr.strip()}); the verdict is unchanged,"
+            " but the audit trail is incomplete.",
+            file=sys.stderr,
+        )
+
+
+def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """Register the review subcommand."""
+    subparser = subparsers.add_parser(
+        "review",
+        help="Run the per-commit local review and its composition pass (ADR-0006).",
+        description="Run the per-commit local review and its composition pass (ADR-0006).",
+    )
+    subparser.add_argument(
+        "--pr-number",
+        type=int,
+        required=True,
+        help="Number of the pull request to review.",
+    )
+    subparser.set_defaults(runner=run_review)
+
+
+def run_commit_walk(
+    *,
+    goal_text: str,
+    commit_shas: Sequence[str],
+    decisions: Sequence[tuple[str, str]],
+    reviewer_model: str,
+    sessions_root: Path,
+) -> tuple[list[CommitReview], list[CommitWalkEntry]]:
+    """Run one isolated reviewer session per commit, oldest first.
+
+    Collects the walk (every commit's full message) beside the
+    reviews: the composition pass judges the sequence these sessions
+    produced, each against its own bundle and nothing else. A
+    reviewer answer that violates the contract raises
+    ``ReviewProtocolError``; the driver turns that into protocol
+    failure.
+    """
+    commit_reviews: list[CommitReview] = []
+    walk: list[CommitWalkEntry] = []
+    for commit_index, commit_sha in enumerate(commit_shas, start=1):
+        commit_subject_text = commit_subject(commit_sha=commit_sha)
+        commit_message_text = commit_message(commit_sha=commit_sha)
+        walk.append(
+            CommitWalkEntry(
+                sha=commit_sha,
+                subject=commit_subject_text,
+                message=commit_message_text,
+            )
+        )
+        bundle_text = build_commit_bundle(
+            goal_text=goal_text,
+            commit_sha=commit_sha,
+            commit_message_text=commit_message_text,
+            commit_diff_text=commit_diff(commit_sha=commit_sha),
+            decisions=decisions,
+        )
+        bundle_path = REVIEW_DIRECTORY / f"commit-{commit_index:02d}.md"
+        REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
+        bundle_path.write_text(bundle_text, encoding="utf-8")
+        answer_text = session.run_reviewer_session(
+            model_name=reviewer_model,
+            bundle_path=bundle_path,
+            session_directory=sessions_root / f"commit-{commit_index:02d}",
+        )
+        try:
+            findings, counts = session.evaluate_answer(answer_text=answer_text)
+        except session.ReviewProtocolError as protocol_error:
+            raise session.ReviewProtocolError(
+                f"the reviewer answer for commit {commit_sha}"
+                f" violated the contract: {protocol_error}"
+            ) from protocol_error
+        commit_reviews.append(
+            CommitReview(
+                sha=commit_sha,
+                subject=commit_subject_text,
+                findings=findings,
+                counts=counts,
+            )
+        )
+        print(
+            f"Commit {commit_sha[:SHORT_SHA_LENGTH]}:"
+            f" {counts[session.FindingSeverity.BLOCKING]} BLOCKING,"
+            f" {counts[session.FindingSeverity.TO_FIX]} TO-FIX,"
+            f" {counts[session.FindingSeverity.SUGGESTION]} SUGGESTION."
+        )
+    return commit_reviews, walk
+
+
+def run_composition_pass(
+    *,
+    goal_text: str,
+    walk: Sequence[CommitWalkEntry],
+    commit_reviews: Sequence[CommitReview],
+    decisions: Sequence[tuple[str, str]],
+    base_ref: str,
+    reviewer_model: str,
+    sessions_root: Path,
+) -> tuple[list[CommitReview], list[session.ReviewFinding]]:
+    """Run the composition session over the walk, then apply its supersessions.
+
+    The one session that sees the whole sequence (H5, issue #50): its
+    bundle carries the commit walk, the per-commit findings and the
+    whole base-to-head diff. A malformed answer raises
+    ``ReviewProtocolError`` (protocol failure); the supersessions it
+    carries are resolved fail-closed against the walk, and the
+    returned reviews count only the findings standing at the head.
+    """
+    full_diff_text = run_git(arguments=["diff", "--no-color", f"origin/{base_ref}..HEAD"])
+    composition_bundle_path = REVIEW_DIRECTORY / COMPOSITION_BUNDLE_FILE_NAME
+    composition_bundle_path.write_text(
+        build_composition_bundle(
+            goal_text=goal_text,
+            walk=walk,
+            commit_reviews=commit_reviews,
+            full_diff_text=full_diff_text,
+            decisions=decisions,
+        ),
+        encoding="utf-8",
+    )
+    composition_answer_text = session.run_composition_session(
+        model_name=reviewer_model,
+        bundle_path=composition_bundle_path,
+        session_directory=sessions_root / "composition",
+    )
+    try:
+        composition_findings, supersessions = session.evaluate_composition_answer(
+            answer_text=composition_answer_text
+        )
+    except session.ReviewProtocolError as protocol_error:
+        raise session.ReviewProtocolError(
+            f"the composition answer violated the contract: {protocol_error}"
+        ) from protocol_error
+    rebuilt_reviews, superseded_count = apply_supersessions(
+        commit_reviews=commit_reviews,
+        supersessions=supersessions,
+    )
+    composition_counts = session.count_by_severity(findings=composition_findings)
+    print(
+        f"Composition pass: {composition_counts[session.FindingSeverity.BLOCKING]} BLOCKING,"
+        f" {composition_counts[session.FindingSeverity.TO_FIX]} TO-FIX,"
+        f" {composition_counts[session.FindingSeverity.SUGGESTION]} SUGGESTION,"
+        f" {superseded_count} finding(s) superseded at head."
+    )
+    return rebuilt_reviews, composition_findings
+
+
+def run_review(*, arguments: argparse.Namespace) -> int:
+    """Entry point: pull request number in, aggregated verdict out."""
+    repository_slug = resolve_repository_slug()
+    pull_request = fetch_pull_request(
+        repository_slug=repository_slug,
+        pull_request_number=arguments.pr_number,
+    )
+    head_sha = extract_head_sha(pull_request=pull_request)
+    local_head = run_git(arguments=["rev-parse", "HEAD"]).strip()
+    pending_changes = run_git(arguments=["status", "--porcelain"]).strip()
+    check_runs = fetch_check_runs(
+        repository_slug=repository_slug,
+        head_sha=head_sha,
+    )
+    refusal_reason = review_preconditions_refusal(
+        head_sha=head_sha,
+        local_head=local_head,
+        pending_changes=pending_changes,
+        check_runs=check_runs,
+    )
+    if refusal_reason is not None:
+        print(f"Review refused: {refusal_reason}.", file=sys.stderr)
+        return EXIT_CODE_PRECONDITIONS_UNMET
+    base_ref_container = pull_request.get("base")
+    base_ref = (
+        base_ref_container.get("ref", "daily") if isinstance(base_ref_container, dict) else "daily"
+    )
+    commit_shas = list_commit_shas(base_ref=base_ref)
+    if not commit_shas:
+        print(
+            "Review refused: the branch has no commits over its base - the"
+            " pull request is empty (rebase it, or close it).",
+            file=sys.stderr,
+        )
+        return EXIT_CODE_CRITERIA_UNMET
+    walk_base_sha = run_git(arguments=["rev-parse", f"origin/{base_ref}"]).strip()
+    goal_text = load_pr_goal(pull_request=pull_request)
+    write_pr_goal(goal_text=goal_text, review_directory=REVIEW_DIRECTORY)
+    reviewer_profile = resolve_reviewer_profile(
+        label_names=item_label_names(item=pull_request),
+        paths=touched_paths(base_ref=base_ref),
+        routing_table=load_routing_table(),
+    )
+    reviewer_model = session.load_model_name()
+    if reviewer_model:
+        profile_note = "REVIEWER_MODEL override"
+    elif reviewer_profile is not None:
+        reviewer_model = reviewer_profile.model
+        profile_note = reviewer_profile.name
+    else:
+        profile_note = "unrouted"
+    write_review_context(
+        pull_request_number=arguments.pr_number,
+        head_sha=head_sha,
+        reviewer_model=reviewer_model,
+        review_directory=REVIEW_DIRECTORY,
+    )
+    goal_findings = verify_goal_evidence(goal_text=goal_text, repository_slug=repository_slug)
+    if goal_findings:
+        print(
+            f"Pull request goal: {len(goal_findings)} BLOCKING evidence"
+            " finding(s) - the merge driver will refuse."
+        )
+    decisions = collect_decisions()
+    print(
+        f"Reviewing PR #{arguments.pr_number} against {base_ref}:"
+        f" {len(commit_shas)} commit(s), one reviewer session each"
+        f" (model `{reviewer_model or 'the CLI default'}`, profile {profile_note})."
+    )
+    sessions_root = REVIEW_DIRECTORY / f"pr-{arguments.pr_number}"
+    if sessions_root.exists():
+        shutil.rmtree(sessions_root)
+    try:
+        commit_reviews, walk = run_commit_walk(
+            goal_text=goal_text,
+            commit_shas=commit_shas,
+            decisions=decisions,
+            reviewer_model=reviewer_model,
+            sessions_root=sessions_root,
+        )
+        commit_reviews, composition_findings = run_composition_pass(
+            goal_text=goal_text,
+            walk=walk,
+            commit_reviews=commit_reviews,
+            decisions=decisions,
+            base_ref=base_ref,
+            reviewer_model=reviewer_model,
+            sessions_root=sessions_root,
+        )
+    except session.ReviewProtocolError as protocol_error:
+        print(f"Error: {protocol_error}.", file=sys.stderr)
+        return EXIT_CODE_PROTOCOL_FAILURE
+    (REVIEW_DIRECTORY / "review-report.json").write_text(
+        json.dumps(
+            render_report_payload(
+                commit_reviews=commit_reviews,
+                goal_findings=goal_findings,
+                composition_findings=composition_findings,
+                reviewer_model=reviewer_model,
+                pull_request_number=arguments.pr_number,
+                head_sha=head_sha,
+            ),
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    (REVIEW_DIRECTORY / "review-comment.md").write_text(
+        render_review_comment(
+            commit_reviews=commit_reviews,
+            goal_findings=goal_findings,
+            composition_findings=composition_findings,
+            reviewer_model=reviewer_model,
+            profile_note=profile_note,
+            pull_request_number=arguments.pr_number,
+            head_sha=head_sha,
+            walk_base_sha=walk_base_sha,
+        ),
+        encoding="utf-8",
+    )
+    post_review_comment(
+        pull_request_number=arguments.pr_number,
+        review_directory=REVIEW_DIRECTORY,
+    )
+    standing_findings = [
+        finding
+        for commit_review in commit_reviews
+        for finding in commit_review.findings
+        if finding.superseded_evidence is None
+    ]
+    all_findings = standing_findings + list(goal_findings) + list(composition_findings)
+    if session.count_by_severity(findings=all_findings)[session.FindingSeverity.BLOCKING] > 0:
+        return EXIT_CODE_CRITERIA_UNMET
+    return EXIT_CODE_SUCCESS
