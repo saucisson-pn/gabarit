@@ -208,6 +208,27 @@ def test_run_refuses_an_uncovered_range(monkeypatch: pytest.MonkeyPatch) -> None
     assert pushed == []
 
 
+def test_run_never_pushes_an_uncovered_range_even_with_the_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The interlock: --merge never lifts the coverage gate - no record, no push."""
+    posted: list[str] = []
+    pushed: list[str] = []
+    _patch_run_plumbing(
+        monkeypatch,
+        range_commits=["orphan1"],
+        walks=[],
+        walk_commits=[],
+        touches_worklog=False,
+        posted=posted,
+        pushed=pushed,
+    )
+    exit_code = sync_main.run(arguments=_sync_arguments(merge=True))
+    assert exit_code == EXIT_CODE_CRITERIA_UNMET
+    assert posted == []
+    assert pushed == []
+
+
 def test_run_posts_the_record_and_never_pushes_without_the_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
