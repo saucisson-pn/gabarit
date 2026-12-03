@@ -1,5 +1,7 @@
 """Pin the ADR sequence gate: unique, gap-free, role-clean."""
 
+from __future__ import annotations
+
 import argparse
 from typing import TYPE_CHECKING
 

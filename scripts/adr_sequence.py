@@ -35,7 +35,7 @@ named as a limitation, not hidden.
 import itertools
 import re
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from scripts._shared import (
     EXIT_CODE_CRITERIA_UNMET,
@@ -48,9 +48,11 @@ if TYPE_CHECKING:
     import argparse
     from collections.abc import Sequence
     from pathlib import Path
-    from typing import Literal
 
-    RepositoryRole = Literal["template", "instance"]
+# Runtime value, not an annotation-only alias: the role is a closed
+# two-value set, and evaluating the annotations must not depend on
+# PEP 649 being the interpreter's default.
+RepositoryRole = Literal["template", "instance"]
 
 DECISIONS_DIRECTORY_PATH = REPOSITORY_ROOT / "docs" / "decisions"
 DECISION_FILE_NAME_RE = re.compile(r"^adr-(\d{4})-[a-z0-9-]+\.md$")
