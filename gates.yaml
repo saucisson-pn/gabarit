@@ -1,5 +1,9 @@
 # Gate activation manifest (ADR-0012).
 # Gate catalog and shared data formats: docs/gates.md
+# Repository role for the decision series (docs/rules.md): the template
+# carries only template decisions (0001-0099); an instance commits only
+# its own, from 0100 upward. The adr-sequence gate reads this flat key.
+role: template
 # Environments of this repository. An instance declares any subset;
 # this template exercises its own python gates.
 platform:
