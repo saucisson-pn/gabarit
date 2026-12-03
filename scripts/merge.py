@@ -286,8 +286,7 @@ def check_fast_forward(
     fetch_result = try_git(arguments=["fetch", "origin", BASE_BRANCH_NAME])
     if fetch_result.returncode != EXIT_CODE_SUCCESS:
         print(
-            f"Error: fetching origin/{BASE_BRANCH_NAME} failed:"
-            f" {fetch_result.stderr.strip()}",
+            f"Error: fetching origin/{BASE_BRANCH_NAME} failed: {fetch_result.stderr.strip()}",
             file=sys.stderr,
         )
         raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)

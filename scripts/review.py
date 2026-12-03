@@ -660,8 +660,7 @@ def render_review_comment(
     comment_parts.append(f"Pull request #{pull_request_number}, reviewed head: `{head_sha}`.")
     comment_parts.append("")
     comment_parts.append(
-        f"Reviewed walk: `{walk_base_sha}...{head_sha}`"
-        f" ({len(commit_reviews)} commit(s))."
+        f"Reviewed walk: `{walk_base_sha}...{head_sha}` ({len(commit_reviews)} commit(s))."
     )
     comment_parts.append("")
     comment_parts.append(
@@ -1038,4 +1037,3 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     if session.count_by_severity(findings=all_findings)[session.FindingSeverity.BLOCKING] > 0:
         return EXIT_CODE_CRITERIA_UNMET
     return EXIT_CODE_SUCCESS
-

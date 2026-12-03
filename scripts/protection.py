@@ -151,8 +151,7 @@ def fetch_repository_settings(*, repository_slug: str) -> dict[str, object]:
     completed_process = try_gh(arguments=["api", f"repos/{repository_slug}"])
     if completed_process.returncode != EXIT_CODE_SUCCESS:
         print(
-            f"Error: fetching the repository settings refused:"
-            f" {completed_process.stderr.strip()}",
+            f"Error: fetching the repository settings refused: {completed_process.stderr.strip()}",
             file=sys.stderr,
         )
         raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)

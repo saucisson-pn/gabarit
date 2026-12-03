@@ -213,8 +213,7 @@ def render_coverage_record(
     parts.append(SYNC_RECORD_HEADER_MARK)
     parts.append("")
     parts.append(
-        f"Range: `main` at `{main_sha}`, `daily` at `{daily_sha}`:"
-        f" {range_count} commit(s)."
+        f"Range: `main` at `{main_sha}`, `daily` at `{daily_sha}`: {range_count} commit(s)."
     )
     parts.append("")
     parts.append(
@@ -355,7 +354,6 @@ def run(*, arguments: argparse.Namespace) -> int:
         return EXIT_CODE_SUCCESS
     push_daily_head_onto_main(daily_sha=daily_sha)
     print(
-        f"main fast-forwarded to {daily_sha[:SHORT_SHA_LENGTH]} on explicit"
-        " human order (ADR-0016)."
+        f"main fast-forwarded to {daily_sha[:SHORT_SHA_LENGTH]} on explicit human order (ADR-0016)."
     )
     return EXIT_CODE_SUCCESS
