@@ -39,7 +39,7 @@ audit-cards: ## List the card-less changes on daily since the morning restore po
 labels: ## Create the protocol labels on GitHub when missing (gh).
 	$(PYTHON) -m scripts labels
 typecheck: ## Run the reference type checker (mypy strict, ADR-0003).
-	$(UV) run mypy tools/notify/src tools/notify/tests scripts
+	$(UV) run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests scripts
 
 imports: ## Verify the onion layer contract (import-linter, ADR-0002).
 	$(UV) run lint-imports

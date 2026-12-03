@@ -14,7 +14,7 @@ repos:
     rev: v2.4.1
     hooks:
       - id: mypy
-        args: ["tools/notify/src", "tools/notify/tests", "scripts"]
+        args: ["tools/notify/src", "tools/notify/tests", "tools/gabarit/src", "tools/gabarit/tests", "scripts"]
         pass_filenames: false
         additional_dependencies:
           - pydantic>=2.11
