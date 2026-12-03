@@ -31,9 +31,7 @@ def _clean_protection(*, linear_history: bool) -> dict[str, object]:
 
 def test_evaluate_repository_settings_accepts_the_protocol_settings() -> None:
     """Merge commits only: no button can rewrite a reviewed SHA."""
-    assert protection.evaluate_repository_settings(
-        repository=_clean_repository_settings()
-    ) == []
+    assert protection.evaluate_repository_settings(repository=_clean_repository_settings()) == []
 
 
 def test_evaluate_repository_settings_reports_every_drift() -> None:
@@ -184,11 +182,11 @@ def test_run_fails_closed_on_protection_problems(monkeypatch: pytest.MonkeyPatch
 def test_run_passes_when_every_surface_matches(monkeypatch: pytest.MonkeyPatch) -> None:
     """A protocol-matching repository passes with the summary on stdout."""
     monkeypatch.setattr(protection, "resolve_repository_slug", lambda: "owner/repository")
-    monkeypatch.setattr(
-        protection,
-        "fetch_repository_settings",
-        lambda *, repository_slug: _clean_repository_settings(),
-    )
+
+    def clean_settings(*, repository_slug: str) -> dict[str, object]:
+        return _clean_repository_settings()
+
+    monkeypatch.setattr(protection, "fetch_repository_settings", clean_settings)
     monkeypatch.setattr(
         protection,
         "fetch_branch_protection",

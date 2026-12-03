@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from scripts import sync_main
+from scripts import audit_cards, merge, sync_main
 from scripts._shared import EXIT_CODE_CRITERIA_UNMET, EXIT_CODE_SUCCESS
 
 if TYPE_CHECKING:
@@ -67,11 +67,11 @@ def _patch_run_plumbing(
     )
     monkeypatch.setattr(sync_main, "walk_commit_shas", lambda *, walk: list(walk_commits))
     monkeypatch.setattr(
-        sync_main.audit_cards,
+        audit_cards,
         "commit_touches_worklog",
         lambda *, commit_sha: touches_worklog,
     )
-    monkeypatch.setattr(sync_main.audit_cards, "commit_subject", lambda *, commit_sha: "feat: one")
+    monkeypatch.setattr(audit_cards, "commit_subject", lambda *, commit_sha: "feat: one")
     monkeypatch.setattr(
         sync_main,
         "post_sync_record",
@@ -101,11 +101,12 @@ def test_check_sync_pull_request_accepts_daily_to_main() -> None:
 
 def test_check_sync_pull_request_refuses_anything_else() -> None:
     """A pull request of another shape fails closed, with the shape named."""
-    for pull_request in (
+    rejected: list[dict[str, object]] = [
         {"base": {"ref": "daily"}, "head": {"ref": "fix/57"}},
         {"base": {"ref": "main"}, "head": {"ref": "fix/57"}},
         {"base": {"ref": "daily"}, "head": {"ref": "daily"}},
-    ):
+    ]
+    for pull_request in rejected:
         with pytest.raises(SystemExit) as exit_information:
             sync_main.check_sync_pull_request(pull_request=pull_request)
         assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
@@ -116,9 +117,7 @@ def test_collect_posted_walks_reads_the_latest_report_of_each_pull_request(
 ) -> None:
     """Only the newest report per merged pull request declares a walk."""
 
-    def fake_comments(
-        *, repository_slug: str, pull_request_number: int
-    ) -> list[dict[str, object]]:
+    def fake_comments(*, repository_slug: str, pull_request_number: int) -> list[dict[str, object]]:
         if pull_request_number == 41:
             return [
                 _report_comment(walk_base="old000", walk_head="old111"),
@@ -126,7 +125,7 @@ def test_collect_posted_walks_reads_the_latest_report_of_each_pull_request(
             ]
         return [{"body": "## Reviewer agent report\n\nNo walk declared."}]
 
-    monkeypatch.setattr(sync_main.merge, "fetch_pull_request_comments", fake_comments)
+    monkeypatch.setattr(merge, "fetch_pull_request_comments", fake_comments)
     walks = sync_main.collect_posted_walks(
         repository_slug="owner/repository",
         pull_request_numbers=[41, 42],
@@ -140,7 +139,7 @@ def test_classify_range_covers_walks_then_cards_and_fails_closed(
     """A commit is walk-covered, card-covered, or uncovered - in that order."""
     monkeypatch.setattr(sync_main, "walk_commit_shas", lambda *, walk: ["walked1", "walked2"])
     monkeypatch.setattr(
-        sync_main.audit_cards,
+        audit_cards,
         "commit_touches_worklog",
         lambda *, commit_sha: commit_sha == "carded1",
     )
@@ -159,7 +158,7 @@ def test_classify_range_accepts_a_walk_covering_the_whole_range(
     """A range fully inside posted walks has nothing uncovered."""
     monkeypatch.setattr(sync_main, "walk_commit_shas", lambda *, walk: ["commit1", "commit2"])
     monkeypatch.setattr(
-        sync_main.audit_cards,
+        audit_cards,
         "commit_touches_worklog",
         lambda *, commit_sha: False,
     )
