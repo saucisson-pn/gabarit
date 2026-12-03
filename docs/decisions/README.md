@@ -26,11 +26,12 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
   freezes its ADRs (owner's arbitration of 2026-11-27).
 - Superseded ADRs are removed from the repository; ADR numbers are
   never reused.
-- **Numbering**: ADR numbers `0001`-`0099` are reserved for the
-  template's own decisions (currently 0001-0015). A project
-  instantiated from this template numbers its own, project-specific
-  ADRs from `0100` upward, so a template update can add new template
-  ADRs without ever colliding with the project's.
+- **Numbering** (docs/rules.md, by repository role): the template's own
+  decisions number `0001`-`0099` (currently 0001-0017). A project
+  instantiated from this template commits only its own,
+  project-specific decisions, numbered from `0100` upward, so a
+  template update can add new template decisions without ever
+  colliding with the project's.
 - ADRs are constitutional files: agents may **draft** a new ADR inside
   a pull request, but only the human owner accepts it. Draft status is
   explicit at the top of the file.
@@ -60,3 +61,5 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 | [0013](adr-0013-dependabot.md) | Dependabot owns dependency maintenance: native, config in-seed, no org grant |
 | [0014](adr-0014-vibe-runtime-profile.md) | The Vibe runtime profile as template data: model presets with aliases and prices, read-only reviewer agent |
 | [0015](adr-0015-attended-day-loop.md) | Attended day loop: one day-control issue, one session per authorized reference, membership-gated, stop command |
+| [0016](adr-0016-fast-forward-integration.md) | Fast-forward integration and the coverage-proven main sync: ff-only landings, declared review walks, the sync coverage gate, protection verification |
+| [0017](adr-0017-depends-on-triage-gate.md) | The `Depends on: #N` rule in the triage gate: fail-closed dependency triage |
