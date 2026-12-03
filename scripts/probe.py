@@ -59,7 +59,18 @@ NUMSTAT_FIELD_COUNT = 3  # additions, deletions and the path of a numstat line
 # file out of sync with the tree is itself a greenness failure.
 FAST_FRONT_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("lint", ("uv", "run", "ruff", "check", ".")),
-    ("typecheck", ("uv", "run", "mypy", "tools/notify/src", "tools/notify/tests", "scripts")),
+    (
+        "typecheck",
+        (
+            "uv",
+            "run",
+            "mypy",
+            "tools/notify/src",
+            "tools/notify/tests",
+            "tools/gabarit/src",
+            "scripts",
+        ),
+    ),
     ("imports", ("uv", "run", "lint-imports")),
 )
 

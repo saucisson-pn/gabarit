@@ -516,6 +516,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "ruff" },
+    { name = "saucisson-gabarit" },
 ]
 
 [package.metadata]
@@ -536,6 +537,7 @@ dev = [
     { name = "pytest", specifier = ">=8.4" },
     { name = "pytest-cov", specifier = ">=7.0" },
     { name = "ruff", specifier = ">=0.17" },
+    { name = "saucisson-gabarit", editable = "tools/gabarit" },
 ]
 
 [[package]]

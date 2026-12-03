@@ -54,7 +54,7 @@ jobs:
         run: uv run ruff format --check .
 
       - name: mypy strict
-        run: uv run mypy tools/notify/src tools/notify/tests scripts
+        run: uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src scripts
 
       - name: import-linter onion contract
         run: uv run lint-imports
@@ -93,7 +93,7 @@ jobs:
 
       - name: pip-audit of the locked graph
         run: |
-          uv export --locked --no-emit-project --format requirements-txt \
+          uv export --locked --no-emit-project --no-emit-workspace --format requirements-txt \
             --output-file requirements.txt
           uvx pip-audit --requirement requirements.txt --strict
 

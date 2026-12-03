@@ -27,6 +27,7 @@ dev = [
     "pytest>=8.4",
     "pytest-cov>=7.0",
     "ruff>=0.17",
+    "saucisson-gabarit",
 ]
 
 [build-system]
@@ -43,6 +44,11 @@ packages = ["tools/notify/src/notify"]
 # workspace member (tools/gabarit); `notify` stays the worked example.
 members = ["tools/gabarit"]
 
+[tool.uv.sources]
+# The dev environment consumes the template's own package the same way
+# an instance will: as a dependency (ADR-0018).
+saucisson-gabarit = { workspace = true }
+
 # ---------------------------------------------------------------------------
 # Ruff: linting, formatting and the mechanically-enforced style contract.
 # ADR-0002 (readability-first style) and ADR-0003 (precise typing) live here.
@@ -50,7 +56,13 @@ members = ["tools/gabarit"]
 [tool.ruff]
 target-version = "py315"
 line-length = 100
-src = ["tools/notify/src", "tools/notify/tests", "scripts"]
+src = [
+    "tools/notify/src",
+    "tools/notify/tests",
+    "tools/gabarit/src",
+    "tools/gabarit/tests",
+    "scripts",
+]
 
 [tool.ruff.lint]
 # T20 bans print() outside CLI entry points (see per-file-ignores below).
@@ -116,6 +128,17 @@ convention = "google"
 # collected by the same gate as the tools' tests (see testpaths
 # below); they get the same test exemptions.
 "scripts/tests/*" = [
+    "S101",     # asserts are the point of tests
+    "D",        # docstrings optional in tests
+    "PLR2004",  # magic values are fine in test scenarios
+]
+# The package drivers (ADR-0018) carry the same console-argv exemptions as
+# the scripts tree they retire: stdout is the interface; the git/uv argv
+# is fixed literals on a trusted machine.
+"tools/gabarit/src/*" = ["T201", "S603", "S607"]
+# The package's tests (ADR-0018) get the same test exemptions as every
+# other test tree.
+"tools/gabarit/tests/*" = [
     "S101",     # asserts are the point of tests
     "D",        # docstrings optional in tests
     "PLR2004",  # magic values are fine in test scenarios
