@@ -42,10 +42,10 @@ jobs:
         run: uv sync --locked
 
       - name: english-only front
-        run: uv run python -m scripts english-only
+        run: uv run python -m gabarit english-only
 
       - name: ADR sequence gate
-        run: uv run python -m scripts adr-sequence
+        run: uv run python -m gabarit adr-sequence
 
       - name: Ruff lint
         run: uv run ruff check .
@@ -54,7 +54,7 @@ jobs:
         run: uv run ruff format --check .
 
       - name: mypy strict
-        run: uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests scripts
+        run: uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests
 
       - name: import-linter onion contract
         run: uv run lint-imports
@@ -102,4 +102,4 @@ jobs:
         run: uv sync --locked
 
       - name: License gate of the locked graph
-        run: uv run python -m scripts license-gate
+        run: uv run python -m gabarit license-gate

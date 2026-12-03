@@ -69,7 +69,6 @@ FAST_FRONT_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "tools/notify/tests",
             "tools/gabarit/src",
             "tools/gabarit/tests",
-            "scripts",
         ),
     ),
     ("imports", ("uv", "run", "lint-imports")),

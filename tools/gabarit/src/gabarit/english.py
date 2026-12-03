@@ -184,7 +184,6 @@ SCOPE_GLOBS = (
     ".gitignore",
     "docs/*",
     "docs/**/*",
-    "scripts/**/*.py",
     "tools/*/src/**/*.py",
     "tools/*/tests/**/*.py",
     ".github/**/*.md",
