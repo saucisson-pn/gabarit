@@ -353,7 +353,5 @@ def run(*, arguments: argparse.Namespace) -> int:
         )
         return EXIT_CODE_SUCCESS
     push_daily_head_onto_main(daily_sha=daily_sha)
-    print(
-        f"main fast-forwarded to {daily_sha[:SHORT_SHA_LENGTH]} on explicit human order (ADR-0016)."
-    )
+    print(f"main fast-forwarded to {daily_sha[:SHORT_SHA_LENGTH]} on human order (ADR-0016).")
     return EXIT_CODE_SUCCESS
