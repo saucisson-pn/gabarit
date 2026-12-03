@@ -19,6 +19,7 @@ from scripts import (
     merge,
     night,
     probe,
+    protection,
     review,
     sync_main,
 )
@@ -41,6 +42,7 @@ COMMAND_MODULES = (
     audit_cards,
     merge,
     probe,
+    protection,
     review,
     sync_main,
     night,

@@ -10,7 +10,7 @@ DAY_TAG := daily-$(shell date +%F)
 .DEFAULT_GOAL := help
 .PHONY: help install lint format typecheck imports test check security build \
         english-only adr-sequence audit-cards labels day-start smoke-test mutate notify review merge-pr \
-        sync-main probe-merge night day clean
+        sync-main verify-protection probe-merge night day clean
 
 help: ## List available targets with their description.
 	@grep --extended-regexp '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -77,6 +77,9 @@ merge-pr: ## Merge pull request PR=N into daily after review and CI (ADR-0005).
 
 sync-main: ## Prove the daily-to-main range, post the record; MERGE=1 only on human order (ADR-0101).
 	$(PYTHON) -m scripts sync-main --pr-number $(PR) $(if $(MERGE),--merge)
+
+verify-protection: ## Verify the GitHub merge settings and branch protections (ADR-0101).
+	$(PYTHON) -m scripts protection
 
 probe-merge: ## Replay this branch onto BASE=origin/daily, probe each commit (ADR-0008 N5/H5).
 	$(PYTHON) -m scripts probe-merge --base-ref "$(BASE)"
