@@ -1,6 +1,6 @@
 # ADR-0009: No release machinery
 
-- Status: accepted
+- Status: superseded by adr-0018
 - Date: 2026-11-25
 
 ## Context

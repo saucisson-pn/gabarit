@@ -24,8 +24,10 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
   instantiated from the template never inherit dead paths. The
   authorization is the template's alone - every instantiation
   freezes its ADRs (owner's arbitration of 2026-11-27).
-- Superseded ADRs are removed from the repository; ADR numbers are
-  never reused.
+- Superseded ADRs flip their status to `superseded by adr-NNNN` and
+  stay in the repository; ADR numbers are never reused. A removal
+  would open a series gap the adr-sequence gate fails on (issue
+  #21): the gate is the newer rule, it wins.
 - **Numbering** (docs/rules.md, by repository role): the template's own
   decisions number `0001`-`0099` (currently 0001-0018). A project
   instantiated from this template commits only its own,
@@ -54,7 +56,7 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 | [0006](adr-0006-agent-protocol.md) | Two-agent protocol with isolated per-commit local review, budgets, contact channel, runtime permissions, active CI wait |
 | [0007](adr-0007-unattended-loop.md) | Unattended loop: one fresh headless session per item, claims first, recovery, anti-spin |
 | [0008](adr-0008-agent-era-engineering-rules.md) | Agent-era engineering rules: token economics, typing/abstraction and test doctrine, durable-data doctrine, review allocation, night-acceptance loop |
-| [0009](adr-0009-no-releases.md) | No release machinery: builds are commit SHAs, external milestones are plain git tags |
+| [0009](adr-0009-no-releases.md) | No release machinery: builds are commit SHAs, external milestones are plain git tags (superseded by 0018 on the template clause) |
 | [0010](adr-0010-platform-freeze-and-pin.md) | Platform registry, shared-domain freeze and the pin-sync auto-merge class |
 | [0011](adr-0011-adr-admission-and-draft-week.md) | ADR admission test and the seven-day draft window with reviewer usage verdict |
 | [0012](adr-0012-gates-manifest.md) | Gate activation manifest (gates.yaml), gate catalog, shared data formats, per-environment flavors |

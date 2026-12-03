@@ -37,7 +37,7 @@ uv run notify send --severity question --message "Need a decision on X." --issue
 | Constitution      | `AGENTS.md` - the short contract every session re-reads      |
 | Working protocol  | `docs/protocol.md` - day/night cycles, merge gates, escalation |
 | Code rules        | `docs/rules.md` - architecture, style, review checklist, reviewer contract |
-| Decisions         | `docs/decisions/` - 12 ADRs (0001-0099); project ADRs start at 0100 |
+| Decisions         | `docs/decisions/` - the template's ADRs (0001-0099); project ADRs start at 0100 |
 | Day audit         | `docs/worklog/` - one hand-written file per record          |
 | Agent runtime     | `.vibe/` permissions profile - ADR-0006                      |
 | Human contact     | the `notify` tool in `tools/notify/` - ADR-0006               |
@@ -91,8 +91,9 @@ architecture and style rules (ADR-0001).
    `make check` first and a red gate refuses the push (issue #38).
 7. Dependabot is active through `.github/dependabot.yml`
    (ADR-0013): nothing to install, no account to create. There is no
-   release machinery to enable (ADR-0009): a build is its commit SHA,
-   and an external milestone is a plain git tag the human creates.
+   release machinery to enable on an instance (ADR-0018): a build is
+   its commit SHA, and an external milestone is a plain git tag the
+   human creates.
 8. Replace `YOUR_GITHUB_USERNAME` in `.github/CODEOWNERS`.
 9. Set `DISCORD_WEBHOOK_URL` in the CI/CD secrets or `.env`.
 10. Install the Vibe CLI on the working machine and sign in

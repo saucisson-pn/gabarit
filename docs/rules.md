@@ -111,7 +111,7 @@ of the onion.
 - Docstrings on every public callable.
 - Conventional Commits, enforced by review; no release machinery -
   a build is its commit SHA, an external milestone is a plain git
-  tag (ADR-0009).
+  tag (ADR-0018).
 
 ## Typing rules
 

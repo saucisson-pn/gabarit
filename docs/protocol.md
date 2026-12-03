@@ -287,7 +287,7 @@ diverge:
   makes the driver push `daily` onto `main` as a fast-forward: same
   SHAs, nothing rewritten. No session pushes it on its own
   initiative.
-- A milestone tag (ADR-0009) names a commit on `main`; it writes
+- A milestone tag (ADR-0018) names a commit on `main`; it writes
   no commit, so it never diverges anything.
 
 ## The unattended loop (night)

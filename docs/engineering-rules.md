@@ -375,7 +375,7 @@ ports-and-adapters ceremony.
   into units of one idea each, the worklog entry attached. Git
   history is a corpus that agents consume to reconstruct intent;
   "fix bug" is a machine-context loss, not a style nit. Conventional
-  Commits and plain git tags stay (ADR-0009: no release machinery -
+  Commits and plain git tags stay (ADR-0018: no release machinery -
   a build is its commit SHA, an external milestone is a tag created
   by the human); the unit boundary is a human-owned decision. Merges are rebase-only:
   what lands on the target branch is the branch's own commits,
