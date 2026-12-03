@@ -48,13 +48,16 @@ if TYPE_CHECKING:
     import argparse
     from collections.abc import Sequence
     from pathlib import Path
+    from typing import Literal
+
+    RepositoryRole = Literal["template", "instance"]
 
 DECISIONS_DIRECTORY_PATH = REPOSITORY_ROOT / "docs" / "decisions"
 DECISION_FILE_NAME_RE = re.compile(r"^adr-(\d{4})-[a-z0-9-]+\.md$")
 GATES_FILE_NAME = "gates.yaml"
 ROLE_LINE_RE = re.compile(r"^role:[ \t]*(template|instance)[ \t]*$", re.MULTILINE)
-ROLE_TEMPLATE = "template"
-ROLE_INSTANCE = "instance"
+ROLE_TEMPLATE: RepositoryRole = "template"
+ROLE_INSTANCE: RepositoryRole = "instance"
 TEMPLATE_SERIES_FLOOR = 1  # docs/rules.md: the template's series is 0001-0099
 TEMPLATE_SERIES_MAXIMUM = 99
 PROJECT_SERIES_FLOOR = 100  # docs/rules.md: an instance numbers from 0100 upward
@@ -62,7 +65,7 @@ DECISION_FILE_PREFIX = "adr-"
 MARKDOWN_SUFFIX = ".md"
 
 
-def read_repository_role() -> str | None:
+def read_repository_role() -> RepositoryRole | None:
     """Read the repository role from the flat top-level gates.yaml key."""
     gates_path = REPOSITORY_ROOT / GATES_FILE_NAME
     try:
@@ -70,7 +73,7 @@ def read_repository_role() -> str | None:
     except OSError:
         print(f"Error: cannot read {gates_path}.", file=sys.stderr)
         return None
-    roles: list[str] = ROLE_LINE_RE.findall(gates_text)
+    roles: list[RepositoryRole] = ROLE_LINE_RE.findall(gates_text)
     if len(roles) != 1:
         print(
             "Error: gates.yaml must carry exactly one top-level"
@@ -109,7 +112,7 @@ def find_series_problems(*, numbers: Sequence[int], floor: int) -> list[str]:
     return problems
 
 
-def audit_decisions(*, file_names: Sequence[str], role: str) -> list[str]:
+def audit_decisions(*, file_names: Sequence[str], role: RepositoryRole) -> list[str]:
     """Audit the decision series; every entry names one broken invariant."""
     problems: list[str] = []
     role_numbers: list[int] = []
