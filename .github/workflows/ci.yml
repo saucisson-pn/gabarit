@@ -41,6 +41,9 @@ jobs:
       - name: Sync the locked environment
         run: uv sync --locked
 
+      - name: Build the package (wheel and sdist, ADR-0018)
+        run: uv build --package saucisson-gabarit
+
       - name: english-only front
         run: uv run gabarit english-only
 
