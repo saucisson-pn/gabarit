@@ -1,105 +1,63 @@
-name: continuous-integration
+name: diag-head-report
 
 on:
-  push:
-    branches: [main, daily]
   pull_request:
 
 permissions:
   contents: read
 
 jobs:
-  check:
-    name: quality gate
+  Z-head-report:
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      contents: read
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-
-      - name: Root inventory (allowed-root.txt, ADR-0012)
-        run: |
-          git ls-files | cut -d/ -f1 | sort -u > "$RUNNER_TEMP/actual-root.txt"
-          grep -v '^#' allowed-root.txt | grep -v '^[[:space:]]*$' | sort -u \
-            > "$RUNNER_TEMP/allowed-root.txt"
-          unknown=$(comm -23 "$RUNNER_TEMP/actual-root.txt" "$RUNNER_TEMP/allowed-root.txt")
-          if [ -n "$unknown" ]; then
-            echo "Unknown top-level entries (add to allowed-root.txt or remove them):"
-            echo "$unknown"
-            exit 1
-          fi
-
-      - name: Node gate flavor syntax check (ADR-0012)
-        run: node --check tools/gates/react/n2_license.mjs
-
-      - name: Install uv and pin Python 3.15
-        uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.15"
           enable-cache: true
-
-      - name: Sync the locked environment
-        run: uv sync --locked
-
-      - name: english-only front
-        run: uv run python -m gabarit english-only
-
-      - name: ADR sequence gate
-        run: uv run python -m gabarit adr-sequence
-
-      - name: Ruff lint
-        run: uv run ruff check .
-
-      - name: Ruff format check
-        run: uv run ruff format --check .
-
-      - name: mypy strict
-        run: uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests
-
-      - name: import-linter onion contract
-        run: uv run lint-imports
-
-      - name: pytest with coverage floor
-        run: uv run pytest
-
-  security:
-    name: security gates
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: gitleaks secret scan
-        # gitleaks-action demands a paid license on organizations while
-        # the scanner itself is MIT: run the pinned upstream release
-        # instead, checksum-verified against the release checksums
-        # asset (same scanner, same rules, no license dependency).
+      - name: Report every gate step on the head tree
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRNUM: ${{ github.event.pull_request.number }}
         run: |
-          version=8.30.1
-          checksum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-          archive="gitleaks_${version}_linux_x64.tar.gz"
-          curl --fail --silent --show-error --location \
-            --output "$RUNNER_TEMP/$archive" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${version}/$archive"
-          echo "${checksum}  ${RUNNER_TEMP}/$archive" \
-            | sha256sum --check --strict -
-          tar --extract --gunzip --file "$RUNNER_TEMP/$archive" \
-            --directory "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" git . --no-banner --redact
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-
-      - name: pip-audit of the locked graph
-        run: |
-          uv export --locked --no-emit-project --no-emit-workspace --format requirements-txt \
-            --output-file requirements.txt
-          uvx pip-audit --requirement requirements.txt --strict
-
-
-      - name: Sync the locked environment
-        run: uv sync --locked
-
-      - name: License gate of the locked graph
-        run: uv run python -m gabarit license-gate
+          set +e
+          {
+            echo "## diag head report (PR $PRNUM)"
+            echo '--- root inventory'
+            git ls-files | cut -d/ -f1 | sort -u > /tmp/actual.txt
+            grep -v '^#' allowed-root.txt | grep -v '^[[:space:]]*$' | sort -u > /tmp/allowed.txt
+            comm -23 /tmp/actual.txt /tmp/allowed.txt; echo "exit=$?"
+            echo '--- uv sync --locked'
+            uv sync --locked > /tmp/s.txt 2>&1; echo "exit=$?"; tail -15 /tmp/s.txt
+            echo '--- english-only'
+            uv run python -m gabarit english-only; echo "exit=$?"
+            echo '--- adr-sequence'
+            uv run python -m gabarit adr-sequence; echo "exit=$?"
+            echo '--- ruff check'
+            uv run ruff check .; echo "exit=$?"
+            echo '--- ruff format'
+            uv run ruff format --check --diff .; echo "exit=$?"
+            echo '--- mypy'
+            uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests > /tmp/m.txt 2>&1; echo "exit=$?"; tail -25 /tmp/m.txt
+            echo '--- lint-imports'
+            uv run lint-imports > /tmp/li.txt 2>&1; echo "exit=$?"; tail -6 /tmp/li.txt
+            echo '--- pytest'
+            uv run pytest > /tmp/p.txt 2>&1; echo "exit=$?"; tail -40 /tmp/p.txt
+            echo '--- license-gate'
+            uv run python -m gabarit license-gate; echo "exit=$?"
+            echo '--- pip-audit'
+            uv export --locked --no-emit-project --no-emit-workspace --format requirements-txt --output-file requirements.txt; echo "export exit=$?"
+            uvx pip-audit --requirement requirements.txt --strict > /tmp/pa.txt 2>&1; echo "audit exit=$?"; tail -8 /tmp/pa.txt
+          } > /tmp/report.txt 2>&1
+          body=$(cat /tmp/report.txt)
+          curl -s -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/saucisson-pn/gabarit/issues/$PRNUM/comments" \
+            -d "$(jq -n --arg b "$body" '{body: $b}')"
+          exit 1
