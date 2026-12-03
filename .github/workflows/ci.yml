@@ -53,8 +53,16 @@ jobs:
       - name: Ruff format check
         run: uv run ruff format --check .
 
-      - name: mypy strict
-        run: uv run mypy tools/notify/src tools/notify/tests scripts
+      - name: mypy strict (diagnostic annotations)
+        run: |
+          set +e
+          uv run mypy tools/notify/src tools/notify/tests scripts > "$RUNNER_TEMP/mypy.out" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/mypy.out"
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then echo "::error::$line"; fi
+          done < "$RUNNER_TEMP/mypy.out"
+          exit $code
 
       - name: import-linter onion contract
         run: uv run lint-imports
