@@ -1,4 +1,4 @@
-name: diag-quality-report
+name: diag-fix-report
 
 on:
   pull_request:
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 jobs:
-  Z-quality-report:
+  Z-fix-report:
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
@@ -20,21 +20,41 @@ jobs:
         with:
           python-version: "3.15"
           enable-cache: true
-      - run: uv sync --locked
-      - name: Run every quality step and collect failures
+      - name: Dev-dep experiment, lock diff, gates
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
+          python3 - <<'PYEOF'
+          import re
+          p = open('pyproject.toml').read()
+          old = '    "ruff>=0.17",\n]'
+          new = '    "ruff>=0.17",\n    "saucisson-gabarit",\n]'
+          assert p.count(old) == 1, "anchor missing"
+          open('pyproject.toml', 'w').write(p.replace(old, new))
+          PYEOF
           {
-            echo "## diag quality report"
-            echo '--- english-only'; uv run python -m scripts english-only; echo "exit=$?"
-            echo '--- adr-sequence'; uv run python -m scripts adr-sequence; echo "exit=$?"
-            echo '--- ruff check'; uv run ruff check .; echo "exit=$?"
-            echo '--- ruff format --check --diff'; uv run ruff format --check --diff .; echo "exit=$?"
-            echo '--- mypy'; uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests scripts; echo "exit=$?"
-            echo '--- lint-imports'; uv run lint-imports; echo "exit=$?"
-            echo '--- pytest'; uv run pytest; echo "exit=$?"
+            echo "## diag fix report"
+            echo '--- uv sync (unlocked, regenerates lock with the dev-dep)'
+            uv sync > /tmp/sync.txt 2>&1
+            echo "exit=$?"
+            tail -5 /tmp/sync.txt
+            echo '--- git diff uv.lock'
+            git diff -- uv.lock | head -120
+            echo '--- import check'
+            uv run python -c "import gabarit, gabarit.labels; print('import ok')"
+            echo "exit=$?"
+            echo '--- pytest'
+            uv run pytest > /tmp/pytest.txt 2>&1
+            echo "exit=$?"
+            tail -25 /tmp/pytest.txt
+            echo '--- mypy'
+            uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests scripts > /tmp/mypy.txt 2>&1
+            echo "exit=$?"
+            tail -10 /tmp/mypy.txt
+            echo '--- ruff'
+            uv run ruff check .; echo "exit=$?"
+            uv run ruff format --check .; echo "exit=$?"
           } > /tmp/report.txt 2>&1
           body=$(cat /tmp/report.txt)
           curl -s -X POST \
