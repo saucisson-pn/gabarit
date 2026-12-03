@@ -93,12 +93,14 @@ the review driver, the rest are the developer's honesty rules:
 5. a re-read of the escalation list against the diff shows no
    constitutional file touched without an approved escalation - if it
    does, the escalation comes **before** the review, never after.
-   One sanctioned exception: a new draft ADR numbered from 0100,
-   drafted inside the pull request with its index entry, is the
-   template's own path for ADR-worthy decisions (see "What you never
-   do" below); it is not an escalation violation, the review
-   proceeds on it, and its acceptance is the separate driver step of
-   ADR-0011 - never a merge precondition.
+   One sanctioned exception: a new draft ADR, numbered by repository
+   role per `docs/rules.md` (the template: the next free number in
+   0001-0099; an instance: from 0100 upward), drafted inside the
+   pull request with its index entry, is the repository's own path
+   for ADR-worthy decisions (see "What you never do" below); it is
+   not an escalation violation, the review proceeds on it, and its
+   acceptance is the separate driver step of ADR-0011 - never a merge
+   precondition.
 
 "Pending CI means the review waits" is served by an **active** wait:
 `gh pr checks <N> --watch --fail-fast` blocks until CI concludes on
@@ -116,10 +118,11 @@ rebased by the driver. The driver merges only when **all three** hold:
 2. the review report contains **zero BLOCKING findings** and was
    written for THIS pull request and its CURRENT head,
 3. the change is not on the escalation list - with the sanctioned
-   exception of a new draft ADR numbered from 0100, drafted inside
-   the pull request (see the review preconditions above): it is not
-   an escalation violation and merges in `draft` status, the feature
-   behind a flag, default off (engineering-rules N1).
+   exception of a new draft ADR numbered by repository role
+   (`docs/rules.md`), drafted inside the pull request (see the review
+   preconditions above): it is not an escalation violation and merges
+   in `draft` status, the feature behind a flag, default off
+   (engineering-rules N1).
 
 The reviewer session never merges: it writes the report; the merge
 driver reads it. If any criterion is unmet, the PR waits: stalled PRs
@@ -257,8 +260,9 @@ decides, in the open, on the record.
   off the same issue or the same abandoned pull request.
 - Modify constitutional files: `AGENTS.md`, `docs/protocol.md`,
   `docs/rules.md`, `docs/decisions/` (you may only *draft* a new ADR
-  inside your PR, never accept one; number it from 0100), lint/type/
-  coverage configuration, branch protections.
+  inside your PR, never accept one; number it by repository role,
+  `docs/rules.md`), lint/type/coverage configuration, branch
+  protections.
 - Add a dependency, change architecture, or touch security-relevant
   code without an approved escalation.
 - Weaken a test, a rule, or a threshold to make a check pass.
@@ -413,8 +417,8 @@ are `question` escalations at minimum, before any code is written:
   `docs/rules.md`, `docs/decisions/`, lint/type/coverage config, the
   `.vibe/` runtime profile, branch protections,
 - any decision worth an ADR (rule of thumb: would a future agent ask
-  "why?" → draft an ADR in the PR and label it `needs-human`; project
-  ADRs are numbered from 0100).
+  "why?" → draft an ADR in the PR and label it `needs-human`; number
+  it by repository role, `docs/rules.md`).
 
 ### Making a request
 
