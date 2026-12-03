@@ -65,6 +65,7 @@ subprocess, never an HTTP client (ADR-0001).
 import fnmatch
 import json
 import re
+import shutil
 import sys
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
@@ -793,6 +794,7 @@ def run_commit_walk(
     commit_shas: Sequence[str],
     decisions: Sequence[tuple[str, str]],
     reviewer_model: str,
+    sessions_root: Path,
 ) -> tuple[list[CommitReview], list[CommitWalkEntry]]:
     """Run one isolated reviewer session per commit, oldest first.
 
@@ -828,6 +830,7 @@ def run_commit_walk(
         answer_text = session.run_reviewer_session(
             model_name=reviewer_model,
             bundle_path=bundle_path,
+            session_directory=sessions_root / f"commit-{commit_index:02d}",
         )
         try:
             findings, counts = session.evaluate_answer(answer_text=answer_text)
@@ -861,6 +864,7 @@ def run_composition_pass(
     decisions: Sequence[tuple[str, str]],
     base_ref: str,
     reviewer_model: str,
+    sessions_root: Path,
 ) -> tuple[list[CommitReview], list[session.ReviewFinding]]:
     """Run the composition session over the walk, then apply its supersessions.
 
@@ -886,6 +890,7 @@ def run_composition_pass(
     composition_answer_text = session.run_composition_session(
         model_name=reviewer_model,
         bundle_path=composition_bundle_path,
+        session_directory=sessions_root / "composition",
     )
     try:
         composition_findings, supersessions = session.evaluate_composition_answer(
@@ -978,12 +983,16 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         f" {len(commit_shas)} commit(s), one reviewer session each"
         f" (model `{reviewer_model or 'the CLI default'}`, profile {profile_note})."
     )
+    sessions_root = REVIEW_DIRECTORY / f"pr-{arguments.pr_number}"
+    if sessions_root.exists():
+        shutil.rmtree(sessions_root)
     try:
         commit_reviews, walk = run_commit_walk(
             goal_text=goal_text,
             commit_shas=commit_shas,
             decisions=decisions,
             reviewer_model=reviewer_model,
+            sessions_root=sessions_root,
         )
         commit_reviews, composition_findings = run_composition_pass(
             goal_text=goal_text,
@@ -992,6 +1001,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             decisions=decisions,
             base_ref=base_ref,
             reviewer_model=reviewer_model,
+            sessions_root=sessions_root,
         )
     except session.ReviewProtocolError as protocol_error:
         print(f"Error: {protocol_error}.", file=sys.stderr)
