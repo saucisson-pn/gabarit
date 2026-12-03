@@ -1,5 +1,8 @@
 """Tests for the reviewer session verdicts scripts/session.py (ADR-0006)."""
 
+import subprocess
+from typing import TYPE_CHECKING
+
 import pytest
 
 from scripts import session
@@ -10,6 +13,10 @@ from scripts.session import (
     ReviewProtocolError,
     Supersession,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+    from pathlib import Path
 
 
 def test_narrow_json_answer_keeps_a_plain_object() -> None:
@@ -353,3 +360,48 @@ def test_default_session_time_limit_clears_a_large_model_walk() -> None:
     (issue #54).
     """
     assert session.DEFAULT_SESSION_TIME_LIMIT_SECONDS == 1800
+
+
+def test_run_headless_session_keeps_its_scratch_inside_the_workdir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The session runs in the given workdir directory, TMPDIR included."""
+    bundle_path = tmp_path / "bundle.md"
+    bundle_path.write_text("the bundle", encoding="utf-8")
+    session_directory = tmp_path / "pr-1" / "commit-01"
+    captured: list[tuple[Sequence[str], Path, Mapping[str, str]]] = []
+
+    def fake_run(
+        command: Sequence[str],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        capture_output: bool,
+        text: bool,
+        check: bool,
+    ) -> subprocess.CompletedProcess[str]:
+        captured.append((command, cwd, env))
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout='[{"role": "assistant", "content": "{\\"findings\\": []}"}]',
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    answer_text = session.run_headless_session(
+        model_name="",
+        bundle_path=bundle_path,
+        system_prompt_text="system prompt",
+        prompt_text="prompt",
+        session_directory=session_directory,
+    )
+    assert answer_text == '{"findings": []}'
+    command, cwd, env = captured[0]
+    assert command[0] == session.REVIEWER_CLI_COMMAND
+    assert cwd == session_directory
+    assert env["TMPDIR"] == str(session_directory)
+    bundle_copy_path = session_directory / session.BUNDLE_FILE_NAME
+    assert bundle_copy_path.read_text(encoding="utf-8") == "the bundle"
+    assert (session_directory / session.PROMPT_FILE_NAME).exists()
+    assert (session_directory / session.SYSTEM_PROMPT_FILE_NAME).exists()
