@@ -1,0 +1,43 @@
+name: publish
+
+# The package saucisson-gabarit reaches PyPI only from a human-created
+# vX.Y.Z tag, through PyPI trusted publishing (OIDC): no credential,
+# secret or token is stored anywhere, and no automation can publish -
+# a release is a human act (ADR-0018, superseding the ADR-0009
+# template clause). No pull_request trigger: a branch never publishes.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: build and publish saucisson-gabarit to PyPI
+    runs-on: ubuntu-latest
+    permissions:
+      # The minimum for trusted publishing: the OIDC token, nothing else.
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: The tag is a semver release tag
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          echo "$tag" | grep --extended-regexp --quiet '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            || { echo "Not a vX.Y.Z tag: $tag"; exit 1; }
+
+      - name: Install uv and pin Python 3.15
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.15"
+
+      - name: Build the wheel and the sdist
+        run: uv build --package saucisson-gabarit
+
+      - name: Publish to PyPI through trusted publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
