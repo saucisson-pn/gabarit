@@ -12,7 +12,7 @@ reasons so silence never masquerades as green.
 The environments are python, react and rust. An instance declares
 any subset, and may declare several (a rust domain behind a react
 front, for example). Flavors live under `tools/gates/<env>/`;
-python gates run through the existing `scripts/` drivers unless a
+python gates run through the existing `gabarit` drivers unless a
 reason exists to split them.
 
 ## Catalog
