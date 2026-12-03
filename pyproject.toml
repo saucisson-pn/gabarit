@@ -196,10 +196,14 @@ layers = [
 # pytest and coverage (ADR-0004): 90% minimum, no silent skips.
 # ---------------------------------------------------------------------------
 [tool.pytest.ini_options]
-# scripts/ is collected too: a script's tests live in scripts/tests/
-# (ADR-0001) and run in the same gate as the tools' tests - a test the
-# runner never collects is theater.
-testpaths = ["tools/notify/tests", "scripts"]
+# The package's tests live in tools/gabarit/tests/ (ADR-0018) and run in
+# the same gate as the tools' tests; scripts/ stays collected while the
+# move completes - a test the runner never collects is theater.
+testpaths = [
+    "tools/notify/tests",
+    "tools/gabarit/tests",
+    "scripts",
+]
 addopts = "--strict-markers --cov=notify --cov-branch --cov-report=term-missing --cov-fail-under=90"
 markers = [
     "integration: exercises adapter boundaries through injected fakes (http, filesystem).",

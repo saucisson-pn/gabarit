@@ -68,6 +68,7 @@ FAST_FRONT_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "tools/notify/src",
             "tools/notify/tests",
             "tools/gabarit/src",
+            "tools/gabarit/tests",
             "scripts",
         ),
     ),

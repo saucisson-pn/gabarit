@@ -54,7 +54,7 @@ jobs:
         run: uv run ruff format --check .
 
       - name: mypy strict
-        run: uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src scripts
+        run: uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests scripts
 
       - name: import-linter onion contract
         run: uv run lint-imports
