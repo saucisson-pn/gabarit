@@ -1,15 +1,13 @@
 """Tests of the shared driver plumbing (ADR-0001)."""
 
-from __future__ import annotations
-
 from typing import TYPE_CHECKING
+
+import pytest
 
 from gabarit._shared import resolve_repository_root
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 
 def test_the_root_is_the_nearest_enclosing_checkout(tmp_path: Path) -> None:
@@ -32,3 +30,9 @@ def test_the_root_defaults_to_the_current_working_directory(
     """No argument: the invocation directory is the process cwd."""
     monkeypatch.chdir(tmp_path)
     assert resolve_repository_root() == tmp_path.resolve()
+
+
+def test_the_invocation_directory_is_keyword_only(tmp_path: Path) -> None:
+    """A positional call is a TypeError; the keyword-only rule is pinned."""
+    with pytest.raises(TypeError):
+        resolve_repository_root(tmp_path)  # type: ignore[call-arg]
