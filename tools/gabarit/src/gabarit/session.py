@@ -43,7 +43,13 @@ REVIEWER_MODEL_VARIABLE = "REVIEWER_MODEL"
 REVIEWER_MAX_TOKENS_VARIABLE = "REVIEWER_MAX_TOKENS"
 SESSION_TIME_LIMIT_VARIABLE = "REVIEWER_TIME_LIMIT_SECONDS"
 DEFAULT_SESSION_TIME_LIMIT_SECONDS = 1800
-MAXIMUM_SESSION_TURNS = 8
+# A session must be able to read its whole bundle before judging: a
+# Size-Exception commit (engineering-rules R8) can carry a multi-
+# thousand-line diff, and paging a ~14k-line bundle in 2000-line reads
+# alone costs more turns than 8, so the session would die at the turn
+# limit without ever answering. The budget bounds session cost, not the
+# verdict: findings and severities are unchanged.
+MAXIMUM_SESSION_TURNS = 32
 
 BUNDLE_FILE_NAME = "bundle.md"
 SYSTEM_PROMPT_FILE_NAME = "system-prompt.md"
