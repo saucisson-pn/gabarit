@@ -27,9 +27,24 @@ if TYPE_CHECKING:
 ENVIRONMENT_FILE_NAME = ".env"
 CLAIM_LABEL_NAME = "night-claimed"
 
-# The package lives four levels below the repository root
-# (tools/gabarit/src/gabarit); four parents climb back to it.
-REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
+
+def resolve_repository_root(invocation_directory: Path | None = None) -> Path:
+    """Return the working repository root from the invocation directory.
+
+    The package can be installed (ADR-0018): its own ``__file__`` then
+    lives inside site-packages, not inside a repository, so the root is
+    the nearest enclosing git checkout of the invocation directory, or
+    the invocation directory itself when none encloses it.
+    """
+    start = invocation_directory if invocation_directory is not None else Path.cwd()
+    resolved = start.resolve()
+    for candidate in (resolved, *resolved.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return resolved
+
+
+REPOSITORY_ROOT = resolve_repository_root()
 
 ROUTING_TABLE_PATH = REPOSITORY_ROOT / ".vibe" / "routing.toml"
 
