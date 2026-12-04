@@ -20,7 +20,7 @@ operand is allowed, ``AND`` multiplies and requires every operand,
 """
 
 import importlib.metadata
-from pathlib import Path
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from gabarit._shared import (
@@ -30,6 +30,8 @@ from gabarit._shared import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     import argparse
 
 ALLOWLIST_PATH = REPOSITORY_ROOT / "license-allowlist.txt"
@@ -50,21 +52,31 @@ CLASSIFIER_TO_SPDX = {
 }
 
 
-def load_allowed_licenses(path: Path = ALLOWLIST_PATH) -> frozenset[str]:
+def load_allowed_licenses(path: Path | None = None) -> frozenset[str]:
     """Read the shared allowlist file.
 
     Format (docs/gates.md): bare SPDX identifiers, one per line,
     sorted; comment lines start with #, blank lines are ignored.
+    The default resolves at call time, never at import.
     """
+    resolved_path = ALLOWLIST_PATH if path is None else path
     allowed = set()
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
+    for line in resolved_path.read_text(encoding="utf-8").splitlines():
         entry = line.split("#", 1)[0].strip()
         if entry:
             allowed.add(entry.casefold())
     return frozenset(allowed)
 
 
-ALLOWED_LICENSES = load_allowed_licenses()
+@lru_cache(maxsize=1)
+def allowed_licenses() -> frozenset[str]:
+    """Load the allowlist once, on first use.
+
+    Importing this module must stay free of repository reads: an
+    installed package can be imported outside any checkout (ADR-0018),
+    and the file is read only when the gate runs.
+    """
+    return load_allowed_licenses()
 
 
 def split_outside_parentheses(text: str, separator: str) -> list[str] | None:
@@ -109,7 +121,7 @@ def expression_is_allowed(expression: str) -> bool:
     with_position = cleaned.find(" WITH ")
     if with_position != -1:
         cleaned = cleaned[:with_position].strip()
-    return cleaned.casefold() in ALLOWED_LICENSES
+    return cleaned.casefold() in allowed_licenses()
 
 
 def license_violation(
@@ -132,13 +144,13 @@ def license_violation(
         normalized = [
             CLASSIFIER_TO_SPDX.get(name.casefold(), name.casefold()) for name in license_classifiers
         ]
-        if any(name in ALLOWED_LICENSES for name in normalized):
+        if any(name in allowed_licenses() for name in normalized):
             return None
         return "; ".join(license_classifiers)
     if legacy_license:
         candidate = legacy_license.casefold()
         candidate = CLASSIFIER_TO_SPDX.get(candidate, candidate)
-        return None if candidate in ALLOWED_LICENSES else legacy_license
+        return None if candidate in allowed_licenses() else legacy_license
     return "no license metadata at all"
 
 
