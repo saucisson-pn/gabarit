@@ -3,11 +3,13 @@
 # (ADR-0006) and never loads this file; this profile is for a human-run
 # review session in the repository, where it mechanically enforces the
 # reviewer contract: counterexamples only, never an edit, never a merge.
+# The read-only enforcement lives in disabled_tools below and in the
+# bash approval: the runtime ignores a `safety` key here, so the profile
+# does not set one.
 
 agent_type = "agent"
 display_name = "Reviewer"
 description = "Read-only reviewer: seeks counterexamples, never edits code, never merges."
-safety = "safe"
 active_model = "large"
 disabled_tools = ["edit", "write_file"]
 
