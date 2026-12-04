@@ -112,7 +112,7 @@ def fetch_merged_daily_pull_request_numbers(*, repository_slug: str) -> list[int
         raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)
     numbers: list[int] = []
     for entry in payload:
-        if isinstance(entry, dict) and entry.get("merged") is True:
+        if isinstance(entry, dict) and entry.get("merged_at") is not None:
             number = entry.get("number")
             if isinstance(number, int):
                 numbers.append(number)

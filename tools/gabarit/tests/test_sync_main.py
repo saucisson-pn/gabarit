@@ -267,3 +267,15 @@ def test_run_pushes_only_on_the_explicit_order(monkeypatch: pytest.MonkeyPatch) 
     exit_code = sync_main.run(arguments=_sync_arguments(merge=True))
     assert exit_code == EXIT_CODE_SUCCESS
     assert pushed == ["daily456"]
+
+
+def test_merged_daily_pull_requests_are_detected_by_merged_at(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pulls list payload carries merged_at, not a merged flag."""
+    payload = [
+        {"number": 41, "merged_at": "2026-12-04T00:00:00Z"},
+        {"number": 42, "merged_at": None},
+    ]
+    monkeypatch.setattr(sync_main, "run_gh_json", lambda *, arguments: payload)
+    assert sync_main.fetch_merged_daily_pull_request_numbers(repository_slug="o/r") == [41]
