@@ -10,6 +10,8 @@ from gabarit._shared import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     import pytest
 
 
@@ -110,7 +112,7 @@ def test_load_allowed_licenses_reads_the_shared_file() -> None:
     allowed = license_gate.load_allowed_licenses()
     assert "mit" in allowed
     assert "gpl-3.0-only" not in allowed
-    assert allowed == license_gate.ALLOWED_LICENSES
+    assert allowed == license_gate.allowed_licenses()
 
 
 def test_classifier_names_normalize_to_spdx_before_matching() -> None:
@@ -139,3 +141,17 @@ def test_run_succeeds_when_every_distribution_is_listed(monkeypatch: pytest.Monk
     """No offender: success."""
     monkeypatch.setattr(license_gate, "scan_offenders", lambda: [])
     assert license_gate.run(arguments=argparse.Namespace()) == EXIT_CODE_SUCCESS
+
+
+def test_the_allowlist_loads_once_on_first_use(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The file is read on first use and cached; imports stay read-free."""
+    allowlist = tmp_path / "license-allowlist.txt"
+    allowlist.write_text("mit\n", encoding="utf-8")
+    license_gate.allowed_licenses.cache_clear()
+    monkeypatch.setattr(license_gate, "ALLOWLIST_PATH", allowlist)
+    assert license_gate.allowed_licenses() == frozenset({"mit"})
+    allowlist.write_text("apache-2.0\n", encoding="utf-8")
+    assert license_gate.allowed_licenses() == frozenset({"mit"})
+    license_gate.allowed_licenses.cache_clear()
