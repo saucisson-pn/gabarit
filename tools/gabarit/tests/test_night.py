@@ -1,5 +1,7 @@
 """Pin the session command, the cost trace, and the label-driven model routing."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -9,6 +11,7 @@ from gabarit._shared import ModelProfile, item_label_names, section_string_list
 from gabarit.night import (
     SESSION_EXPORT_FILE_NAME,
     SESSION_OUTPUT_FORMAT,
+    NightJournal,
     build_session_command,
     dependency_skip_reason,
     extend_command_with_route,
@@ -314,3 +317,15 @@ def test_profile_strength_is_conservative_for_unknown_names() -> None:
     assert profile_strength(profile_name="mechanical") == 0
     assert profile_strength(profile_name="core") == 2
     assert profile_strength(profile_name="flagship") == 2
+
+
+def test_the_heartbeat_beats_on_stdout_and_in_the_trace(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A live heartbeat line reaches the terminal and the verbose trace."""
+    journal = NightJournal(log_file=tmp_path / "day-loop.log")
+    journal.beat(line="item 7: still running, 60s elapsed (budget 600s)", text="item 7: beat")
+    captured = capsys.readouterr()
+    assert captured.out == "item 7: still running, 60s elapsed (budget 600s)\n"
+    assert journal.summary_lines == []
+    assert "item 7: beat" in (tmp_path / "day-loop.log").read_text(encoding="utf-8")

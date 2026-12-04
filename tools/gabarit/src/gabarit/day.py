@@ -999,7 +999,7 @@ def run(*, arguments: argparse.Namespace) -> int:
         return EXIT_CODE_PROTOCOL_FAILURE
     repository_slug = resolve_repository_slug()
     journal = NightJournal(log_file=resolve_day_log_file_path())
-    print(f"Verbose trace: {journal.log_file}")
+    print(f"Verbose trace: {journal.log_file} (follow it with: tail -f {journal.log_file})")
     control_issue_number = resolve_control_issue_number(repository_slug=repository_slug)
     if control_issue_number is None:
         return EXIT_CODE_PROTOCOL_FAILURE

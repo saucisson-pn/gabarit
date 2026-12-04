@@ -1176,7 +1176,12 @@ def run_developer_session(
                 break
             if time.monotonic() >= next_heartbeat_at:
                 elapsed_seconds = int(time.monotonic() - started_at)
-                journal.log(
+                journal.beat(
+                    line=(
+                        f"{session_label}: still running,"
+                        f" {elapsed_seconds}s elapsed"
+                        f" (budget {session_time_limit_seconds}s)"
+                    ),
                     text=(
                         f"{session_label}: still running, {elapsed_seconds}s elapsed"
                         f" (budget {session_time_limit_seconds}s)"
@@ -1228,6 +1233,16 @@ class NightJournal:
     def record(self, *, line: str, text: str) -> None:
         """Add a stdout summary line and its verbose counterpart."""
         self.summary_lines.append(line)
+        self.log(text=text)
+
+    def beat(self, *, line: str, text: str) -> None:
+        """Print one live stdout line now, plus its verbose counterpart.
+
+        The heartbeat uses this: a human watching the terminal sees the
+        session is alive and for how long, without opening the trace.
+        One line per heartbeat interval at most; not a summary line.
+        """
+        print(line, flush=True)
         self.log(text=text)
 
 
