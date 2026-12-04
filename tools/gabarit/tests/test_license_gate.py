@@ -1,6 +1,10 @@
 """Tests for the license gate gabarit/license_gate.py (ADR-0008 N2)."""
 
+from __future__ import annotations
+
 import argparse
+import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 from gabarit import license_gate
@@ -155,3 +159,21 @@ def test_the_allowlist_loads_once_on_first_use(
     allowlist.write_text("apache-2.0\n", encoding="utf-8")
     assert license_gate.allowed_licenses() == frozenset({"mit"})
     license_gate.allowed_licenses.cache_clear()
+
+
+def test_importing_the_module_never_reads_the_allowlist(tmp_path: Path) -> None:
+    """Issue #99 regression: an installed wheel imports outside any checkout.
+
+    The allowlist is read at call time, not import time, so importing
+    the module from a directory with no license-allowlist.txt and no
+    enclosing .git must succeed - the exact condition that crashed
+    the installed console script.
+    """
+    completed_process = subprocess.run(
+        [sys.executable, "-c", "import gabarit.license_gate"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed_process.returncode == 0, completed_process.stderr

@@ -28,7 +28,7 @@ ENVIRONMENT_FILE_NAME = ".env"
 CLAIM_LABEL_NAME = "night-claimed"
 
 
-def resolve_repository_root(invocation_directory: Path | None = None) -> Path:
+def resolve_repository_root(*, invocation_directory: Path | None = None) -> Path:
     """Return the working repository root from the invocation directory.
 
     The package can be installed (ADR-0018): its own ``__file__`` then
