@@ -41,11 +41,14 @@ jobs:
       - name: Sync the locked environment
         run: uv sync --locked
 
+      - name: Build the package (wheel and sdist, ADR-0018)
+        run: uv build --package saucisson-gabarit
+
       - name: english-only front
-        run: uv run python -m gabarit english-only
+        run: uv run gabarit english-only
 
       - name: ADR sequence gate
-        run: uv run python -m gabarit adr-sequence
+        run: uv run gabarit adr-sequence
 
       - name: Ruff lint
         run: uv run ruff check .
@@ -102,4 +105,4 @@ jobs:
         run: uv sync --locked
 
       - name: License gate of the locked graph
-        run: uv run python -m gabarit license-gate
+        run: uv run gabarit license-gate

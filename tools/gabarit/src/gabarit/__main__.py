@@ -1,4 +1,4 @@
-"""Command-line entry point: ``python -m gabarit <command>`` (ADR-0001).
+"""Command-line entry point: the console command ``gabarit <command>`` (ADR-0001, ADR-0018).
 
 Make stays THE agent surface: every subcommand below matches a make
 target one-to-one (ADR-0001). This dispatcher only wires the
@@ -73,5 +73,10 @@ def main(*, command_line_arguments: Sequence[str]) -> int:
     return runner(arguments=arguments)
 
 
-if __name__ == "__main__":
+def cli() -> None:
+    """Console script entry point (``[project.scripts] gabarit``)."""
     sys.exit(main(command_line_arguments=sys.argv[1:]))
+
+
+if __name__ == "__main__":
+    cli()

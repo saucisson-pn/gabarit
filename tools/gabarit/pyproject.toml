@@ -7,6 +7,9 @@ authors = [{ name = "Alban Linard" }]
 requires-python = ">=3.15"
 dependencies = []
 
+[project.scripts]
+gabarit = "gabarit.__main__:cli"
+
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
