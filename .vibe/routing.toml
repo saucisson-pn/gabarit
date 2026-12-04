@@ -13,8 +13,10 @@ model = "large"
 thinking = "medium"
 
 [profiles.mechanical]
+# "none", not "low": mistral-small-latest accepts no reasoning effort
+# between none and high - "low" crashes the session at start.
 model = "small"
-thinking = "low"
+thinking = "none"
 
 [night]
 # Hard labels force the hard profile: a one-way floor, never downgraded.
