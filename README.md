@@ -79,7 +79,13 @@ architecture and style rules (ADR-0001).
    read-only or not at all: `/etc/wsl.conf` → `[automount]`.
 2. `uv sync` - the environment comes from the committed `uv.lock`
    (ADR-0001). To change it: `uv lock`, then commit the updated
-   lockfile.
+   lockfile. The instance pins `saucisson-gabarit` in its committed
+   lockfile (ADR-0018): the drivers are a dependency, never a copied
+   directory - an instance never carries a copy of the drivers.
+3. The drivers answer at `uv run gabarit <subcommand>` and at the
+   make targets, which are thin sugar over that command (issue #78).
+   Smoke path: `uv sync --locked`, `make check`, `uv run gabarit
+   --help`.
 3. At the first Vibe Code session, review `.vibe/config.toml` and
    **trust the folder** - the runtime permissions profile is then
    loaded (ADR-0006). Keep the CLI current before widening it.
@@ -110,6 +116,20 @@ architecture and style rules (ADR-0001).
    review and night drivers speak to GitHub through it, with no
    token of their own. `REVIEWER_MODEL` and `REVIEWER_MAX_TOKENS` in
    `.env` tune the session.
+
+## Migrating an existing instance to the pinned package
+
+The four existing derived repositories each carry a copied, drifting
+`scripts/` directory. The migration is one issue per instance:
+
+1. Remove the copied drivers from the instance.
+2. Add the pinned dependency: `uv add saucisson-gabarit==X.Y.Z`, commit
+   the lockfile change.
+3. Run the protocol gates (`make check`, `make verify-protection`)
+   and re-point the instance's automation at `uv run gabarit
+   <subcommand>`.
+4. From there Dependabot owns the bumps (ADR-0013): template fixes
+   arrive as ordinary version bumps in the instance's queue.
 
 ## Releasing the drivers package
 
