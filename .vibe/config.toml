@@ -17,6 +17,10 @@ allowlist = [
     "diff",
     "dirname",
     "docker build",
+    # The verification stack of a plan's adapter items (compose files
+    # carry their own local-only credentials): a permission rule, not
+    # classifier judgment (issue #123).
+    "docker compose",
     "docker images",
     "docker inspect",
     "docker logs",
