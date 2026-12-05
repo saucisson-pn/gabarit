@@ -57,6 +57,7 @@ from gabarit.day import (
 )
 from gabarit.night import (
     NightJournal,
+    read_flag_setting,
     read_integer_setting,
 )
 
@@ -72,6 +73,16 @@ DAY_POOL_COMMAND = "day-pool"
 NIGHT_POOL_COMMAND = "night-pool"
 DAY_TARGET_NAME = "day"
 NIGHT_TARGET_NAME = "night"
+# ADR-0020 (draft): the pool ships behind this flag, default OFF
+# (engineering-rules N1) until the draft ADR is accepted.
+POOL_VARIABLE = "GABARIT_POOL"
+
+
+def pool_enabled() -> bool:
+    """The flag gate of the instance pool (ADR-0020, draft)."""
+    return read_flag_setting(variable_name=POOL_VARIABLE)
+
+
 DAY_TARGET_PATTERN = re.compile(r"^day:", re.MULTILINE)
 NIGHT_TARGET_PATTERN = re.compile(r"^night:", re.MULTILINE)
 MAKEFILE_NAME = "Makefile"
@@ -238,8 +249,22 @@ def run_night_pool(*, parent: Path, journal: NightJournal) -> int:
     return EXIT_CODE_SUCCESS
 
 
+def refuse_when_disabled() -> bool:
+    """True (and a printed refusal) when the pool flag is OFF."""
+    if pool_enabled():
+        return False
+    print(
+        f"Error: the instance pool is behind {POOL_VARIABLE} (ADR-0020 draft),"
+        " default OFF - set it explicitly to run it.",
+        file=sys.stderr,
+    )
+    return True
+
+
 def run(*, arguments: argparse.Namespace) -> int:
     """Entry point for ``day-pool``: one agent, every instance, until Ctrl-C."""
+    if refuse_when_disabled():
+        return EXIT_CODE_PROTOCOL_FAILURE
     journal = NightJournal(log_file=resolve_pool_log_file_path())
     print(f"Verbose trace: {journal.log_file}")
     return run_day_pool(parent=arguments.parent, journal=journal)
@@ -247,6 +272,8 @@ def run(*, arguments: argparse.Namespace) -> int:
 
 def run_night(*, arguments: argparse.Namespace) -> int:
     """Entry point for ``night-pool``: every instance's night, in sequence."""
+    if refuse_when_disabled():
+        return EXIT_CODE_PROTOCOL_FAILURE
     journal = NightJournal(log_file=resolve_pool_log_file_path())
     print(f"Verbose trace: {journal.log_file}")
     return run_night_pool(parent=arguments.parent, journal=journal)

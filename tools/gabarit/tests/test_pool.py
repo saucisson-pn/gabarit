@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import subprocess
 import time
 from datetime import datetime
@@ -169,6 +170,25 @@ def test_day_pool_counts_worked_references_per_instance(
     exit_code = pool.run_day_pool(parent=tmp_path, journal=journal)
     assert exit_code == EXIT_CODE_SUCCESS
     assert return_codes == []
+    log_text = (tmp_path / "pool.log").read_text(encoding="utf-8")
+    assert "alpha: day pass worked one reference" in log_text
+
+
+def test_pool_commands_refuse_when_the_flag_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-0020 draft ships behind GABARIT_POOL, default OFF (engineering-rules N1)."""
+    monkeypatch.delenv(pool.POOL_VARIABLE, raising=False)
+
+    def forbidden_rotation(**_kwargs: object) -> int:
+        raise AssertionError("must refuse before rotating")
+
+    monkeypatch.setattr(pool, "run_day_pool", forbidden_rotation)
+    arguments = argparse.Namespace(parent=tmp_path)
+    assert pool.run(arguments=arguments) == EXIT_CODE_PROTOCOL_FAILURE
+    monkeypatch.setenv(pool.POOL_VARIABLE, "1")
+    monkeypatch.setattr(pool, "run_day_pool", lambda **_kwargs: EXIT_CODE_SUCCESS)
+    assert pool.run(arguments=arguments) == EXIT_CODE_SUCCESS
 
 
 def test_day_pool_fails_closed_without_instances(
