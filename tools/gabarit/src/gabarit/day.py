@@ -12,7 +12,10 @@ on) and reads its comments as the directive file:
 - an authorized author references an item with ``#N`` (an issue or a
   pull request - the payload decides, not the syntax). Comment order
   is the priority: the first reference not yet consumed wins, and one
-  reference buys exactly one session, whatever the verdict;
+  reference buys exactly one session, whatever the verdict - one
+  flag-gated exception, default off: a session that dies of a
+  provider-side failure is retried once (``GABARIT_INFRA_RETRY``,
+  ADR-0019 draft, issue #118);
 - a reference is consumed once per comment: referencing an item again
   in a NEW comment re-queues it - the retry stays a human act;
 - ``stop`` alone on one line, in an authorized comment posted after
@@ -81,6 +84,8 @@ from gabarit.night import (
     DEFAULT_SESSION_HEARTBEAT_SECONDS,
     DEFAULT_SESSION_TIME_LIMIT_SECONDS,
     DEVELOPER_CLI_COMMAND,
+    INFRA_RETRY_VARIABLE,
+    MAXIMUM_INFRASTRUCTURE_RETRIES,
     NIGHT_HEARTBEAT_VARIABLE,
     NIGHT_MAX_TURNS_VARIABLE,
     RUN_DIRECTORY_FORMAT,
@@ -93,10 +98,13 @@ from gabarit.night import (
     fetch_issue,
     fetch_item_comments,
     format_duration,
+    infrastructure_retry_enabled,
+    is_infrastructure_failure,
     item_has_claim_label,
     parse_backing_issue_number,
     post_cost_comment,
     read_integer_setting,
+    render_attempt_line,
     render_cost_comment,
     render_cost_summary,
     render_issue_section,
@@ -121,6 +129,7 @@ DEFAULT_DAY_LOG_FILE_NAME = ".day/day-loop.log"
 DAY_STATE_DIRECTORY_NAME = ".day"
 PROMPTS_DIRECTORY_NAME = f"{DAY_STATE_DIRECTORY_NAME}/sessions"
 CONSUMED_STATE_FILE_NAME = "consumed-references.json"
+RETRIED_STATE_FILE_NAME = "retried-references.json"
 HTTP_NOT_FOUND_MARKER = "HTTP 404"
 PROMPT_TEMPLATE_PATH = ".vibe/prompts/day-item.md"
 ITEM_PLACEHOLDER = "{{item}}"
@@ -482,8 +491,8 @@ def next_pending_reference(
     return None
 
 
-def load_consumed_references(*, state_path: Path) -> set[tuple[int, int]]:
-    """Load the consumed (comment, item) pairs; unreadable starts empty.
+def load_reference_pairs(*, state_path: Path) -> set[tuple[int, int]]:
+    """Load persisted (comment, item) pairs; unreadable starts empty.
 
     A lost state is reported, not hidden: without it a restart replays
     every reference ever posted on the control issue.
@@ -493,7 +502,7 @@ def load_consumed_references(*, state_path: Path) -> set[tuple[int, int]]:
     try:
         payload: object = json.loads(state_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as state_error:
-        print(f"Warning: the consumed-references state is unreadable ({state_error}).")
+        print(f"Warning: the reference state {state_path.name} is unreadable ({state_error}).")
         return set()
     pairs: set[tuple[int, int]] = set()
     if isinstance(payload, list):
@@ -505,14 +514,34 @@ def load_consumed_references(*, state_path: Path) -> set[tuple[int, int]]:
     return pairs
 
 
-def save_consumed_references(*, state_path: Path, consumed: set[tuple[int, int]]) -> None:
-    """Persist the consumed pairs after every reference - restarts do not replay."""
+def save_reference_pairs(*, state_path: Path, pairs: set[tuple[int, int]]) -> None:
+    """Persist the pairs after every reference - restarts do not replay."""
     entries = [
         {"comment_id": comment_id, "item_number": item_number}
-        for comment_id, item_number in sorted(consumed)
+        for comment_id, item_number in sorted(pairs)
     ]
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+
+
+def load_consumed_references(*, state_path: Path) -> set[tuple[int, int]]:
+    """Load the consumed (comment, item) pairs."""
+    return load_reference_pairs(state_path=state_path)
+
+
+def save_consumed_references(*, state_path: Path, consumed: set[tuple[int, int]]) -> None:
+    """Persist the consumed pairs after every reference - restarts do not replay."""
+    save_reference_pairs(state_path=state_path, pairs=consumed)
+
+
+def load_retried_references(*, state_path: Path) -> set[tuple[int, int]]:
+    """Load the references that already spent their one retry (ADR-0019 draft)."""
+    return load_reference_pairs(state_path=state_path)
+
+
+def save_retried_references(*, state_path: Path, retried: set[tuple[int, int]]) -> None:
+    """Persist the retried pairs, so the cap survives a restart."""
+    save_reference_pairs(state_path=state_path, pairs=retried)
 
 
 def fetch_referenced_item(
@@ -719,8 +748,14 @@ def render_session_verdict(
     elapsed_seconds: int,
     cost_summary: str,
     stays_claimed: bool,
+    attempts: Sequence[str] | None = None,
 ) -> str:
-    """The control-issue comment after one session; no ``#N`` syntax either."""
+    """The control-issue comment after one session; no ``#N`` syntax either.
+
+    When the reference was retried (ADR-0019 draft), ``attempts`` names
+    every session the reference bought: the infrastructure failure is
+    on the record, not hidden by the retry.
+    """
     kind = "pull request" if is_pull_request else "issue"
     lines = [
         VERDICT_HEADER,
@@ -729,6 +764,8 @@ def render_session_verdict(
         f" after {format_duration(seconds=elapsed_seconds)}.",
         f"Cost: {cost_summary}.",
     ]
+    if attempts:
+        lines.append(f"Attempts: {'; '.join(attempts)}.")
     if stays_claimed:
         lines.append(
             f"The item is still open and carries `{CLAIM_LABEL_NAME}`:"
@@ -744,10 +781,14 @@ def run_item_session(
     item: dict[str, object],
     is_pull_request: bool,
     authorized_logins: set[str],
+    attempt_number: int = 1,
 ) -> DaySessionOutcome:
     """Run one headless session on the referenced item (ADR-0015)."""
     item_number = reference.item_number
-    prompt_path = context.prompt_directory / f"item-{item_number}-{reference.comment_id}.md"
+    prompt_path = (
+        context.prompt_directory
+        / f"item-{item_number}-{reference.comment_id}-attempt-{attempt_number}.md"
+    )
     template_with_authors = build_prompt(
         template=context.prompt_template,
         placeholder=AUTHORIZED_AUTHORS_PLACEHOLDER,
@@ -791,8 +832,15 @@ def work_reference(
     context: DayLoopContext,
     reference: ItemReference,
     authorized_logins: set[str],
+    retried_references: set[tuple[int, int]],
 ) -> bool:
-    """Work one pending reference; False means: parked for the next poll."""
+    """Work one pending reference; False means: parked for the next poll.
+
+    With the ADR-0019 (draft) flag on, a reference whose session died
+    of a provider-side failure is re-queued once - capped at
+    MAXIMUM_INFRASTRUCTURE_RETRIES per reference, the pair recorded in
+    ``retried_references`` - and the verdict names every attempt.
+    """
     item_number = reference.item_number
     absent, item = fetch_referenced_item(
         repository_slug=context.repository_slug,
@@ -858,6 +906,54 @@ def work_reference(
         is_pull_request=is_pull_request,
         authorized_logins=authorized_logins,
     )
+    export_directory = resolve_export_directory(prompt_path=outcome.prompt_path)
+    attempts = [
+        render_attempt_line(
+            attempt_number=1,
+            exit_code=outcome.exit_code,
+            elapsed_seconds=outcome.elapsed_seconds,
+            export_payload=outcome.export_payload,
+            export_directory=export_directory,
+        )
+    ]
+    reference_pair = (reference.comment_id, reference.item_number)
+    if (
+        infrastructure_retry_enabled()
+        and reference_pair not in retried_references
+        and is_infrastructure_failure(
+            exit_code=outcome.exit_code, export_payload=outcome.export_payload
+        )
+    ):
+        retried_references.add(reference_pair)
+        context.journal.record(
+            line=(
+                f"Item {item_number}: infrastructure failure on attempt 1"
+                f" - re-queued once (flag {INFRA_RETRY_VARIABLE}=on, ADR-0019 draft)"
+            ),
+            text=(
+                f"item {item_number}: attempt 1 was an infrastructure failure"
+                f" ({attempts[0]}); cap {MAXIMUM_INFRASTRUCTURE_RETRIES} retry per reference"
+            ),
+        )
+        session_started_at = datetime.now(UTC).isoformat()
+        outcome = run_item_session(
+            context=context,
+            reference=reference,
+            item=item,
+            is_pull_request=is_pull_request,
+            authorized_logins=authorized_logins,
+            attempt_number=2,
+        )
+        export_directory = resolve_export_directory(prompt_path=outcome.prompt_path)
+        attempts.append(
+            render_attempt_line(
+                attempt_number=2,
+                exit_code=outcome.exit_code,
+                elapsed_seconds=outcome.elapsed_seconds,
+                export_payload=outcome.export_payload,
+                export_directory=export_directory,
+            )
+        )
     fresh_item = fetch_issue(
         repository_slug=context.repository_slug,
         issue_number=item_number,
@@ -867,7 +963,6 @@ def work_reference(
         and fresh_item.get("state") == "open"
         and item_has_claim_label(item=fresh_item)
     )
-    export_directory = resolve_export_directory(prompt_path=outcome.prompt_path)
     cost_summary = (
         render_cost_summary(export_payload=outcome.export_payload)
         if outcome.export_payload is not None
@@ -891,7 +986,7 @@ def work_reference(
         text=(
             f"item {item_number}: session exit {outcome.exit_code}"
             f" after {format_duration(seconds=outcome.elapsed_seconds)},"
-            f" cost: {cost_summary}"
+            f" cost: {cost_summary}" + (f"; {'; '.join(attempts)}" if len(attempts) > 1 else "")
         ),
     )
     post_control_comment(
@@ -904,6 +999,7 @@ def work_reference(
             elapsed_seconds=outcome.elapsed_seconds,
             cost_summary=cost_summary,
             stays_claimed=stays_claimed,
+            attempts=attempts if len(attempts) > 1 else None,
         ),
     )
     verify_escalation_evidence(
@@ -917,6 +1013,31 @@ def work_reference(
         f"Session exited {outcome.exit_code}"
         f" after {format_duration(seconds=outcome.elapsed_seconds)}."
     )
+    return True
+
+
+def work_pending_reference(
+    *,
+    context: DayLoopContext,
+    reference: ItemReference,
+    authorized_logins: set[str],
+    consumed: set[tuple[int, int]],
+    retried: set[tuple[int, int]],
+    state_path: Path,
+    retried_state_path: Path,
+) -> bool:
+    """Work one reference; when consumed, persist consumed and retried state."""
+    worked = work_reference(
+        context=context,
+        reference=reference,
+        authorized_logins=authorized_logins,
+        retried_references=retried,
+    )
+    if not worked:
+        return False
+    save_consumed_references(state_path=state_path, consumed=consumed)
+    if retried:
+        save_retried_references(state_path=retried_state_path, retried=retried)
     return True
 
 
@@ -1017,7 +1138,9 @@ def run(*, arguments: argparse.Namespace) -> int:
     context.prompt_directory.mkdir(parents=True, exist_ok=True)
     journal.log(text=f"session prompts: {context.prompt_directory}")
     state_path = REPOSITORY_ROOT / DAY_STATE_DIRECTORY_NAME / CONSUMED_STATE_FILE_NAME
+    retried_state_path = REPOSITORY_ROOT / DAY_STATE_DIRECTORY_NAME / RETRIED_STATE_FILE_NAME
     consumed = load_consumed_references(state_path=state_path)
+    retried = load_retried_references(state_path=retried_state_path)
     references_worked = 0
     while True:
         comments = fetch_item_comments(
@@ -1063,13 +1186,16 @@ def run(*, arguments: argparse.Namespace) -> int:
             time.sleep(poll_seconds)
             continue
         consumed.add((reference.comment_id, reference.item_number))
-        worked = work_reference(
+        worked = work_pending_reference(
             context=context,
             reference=reference,
             authorized_logins=authorized_logins,
+            consumed=consumed,
+            retried=retried,
+            state_path=state_path,
+            retried_state_path=retried_state_path,
         )
         if worked:
-            save_consumed_references(state_path=state_path, consumed=consumed)
             references_worked += 1
         else:
             consumed.discard((reference.comment_id, reference.item_number))

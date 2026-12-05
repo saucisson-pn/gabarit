@@ -566,7 +566,12 @@ def test_work_reference_runs_exactly_one_session_and_posts_the_verdict(
         lambda *, repository_slug, issue_number, comment_text: cost_comments.append(comment_text),
     )
     monkeypatch.setattr(day, "verify_escalation_evidence", lambda **_kwargs: None)
-    assert day.work_reference(context=context, reference=reference, authorized_logins={"member"})
+    assert day.work_reference(
+        context=context,
+        reference=reference,
+        authorized_logins={"member"},
+        retried_references=set(),
+    )
     assert sessions == [12]
     assert len(cost_comments) == 1
     assert len(control_comments) == 1
@@ -702,3 +707,41 @@ def test_run_stops_on_the_authorized_stop_command_and_posts_the_verdict(
     assert day.run(arguments=argparse.Namespace()) == EXIT_CODE_SUCCESS
     assert len(control_comments) == 1
     assert "stopped" in control_comments[0]
+
+
+def test_session_verdict_names_every_attempt_when_retried() -> None:
+    """A retried reference's verdict names both attempts (ADR-0019 draft)."""
+    attempts = [
+        "attempt 1: exit 1 after 00:05, cost: no export.json in /tmp/x",
+        "attempt 2: exit 0 after 12:03, cost: model: test",
+    ]
+    verdict = day.render_session_verdict(
+        item_number=12,
+        is_pull_request=False,
+        exit_code=0,
+        elapsed_seconds=723,
+        cost_summary="model: test",
+        stays_claimed=False,
+        attempts=attempts,
+    )
+    assert "Attempts: attempt 1: exit 1" in verdict
+    assert "attempt 2: exit 0 after 12:03" in verdict
+    assert day.ITEM_REFERENCE_PATTERN.search(verdict) is None
+    plain = day.render_session_verdict(
+        item_number=12,
+        is_pull_request=False,
+        exit_code=0,
+        elapsed_seconds=723,
+        cost_summary="model: test",
+        stays_claimed=False,
+    )
+    assert "Attempts:" not in plain
+
+
+def test_retried_references_state_round_trips(tmp_path: Path) -> None:
+    """The one-retry cap persists across restarts (ADR-0019 draft)."""
+    state_path = tmp_path / ".day" / "retried-references.json"
+    retried = {(9, 21)}
+    day.save_retried_references(state_path=state_path, retried=retried)
+    assert day.load_retried_references(state_path=state_path) == retried
+    assert day.load_retried_references(state_path=tmp_path / "absent.json") == set()
