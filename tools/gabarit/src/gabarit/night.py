@@ -37,7 +37,10 @@ the protocol.
 The loop itself is honest glue: it fetches the issues and the
 recoverable pull requests, applies the triage gate, renders the
 versioned prompt, runs the session, records the exit code, and moves
-on. The verdicts live in the repository (``docs/worklog/``, the pull
+on. With ``GABARIT_INFRA_RETRY`` on (ADR-0019 draft, default off), an
+explicit-directive issue whose session died of a provider-side failure
+is re-queued once per run, and the verdict names every attempt (issue
+#118). The verdicts live in the repository (``docs/worklog/``, the pull
 requests, the issues) for the morning audit.
 
 Output has two channels (ADR-0007): stdout is the short, readable
@@ -117,6 +120,13 @@ NIGHT_MAXIMUM_SESSIONS_VARIABLE = "NIGHT_MAX_SESSIONS"
 NIGHT_CANDIDATES_VARIABLE = "NIGHT_CANDIDATES"
 NIGHT_LOG_FILE_VARIABLE = "NIGHT_LOG_FILE"
 NIGHT_HEARTBEAT_VARIABLE = "NIGHT_HEARTBEAT_SECONDS"
+# ADR-0019 (draft): one automatic retry of a session that died of a
+# provider-side failure (issue #118). Behind this flag, default OFF
+# (engineering-rules N1) until the draft ADR is accepted.
+INFRA_RETRY_VARIABLE = "GABARIT_INFRA_RETRY"
+STOP_REASON_INFRASTRUCTURE_FAILURE = "infrastructure_failure"
+STOP_REASON_KEYS = ("stop_reason", "stop", "outcome")
+MAXIMUM_INFRASTRUCTURE_RETRIES = 1
 DEFAULT_NIGHT_LOG_FILE_NAME = ".night/night-loop.log"
 LOG_TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
 DEFAULT_MAXIMUM_SESSION_TURNS = 100
@@ -207,6 +217,45 @@ def read_integer_setting(*, variable_name: str, default_value: int) -> int:
             file=sys.stderr,
         )
         raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE) from None
+
+
+def read_flag_setting(*, variable_name: str) -> bool:
+    """Read a boolean environment flag; absent or unrecognized is OFF.
+
+    Fail-closed by construction: only an explicit truthy value turns a
+    flag on, so a typo never silently enables a protocol change.
+    """
+    raw_value = os.environ.get(variable_name, "").strip().lower()
+    return raw_value in {"1", "true", "yes", "on"}
+
+
+def infrastructure_retry_enabled() -> bool:
+    """The flag gate of the infrastructure retry (ADR-0019, draft)."""
+    return read_flag_setting(variable_name=INFRA_RETRY_VARIABLE)
+
+
+def export_stop_reason(*, export_payload: dict[str, object]) -> str | None:
+    """The export's stop reason value, read from the known scalar keys."""
+    for key in STOP_REASON_KEYS:
+        value = export_payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def is_infrastructure_failure(*, exit_code: int, export_payload: dict[str, object] | None) -> bool:
+    """True when the session died of a provider-side failure (issue #118).
+
+    Either the cost export names ``infrastructure_failure`` as its stop
+    reason, or the session exited nonzero without writing any export at
+    all - a mid-flight crash leaves none. A session that produced an
+    export carries a verdict, even a red one: that is work, never an
+    infrastructure failure.
+    """
+    if export_payload is not None:
+        stop_reason = export_stop_reason(export_payload=export_payload)
+        return stop_reason == STOP_REASON_INFRASTRUCTURE_FAILURE
+    return exit_code != EXIT_CODE_SUCCESS
 
 
 def fetch_issue(
@@ -1047,7 +1096,7 @@ def _summary_cost(*, export_payload: dict[str, object]) -> str | None:
 
 
 def _summary_stop_reason(*, export_payload: dict[str, object]) -> str | None:
-    for key in ("stop_reason", "stop", "outcome"):
+    for key in STOP_REASON_KEYS:
         value = export_payload.get(key)
         if isinstance(value, str):
             return f"stop reason ({key}): {value}"
@@ -1105,6 +1154,31 @@ def render_cost_comment(*, summary_text: str, export_directory: Path) -> str:
         " indicative (computed from the configured model prices)."
         " The full export is kept (uncommitted, ADR-0007 trace) at"
         f" `{export_directory / SESSION_EXPORT_FILE_NAME}`."
+    )
+
+
+def render_attempt_line(
+    *,
+    attempt_number: int,
+    exit_code: int,
+    elapsed_seconds: int,
+    export_payload: dict[str, object] | None,
+    export_directory: Path,
+) -> str:
+    """One session attempt as a single named line, for the verdict.
+
+    When a reference is retried (ADR-0019 draft), the verdict names
+    every attempt - the failure is on the record, not hidden by the
+    retry.
+    """
+    cost_summary = (
+        render_cost_summary(export_payload=export_payload)
+        if export_payload is not None
+        else f"no {SESSION_EXPORT_FILE_NAME} in {export_directory}"
+    )
+    return (
+        f"attempt {attempt_number}: exit {exit_code}"
+        f" after {format_duration(seconds=elapsed_seconds)}, cost: {cost_summary}"
     )
 
 
@@ -1327,7 +1401,14 @@ def run_explicit_directive(
     journal: NightJournal,
     routing_table: dict[str, object] | None,
 ) -> None:
-    """Explicit mode: one session per issue of the human's list."""
+    """Explicit mode: one session per issue of the human's list.
+
+    With the ADR-0019 (draft) flag on, an issue whose session died of
+    a provider-side failure is re-queued once, capped at
+    MAXIMUM_INFRASTRUCTURE_RETRIES per issue per run; the verdict names
+    every attempt.
+    """
+    retried_issues: set[int] = set()
     for issue_number in issue_numbers:
         print(f"\n=== Issue #{issue_number} ===")
         journal.log(text=f"explicit session: issue #{issue_number}")
@@ -1399,6 +1480,15 @@ def run_explicit_directive(
         )
         journal.log(text=f"issue #{issue_number}: {claim_outcome}")
         export_directory = resolve_export_directory(prompt_path=prompt_path)
+        attempts = [
+            render_attempt_line(
+                attempt_number=1,
+                exit_code=exit_code,
+                elapsed_seconds=elapsed_seconds,
+                export_payload=export_payload,
+                export_directory=export_directory,
+            )
+        ]
         cost_summary = (
             render_cost_summary(export_payload=export_payload)
             if export_payload is not None
@@ -1413,15 +1503,71 @@ def run_explicit_directive(
                 export_directory=export_directory,
             ),
         )
+        if (
+            infrastructure_retry_enabled()
+            and issue_number not in retried_issues
+            and is_infrastructure_failure(exit_code=exit_code, export_payload=export_payload)
+        ):
+            retried_issues.add(issue_number)
+            journal.record(
+                line=(
+                    f"Issue #{issue_number}: infrastructure failure on attempt 1"
+                    f" - re-queued once (flag {INFRA_RETRY_VARIABLE}=on, ADR-0019 draft)"
+                ),
+                text=(
+                    f"issue #{issue_number}: attempt 1 was an infrastructure failure"
+                    f" ({attempts[0]}); cap {MAXIMUM_INFRASTRUCTURE_RETRIES} retry per issue"
+                ),
+            )
+            session_started_at = datetime.now(UTC).isoformat()
+            exit_code, elapsed_seconds, export_payload = run_developer_session(
+                prompt_path=prompt_path,
+                maximum_session_turns=arguments.max_turns,
+                session_time_limit_seconds=arguments.time_limit,
+                session_label=f"issue #{issue_number} retry",
+                journal=journal,
+                heartbeat_seconds=arguments.heartbeat,
+                route=resolve_profile_for_labels(
+                    label_names=item_label_names(item=issue),
+                    routing_table=routing_table,
+                ),
+            )
+            export_directory = resolve_export_directory(prompt_path=prompt_path)
+            attempts.append(
+                render_attempt_line(
+                    attempt_number=2,
+                    exit_code=exit_code,
+                    elapsed_seconds=elapsed_seconds,
+                    export_payload=export_payload,
+                    export_directory=export_directory,
+                )
+            )
+            cost_summary = (
+                render_cost_summary(export_payload=export_payload)
+                if export_payload is not None
+                else f"no {SESSION_EXPORT_FILE_NAME} in {export_directory}"
+            )
+            journal.log(text=f"issue #{issue_number}: retry cost: {cost_summary}")
+            post_cost_comment(
+                repository_slug=repository_slug,
+                issue_number=issue_number,
+                comment_text=render_cost_comment(
+                    summary_text=cost_summary,
+                    export_directory=export_directory,
+                ),
+            )
         print(f"Session exited {exit_code} after {format_duration(seconds=elapsed_seconds)}.")
+        attempts_note = "; ".join(attempts) if len(attempts) > 1 else ""
         journal.record(
             line=(
                 f"Issue #{issue_number}: session exit {exit_code}"
                 f" ({format_duration(seconds=elapsed_seconds)}), cost: {cost_summary}"
+                + (f"; {attempts_note}" if attempts_note else "")
             ),
             text=(
                 f"issue #{issue_number}: session exit {exit_code}"
                 f" after {format_duration(seconds=elapsed_seconds)}, cost: {cost_summary}"
+                + (f"; {attempts_note}" if attempts_note else "")
             ),
         )
         verify_escalation_evidence(

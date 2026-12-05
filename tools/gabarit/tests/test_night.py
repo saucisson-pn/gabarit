@@ -9,15 +9,21 @@ from typing import TYPE_CHECKING
 from gabarit import night
 from gabarit._shared import ModelProfile, item_label_names, section_string_list
 from gabarit.night import (
+    INFRA_RETRY_VARIABLE,
     SESSION_EXPORT_FILE_NAME,
     SESSION_OUTPUT_FORMAT,
     NightJournal,
     build_session_command,
     dependency_skip_reason,
+    export_stop_reason,
     extend_command_with_route,
     extract_dependency_numbers,
+    infrastructure_retry_enabled,
+    is_infrastructure_failure,
     profile_strength,
+    read_flag_setting,
     read_session_export,
+    render_attempt_line,
     render_cost_comment,
     render_cost_summary,
     resolve_export_directory,
@@ -329,3 +335,68 @@ def test_the_heartbeat_beats_on_stdout_and_in_the_trace(
     assert captured.out == "item 7: still running, 60s elapsed (budget 600s)\n"
     assert journal.summary_lines == []
     assert "item 7: beat" in (tmp_path / "day-loop.log").read_text(encoding="utf-8")
+
+
+def test_read_flag_setting_is_off_unless_explicitly_truthy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A boolean flag fails closed: absent, empty or junk all mean OFF."""
+    monkeypatch.delenv(INFRA_RETRY_VARIABLE, raising=False)
+    assert read_flag_setting(variable_name=INFRA_RETRY_VARIABLE) is False
+    monkeypatch.setenv(INFRA_RETRY_VARIABLE, "0")
+    assert read_flag_setting(variable_name=INFRA_RETRY_VARIABLE) is False
+    monkeypatch.setenv(INFRA_RETRY_VARIABLE, "junk")
+    assert read_flag_setting(variable_name=INFRA_RETRY_VARIABLE) is False
+    for truthy in ("1", "true", "YES", "On"):
+        monkeypatch.setenv(INFRA_RETRY_VARIABLE, truthy)
+        assert read_flag_setting(variable_name=INFRA_RETRY_VARIABLE) is True
+
+
+def test_infrastructure_retry_flag_defaults_to_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ADR-0019 ships behind the flag, default off (engineering-rules N1)."""
+    monkeypatch.delenv(INFRA_RETRY_VARIABLE, raising=False)
+    assert infrastructure_retry_enabled() is False
+    monkeypatch.setenv(INFRA_RETRY_VARIABLE, "1")
+    assert infrastructure_retry_enabled() is True
+
+
+def test_export_stop_reason_reads_the_known_scalar_keys() -> None:
+    """The stop reason comes from stop_reason, stop or outcome, in order."""
+    assert export_stop_reason(export_payload={"stop_reason": "end_turn"}) == "end_turn"
+    assert export_stop_reason(export_payload={"stop": "max_turns"}) == "max_turns"
+    assert export_stop_reason(export_payload={"outcome": "ok"}) == "ok"
+    assert export_stop_reason(export_payload={"cost": 1.5}) is None
+    assert export_stop_reason(export_payload={"stop_reason": 42}) is None
+
+
+def test_is_infrastructure_failure_covers_both_crash_shapes() -> None:
+    """Export naming infrastructure_failure, or nonzero exit with no export."""
+    infra_export: dict[str, object] = {"stop_reason": "infrastructure_failure"}
+    assert is_infrastructure_failure(exit_code=1, export_payload=infra_export) is True
+    assert is_infrastructure_failure(exit_code=0, export_payload=infra_export) is True
+    assert is_infrastructure_failure(exit_code=1, export_payload=None) is True
+    assert is_infrastructure_failure(exit_code=0, export_payload=None) is False
+    verdict_export: dict[str, object] = {"stop_reason": "end_turn"}
+    assert is_infrastructure_failure(exit_code=1, export_payload=verdict_export) is False
+    assert is_infrastructure_failure(exit_code=0, export_payload={"outcome": "ok"}) is False
+
+
+def test_render_attempt_line_names_the_attempt_and_its_cost(tmp_path: Path) -> None:
+    """One attempt renders as a named line; a crash names the missing export."""
+    with_export = render_attempt_line(
+        attempt_number=1,
+        exit_code=0,
+        elapsed_seconds=61,
+        export_payload={"stop_reason": "end_turn"},
+        export_directory=tmp_path,
+    )
+    assert with_export.startswith("attempt 1: exit 0 after 01:01, cost: ")
+    assert "stop reason (stop_reason): end_turn" in with_export
+    crashed = render_attempt_line(
+        attempt_number=2,
+        exit_code=1,
+        elapsed_seconds=5,
+        export_payload=None,
+        export_directory=tmp_path,
+    )
+    assert crashed.startswith("attempt 2: exit 1 after 00:05, cost: no export.json in ")
