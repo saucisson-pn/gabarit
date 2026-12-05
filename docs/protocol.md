@@ -365,6 +365,12 @@ at 3 a.m. costs one issue, not the night.
 - The morning audit is the whole point: the day's `docs/worklog/`
   cards, their pull requests, every `needs-human` issue, and every
   `night-claimed` issue tell the night's story.
+- **Several instances** (`make night-pool`): when the checkouts of
+  several instances share one parent directory, the pool runs every
+  instance's night in sequence - auto-discovery only. The
+  environment passes through with `ISSUES` and `MILESTONES` pinned
+  empty, so an explicit night directive for one instance runs by
+  hand, in that instance.
 
 ## The attended day loop (day)
 
@@ -409,6 +415,22 @@ closed when several exist - whose comments are the directive file.
 - An item whose session failed stays claimed: un-claiming is a human
   act (the morning rule holds) - remove `night-claimed`, then
   reference the item again in a new comment to retry it.
+- **Several instances, one agent** (`make day-pool`): when the
+  checkouts of several instances share one parent directory, the
+  pool rotates them - one `make day` pass per instance in once
+  mode (`DAY_ONCE=1`), so at most one session runs over the whole
+  pool at any time. The alternation stays a human act: reference
+  `#N` on the control issue of the repository to work, and each
+  pass works at most one reference per instance. The pool pins the
+  waterline to its own start (`DAY_WATERLINE`), so a `stop` on one
+  instance's control issue excludes that instance for the rest of
+  the pool run without touching the others. The pool is pure
+  composition - it never reads a control issue and never calls
+  `gh`; its trace lands in `.day/pool.log` (override:
+  `POOL_LOG_FILE`), the idle cadence is `POOL_POLL_SECONDS`
+  (default 120), and a narrower rotation comes from
+  `POOL_ROTATION` (comma-separated instance names, fail-closed on
+  a name that is not an instance).
 
 ## Escalation and human contact
 

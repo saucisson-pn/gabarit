@@ -6,11 +6,12 @@ UV := uv
 GABARIT := $(UV) run gabarit
 CONSOLE_SCRIPT := $(UV) run notify
 DAY_TAG := daily-$(shell date +%F)
+PARENT ?= ..
 
 .DEFAULT_GOAL := help
 .PHONY: help install lint format typecheck imports test check security build \
         english-only adr-sequence audit-cards labels day-start smoke-test mutate notify review merge-pr \
-        sync-main verify-protection probe-merge night day clean
+        sync-main verify-protection probe-merge night day day-pool night-pool clean
 
 help: ## List available targets with their description.
 	@grep --extended-regexp '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -87,6 +88,10 @@ night: ## Run the unattended loop: ISSUES="12,13,14", MILESTONES="3,4", or auto-
 	$(GABARIT) night --issues "$(ISSUES)" --milestones "$(MILESTONES)"
 day: ## Run the attended day loop: poll the day-control issue, one session per reference (ADR-0015).
 	$(GABARIT) day
+day-pool: ## Run ONE day agent across the sibling instances under PARENT (rotation, once mode).
+	$(GABARIT) day-pool --parent "$(PARENT)"
+night-pool: ## Run every sibling instance's night in sequence, auto-discovery only.
+	$(GABARIT) night-pool --parent "$(PARENT)"
 clean: ## Remove caches, build outputs and mutation cache.
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .mutmut-cache htmlcov \
 		build dist .coverage coverage.xml .review
