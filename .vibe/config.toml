@@ -1,4 +1,7 @@
-default_agent = "smart-approve"
+# Owner decision of 2026-12-05 (issue #123 review arbitration): the
+# verification stack runs under the auto-approve policy instead of an
+# allowlist entry - a policy name here sets default_approval_policy.
+default_agent = "auto-approve"
 outside_workdir = "deny"
 applied_migrations = [
     "bash_read_only_defaults_v1",
@@ -17,10 +20,6 @@ allowlist = [
     "diff",
     "dirname",
     "docker build",
-    # The verification stack of a plan's adapter items (compose files
-    # carry their own local-only credentials): a permission rule, not
-    # classifier judgment (issue #123).
-    "docker compose",
     "docker images",
     "docker inspect",
     "docker logs",
