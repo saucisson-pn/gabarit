@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -9,7 +10,7 @@ from typing import TYPE_CHECKING
 from gabarit import night
 from gabarit._shared import ModelProfile, item_label_names, section_string_list
 from gabarit.night import (
-    INFRA_RETRY_VARIABLE,
+    INFRASTRUCTURE_RETRY_VARIABLE,
     SESSION_EXPORT_FILE_NAME,
     SESSION_OUTPUT_FORMAT,
     NightJournal,
@@ -341,22 +342,22 @@ def test_read_flag_setting_is_off_unless_explicitly_truthy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A boolean flag fails closed: absent, empty or junk all mean OFF."""
-    monkeypatch.delenv(INFRA_RETRY_VARIABLE, raising=False)
-    assert read_flag_setting(variable_name=INFRA_RETRY_VARIABLE) is False
-    monkeypatch.setenv(INFRA_RETRY_VARIABLE, "0")
-    assert read_flag_setting(variable_name=INFRA_RETRY_VARIABLE) is False
-    monkeypatch.setenv(INFRA_RETRY_VARIABLE, "junk")
-    assert read_flag_setting(variable_name=INFRA_RETRY_VARIABLE) is False
+    monkeypatch.delenv(INFRASTRUCTURE_RETRY_VARIABLE, raising=False)
+    assert read_flag_setting(variable_name=INFRASTRUCTURE_RETRY_VARIABLE) is False
+    monkeypatch.setenv(INFRASTRUCTURE_RETRY_VARIABLE, "0")
+    assert read_flag_setting(variable_name=INFRASTRUCTURE_RETRY_VARIABLE) is False
+    monkeypatch.setenv(INFRASTRUCTURE_RETRY_VARIABLE, "junk")
+    assert read_flag_setting(variable_name=INFRASTRUCTURE_RETRY_VARIABLE) is False
     for truthy in ("1", "true", "YES", "On"):
-        monkeypatch.setenv(INFRA_RETRY_VARIABLE, truthy)
-        assert read_flag_setting(variable_name=INFRA_RETRY_VARIABLE) is True
+        monkeypatch.setenv(INFRASTRUCTURE_RETRY_VARIABLE, truthy)
+        assert read_flag_setting(variable_name=INFRASTRUCTURE_RETRY_VARIABLE) is True
 
 
 def test_infrastructure_retry_flag_defaults_to_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """ADR-0019 ships behind the flag, default off (engineering-rules N1)."""
-    monkeypatch.delenv(INFRA_RETRY_VARIABLE, raising=False)
+    monkeypatch.delenv(INFRASTRUCTURE_RETRY_VARIABLE, raising=False)
     assert infrastructure_retry_enabled() is False
-    monkeypatch.setenv(INFRA_RETRY_VARIABLE, "1")
+    monkeypatch.setenv(INFRASTRUCTURE_RETRY_VARIABLE, "1")
     assert infrastructure_retry_enabled() is True
 
 
@@ -400,3 +401,84 @@ def test_render_attempt_line_names_the_attempt_and_its_cost(tmp_path: Path) -> N
         export_directory=tmp_path,
     )
     assert crashed.startswith("attempt 2: exit 1 after 00:05, cost: no export.json in ")
+
+
+def _explicit_directive_stubs(
+    monkeypatch: pytest.MonkeyPatch, sessions: list[str], crash_always: bool
+) -> None:
+    """Stub the gh/network surface of run_explicit_directive for one scenario."""
+    issue = {"number": 7, "state": "open", "labels": [], "body": "criteria", "title": "thing"}
+    monkeypatch.setattr(night, "fetch_issue", lambda *, repository_slug, issue_number: issue)
+    monkeypatch.setattr(night, "triage_issue", lambda *, issue: None)
+    monkeypatch.setattr(night, "milestone_matches", lambda *, item, milestone_numbers: True)
+    monkeypatch.setattr(night, "dependency_skip_reason", lambda *, repository_slug, issue: None)
+    monkeypatch.setattr(night, "render_issue_section", lambda *, issue, issue_number: "section")
+    monkeypatch.setattr(night, "item_label_names", lambda *, item: [])
+    monkeypatch.setattr(night, "resolve_profile_for_labels", lambda **_kwargs: None)
+    monkeypatch.setattr(night, "post_cost_comment", lambda **_kwargs: None)
+    monkeypatch.setattr(night, "verify_escalation_evidence", lambda **_kwargs: None)
+
+    def fake_run_developer_session(
+        *,
+        prompt_path: Path,
+        maximum_session_turns: int,
+        session_time_limit_seconds: int,
+        session_label: str,
+        journal: NightJournal,
+        heartbeat_seconds: int,
+        route: object = None,
+    ) -> tuple[int, int, dict[str, object] | None]:
+        sessions.append(session_label)
+        if crash_always or len(sessions) == 1:
+            return 1, 5, None
+        return 0, 60, {"stop_reason": "end_turn"}
+
+    monkeypatch.setattr(night, "run_developer_session", fake_run_developer_session)
+
+
+def test_explicit_directive_retries_once_on_infrastructure_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Flag on + infra crash: one re-queued session, both attempts in the record."""
+    monkeypatch.setenv(night.INFRASTRUCTURE_RETRY_VARIABLE, "1")
+    sessions: list[str] = []
+    _explicit_directive_stubs(monkeypatch, sessions, crash_always=False)
+    journal = NightJournal(log_file=tmp_path / "night.log")
+    arguments = argparse.Namespace(max_turns=10, time_limit=60, heartbeat=0)
+    night.run_explicit_directive(
+        prompt_directory=tmp_path,
+        repository_slug="owner/repository",
+        issue_numbers=[7],
+        milestone_numbers=set(),
+        prompt_template="template {{issue}}",
+        arguments=arguments,
+        journal=journal,
+        routing_table=None,
+    )
+    assert len(sessions) == 2
+    assert "retry" in sessions[1]
+    log_text = (tmp_path / "night.log").read_text(encoding="utf-8")
+    assert "attempt 1: exit 1" in log_text
+    assert "attempt 2: exit 0" in log_text
+
+
+def test_explicit_directive_caps_at_one_retry_per_issue(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Both attempts crash: exactly two sessions, the loop never spins."""
+    monkeypatch.setenv(night.INFRASTRUCTURE_RETRY_VARIABLE, "1")
+    sessions: list[str] = []
+    _explicit_directive_stubs(monkeypatch, sessions, crash_always=True)
+    journal = NightJournal(log_file=tmp_path / "night.log")
+    arguments = argparse.Namespace(max_turns=10, time_limit=60, heartbeat=0)
+    night.run_explicit_directive(
+        prompt_directory=tmp_path,
+        repository_slug="owner/repository",
+        issue_numbers=[7],
+        milestone_numbers=set(),
+        prompt_template="template {{issue}}",
+        arguments=arguments,
+        journal=journal,
+        routing_table=None,
+    )
+    assert len(sessions) == 2

@@ -123,7 +123,7 @@ NIGHT_HEARTBEAT_VARIABLE = "NIGHT_HEARTBEAT_SECONDS"
 # ADR-0019 (draft): one automatic retry of a session that died of a
 # provider-side failure (issue #118). Behind this flag, default OFF
 # (engineering-rules N1) until the draft ADR is accepted.
-INFRA_RETRY_VARIABLE = "GABARIT_INFRA_RETRY"
+INFRASTRUCTURE_RETRY_VARIABLE = "GABARIT_INFRA_RETRY"
 STOP_REASON_INFRASTRUCTURE_FAILURE = "infrastructure_failure"
 STOP_REASON_KEYS = ("stop_reason", "stop", "outcome")
 MAXIMUM_INFRASTRUCTURE_RETRIES = 1
@@ -231,7 +231,7 @@ def read_flag_setting(*, variable_name: str) -> bool:
 
 def infrastructure_retry_enabled() -> bool:
     """The flag gate of the infrastructure retry (ADR-0019, draft)."""
-    return read_flag_setting(variable_name=INFRA_RETRY_VARIABLE)
+    return read_flag_setting(variable_name=INFRASTRUCTURE_RETRY_VARIABLE)
 
 
 def export_stop_reason(*, export_payload: dict[str, object]) -> str | None:
@@ -1408,7 +1408,7 @@ def run_explicit_directive(
     MAXIMUM_INFRASTRUCTURE_RETRIES per issue per run; the verdict names
     every attempt.
     """
-    retried_issues: set[int] = set()
+    retried_issues: dict[int, int] = {}
     for issue_number in issue_numbers:
         print(f"\n=== Issue #{issue_number} ===")
         journal.log(text=f"explicit session: issue #{issue_number}")
@@ -1503,20 +1503,24 @@ def run_explicit_directive(
                 export_directory=export_directory,
             ),
         )
+        retry_count = retried_issues.get(issue_number, 0)
         if (
             infrastructure_retry_enabled()
-            and issue_number not in retried_issues
+            and retry_count < MAXIMUM_INFRASTRUCTURE_RETRIES
             and is_infrastructure_failure(exit_code=exit_code, export_payload=export_payload)
         ):
-            retried_issues.add(issue_number)
+            retried_issues[issue_number] = retry_count + 1
+            next_attempt = retry_count + 2
             journal.record(
                 line=(
-                    f"Issue #{issue_number}: infrastructure failure on attempt 1"
-                    f" - re-queued once (flag {INFRA_RETRY_VARIABLE}=on, ADR-0019 draft)"
+                    f"Issue #{issue_number}: infrastructure failure on attempt"
+                    f" {len(attempts)} - re-queued (flag {INFRASTRUCTURE_RETRY_VARIABLE}=on,"
+                    " ADR-0019 draft)"
                 ),
                 text=(
-                    f"issue #{issue_number}: attempt 1 was an infrastructure failure"
-                    f" ({attempts[0]}); cap {MAXIMUM_INFRASTRUCTURE_RETRIES} retry per issue"
+                    f"issue #{issue_number}: attempt {len(attempts)} was an infrastructure"
+                    f" failure ({attempts[-1]}); retry {retry_count + 1} of at most"
+                    f" {MAXIMUM_INFRASTRUCTURE_RETRIES} per issue"
                 ),
             )
             session_started_at = datetime.now(UTC).isoformat()
@@ -1524,7 +1528,7 @@ def run_explicit_directive(
                 prompt_path=prompt_path,
                 maximum_session_turns=arguments.max_turns,
                 session_time_limit_seconds=arguments.time_limit,
-                session_label=f"issue #{issue_number} retry",
+                session_label=f"issue #{issue_number} retry {next_attempt}",
                 journal=journal,
                 heartbeat_seconds=arguments.heartbeat,
                 route=resolve_profile_for_labels(
@@ -1535,7 +1539,7 @@ def run_explicit_directive(
             export_directory = resolve_export_directory(prompt_path=prompt_path)
             attempts.append(
                 render_attempt_line(
-                    attempt_number=2,
+                    attempt_number=next_attempt,
                     exit_code=exit_code,
                     elapsed_seconds=elapsed_seconds,
                     export_payload=export_payload,

@@ -84,7 +84,7 @@ from gabarit.night import (
     DEFAULT_SESSION_HEARTBEAT_SECONDS,
     DEFAULT_SESSION_TIME_LIMIT_SECONDS,
     DEVELOPER_CLI_COMMAND,
-    INFRA_RETRY_VARIABLE,
+    INFRASTRUCTURE_RETRY_VARIABLE,
     MAXIMUM_INFRASTRUCTURE_RETRIES,
     NIGHT_HEARTBEAT_VARIABLE,
     NIGHT_MAX_TURNS_VARIABLE,
@@ -534,14 +534,16 @@ def save_consumed_references(*, state_path: Path, consumed: set[tuple[int, int]]
     save_reference_pairs(state_path=state_path, pairs=consumed)
 
 
-def load_retried_references(*, state_path: Path) -> set[tuple[int, int]]:
-    """Load the references that already spent their one retry (ADR-0019 draft)."""
-    return load_reference_pairs(state_path=state_path)
+def load_retried_references(*, state_path: Path) -> dict[tuple[int, int], int]:
+    """Load the retry counts per reference; a persisted pair spent its cap."""
+    pairs = load_reference_pairs(state_path=state_path)
+    return dict.fromkeys(pairs, MAXIMUM_INFRASTRUCTURE_RETRIES)
 
 
-def save_retried_references(*, state_path: Path, retried: set[tuple[int, int]]) -> None:
-    """Persist the retried pairs, so the cap survives a restart."""
-    save_reference_pairs(state_path=state_path, pairs=retried)
+def save_retried_references(*, state_path: Path, retried: dict[tuple[int, int], int]) -> None:
+    """Persist the pairs that reached the retry cap, so it survives a restart."""
+    capped = {pair for pair, count in retried.items() if count >= MAXIMUM_INFRASTRUCTURE_RETRIES}
+    save_reference_pairs(state_path=state_path, pairs=capped)
 
 
 def fetch_referenced_item(
@@ -832,13 +834,13 @@ def work_reference(
     context: DayLoopContext,
     reference: ItemReference,
     authorized_logins: set[str],
-    retried_references: set[tuple[int, int]],
+    retried_references: dict[tuple[int, int], int],
 ) -> bool:
     """Work one pending reference; False means: parked for the next poll.
 
     With the ADR-0019 (draft) flag on, a reference whose session died
-    of a provider-side failure is re-queued once - capped at
-    MAXIMUM_INFRASTRUCTURE_RETRIES per reference, the pair recorded in
+    of a provider-side failure is re-queued - capped at
+    MAXIMUM_INFRASTRUCTURE_RETRIES per reference, the count recorded in
     ``retried_references`` - and the verdict names every attempt.
     """
     item_number = reference.item_number
@@ -917,22 +919,25 @@ def work_reference(
         )
     ]
     reference_pair = (reference.comment_id, reference.item_number)
+    retry_count = retried_references.get(reference_pair, 0)
     if (
         infrastructure_retry_enabled()
-        and reference_pair not in retried_references
+        and retry_count < MAXIMUM_INFRASTRUCTURE_RETRIES
         and is_infrastructure_failure(
             exit_code=outcome.exit_code, export_payload=outcome.export_payload
         )
     ):
-        retried_references.add(reference_pair)
+        retried_references[reference_pair] = retry_count + 1
+        next_attempt = retry_count + 2
         context.journal.record(
             line=(
-                f"Item {item_number}: infrastructure failure on attempt 1"
-                f" - re-queued once (flag {INFRA_RETRY_VARIABLE}=on, ADR-0019 draft)"
+                f"Item {item_number}: infrastructure failure on attempt {len(attempts)}"
+                f" - re-queued (flag {INFRASTRUCTURE_RETRY_VARIABLE}=on, ADR-0019 draft)"
             ),
             text=(
-                f"item {item_number}: attempt 1 was an infrastructure failure"
-                f" ({attempts[0]}); cap {MAXIMUM_INFRASTRUCTURE_RETRIES} retry per reference"
+                f"item {item_number}: attempt {len(attempts)} was an infrastructure failure"
+                f" ({attempts[-1]}); retry {retry_count + 1} of at most"
+                f" {MAXIMUM_INFRASTRUCTURE_RETRIES} per reference"
             ),
         )
         session_started_at = datetime.now(UTC).isoformat()
@@ -942,12 +947,12 @@ def work_reference(
             item=item,
             is_pull_request=is_pull_request,
             authorized_logins=authorized_logins,
-            attempt_number=2,
+            attempt_number=next_attempt,
         )
         export_directory = resolve_export_directory(prompt_path=outcome.prompt_path)
         attempts.append(
             render_attempt_line(
-                attempt_number=2,
+                attempt_number=next_attempt,
                 exit_code=outcome.exit_code,
                 elapsed_seconds=outcome.elapsed_seconds,
                 export_payload=outcome.export_payload,
@@ -1022,7 +1027,7 @@ def work_pending_reference(
     reference: ItemReference,
     authorized_logins: set[str],
     consumed: set[tuple[int, int]],
-    retried: set[tuple[int, int]],
+    retried: dict[tuple[int, int], int],
     state_path: Path,
     retried_state_path: Path,
 ) -> bool:

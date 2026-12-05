@@ -12,6 +12,8 @@ from gabarit.night import (
     DEFAULT_MAXIMUM_SESSION_TURNS,
     DEFAULT_SESSION_HEARTBEAT_SECONDS,
     DEFAULT_SESSION_TIME_LIMIT_SECONDS,
+    INFRASTRUCTURE_RETRY_VARIABLE,
+    MAXIMUM_INFRASTRUCTURE_RETRIES,
     NightJournal,
 )
 
@@ -570,7 +572,7 @@ def test_work_reference_runs_exactly_one_session_and_posts_the_verdict(
         context=context,
         reference=reference,
         authorized_logins={"member"},
-        retried_references=set(),
+        retried_references={},
     )
     assert sessions == [12]
     assert len(cost_comments) == 1
@@ -739,9 +741,151 @@ def test_session_verdict_names_every_attempt_when_retried() -> None:
 
 
 def test_retried_references_state_round_trips(tmp_path: Path) -> None:
-    """The one-retry cap persists across restarts (ADR-0019 draft)."""
+    """The retry cap persists across restarts (ADR-0019 draft)."""
     state_path = tmp_path / ".day" / "retried-references.json"
-    retried = {(9, 21)}
+    retried = {(9, 21): 1}
     day.save_retried_references(state_path=state_path, retried=retried)
-    assert day.load_retried_references(state_path=state_path) == retried
-    assert day.load_retried_references(state_path=tmp_path / "absent.json") == set()
+    assert day.load_retried_references(state_path=state_path) == {
+        (9, 21): MAXIMUM_INFRASTRUCTURE_RETRIES
+    }
+    assert day.load_retried_references(state_path=tmp_path / "absent.json") == {}
+
+
+def _retry_test_context(tmp_path: Path) -> day.DayLoopContext:
+    """The day-loop context one work_reference retry scenario runs with."""
+    return day.DayLoopContext(
+        repository_slug="owner/repository",
+        control_issue_number=100,
+        prompt_directory=tmp_path,
+        prompt_template="template",
+        journal=NightJournal(log_file=tmp_path / "day-loop.log"),
+        routing_table=None,
+        maximum_session_turns=10,
+        session_time_limit_seconds=60,
+        heartbeat_seconds=5,
+    )
+
+
+def test_work_reference_retries_once_on_infrastructure_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Flag on + infra crash: a second session runs, the verdict names both."""
+    monkeypatch.setenv(INFRASTRUCTURE_RETRY_VARIABLE, "1")
+    reference = day.ItemReference(comment_id=9, item_number=12)
+    context = _retry_test_context(tmp_path)
+    sessions: list[int] = []
+    control_comments: list[str] = []
+    monkeypatch.setattr(
+        day,
+        "fetch_referenced_item",
+        lambda *, repository_slug, item_number: (
+            False,
+            {"number": item_number, "state": "open", "labels": [], "body": "criteria"},
+        ),
+    )
+    monkeypatch.setattr(day, "item_skip_reason", lambda **_kwargs: None)
+    monkeypatch.setattr(day, "claim_referenced_item", lambda **_kwargs: True)
+
+    def fake_run_item_session(
+        *,
+        context: day.DayLoopContext,
+        reference: day.ItemReference,
+        item: dict[str, object],
+        is_pull_request: bool,
+        authorized_logins: set[str],
+        attempt_number: int = 1,
+    ) -> day.DaySessionOutcome:
+        sessions.append(attempt_number)
+        if attempt_number == 1:
+            return day.DaySessionOutcome(
+                prompt_path=tmp_path / "p1.md", exit_code=1, elapsed_seconds=5, export_payload=None
+            )
+        return day.DaySessionOutcome(
+            prompt_path=tmp_path / "p2.md",
+            exit_code=0,
+            elapsed_seconds=60,
+            export_payload={"stop_reason": "end_turn"},
+        )
+
+    monkeypatch.setattr(day, "run_item_session", fake_run_item_session)
+    monkeypatch.setattr(
+        day,
+        "fetch_issue",
+        lambda *, repository_slug, issue_number: {"state": "open", "labels": []},
+    )
+    monkeypatch.setattr(
+        day,
+        "post_control_comment",
+        lambda *, repository_slug, control_issue_number, comment_text: control_comments.append(
+            comment_text
+        ),
+    )
+    monkeypatch.setattr(day, "post_cost_comment", lambda **_kwargs: None)
+    monkeypatch.setattr(day, "verify_escalation_evidence", lambda **_kwargs: None)
+    retried: dict[tuple[int, int], int] = {}
+    assert day.work_reference(
+        context=context,
+        reference=reference,
+        authorized_logins={"member"},
+        retried_references=retried,
+    )
+    assert sessions == [1, 2]
+    assert retried == {(9, 12): 1}
+    assert "Attempts:" in control_comments[0]
+    assert "attempt 1: exit 1" in control_comments[0]
+    assert "attempt 2: exit 0" in control_comments[0]
+
+
+def test_work_reference_caps_at_one_retry_per_reference(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A reference already at the cap gets no second retry, even on a new crash."""
+    monkeypatch.setenv(INFRASTRUCTURE_RETRY_VARIABLE, "1")
+    reference = day.ItemReference(comment_id=9, item_number=12)
+    context = _retry_test_context(tmp_path)
+    sessions: list[int] = []
+    monkeypatch.setattr(
+        day,
+        "fetch_referenced_item",
+        lambda *, repository_slug, item_number: (
+            False,
+            {"number": item_number, "state": "open", "labels": [], "body": "criteria"},
+        ),
+    )
+    monkeypatch.setattr(day, "item_skip_reason", lambda **_kwargs: None)
+    monkeypatch.setattr(day, "claim_referenced_item", lambda **_kwargs: True)
+
+    def fake_crashing_session(
+        *,
+        context: day.DayLoopContext,
+        reference: day.ItemReference,
+        item: dict[str, object],
+        is_pull_request: bool,
+        authorized_logins: set[str],
+        attempt_number: int = 1,
+    ) -> day.DaySessionOutcome:
+        sessions.append(attempt_number)
+        return day.DaySessionOutcome(
+            prompt_path=tmp_path / f"p{attempt_number}.md",
+            exit_code=1,
+            elapsed_seconds=5,
+            export_payload=None,
+        )
+
+    monkeypatch.setattr(day, "run_item_session", fake_crashing_session)
+    monkeypatch.setattr(
+        day,
+        "fetch_issue",
+        lambda *, repository_slug, issue_number: {"state": "open", "labels": []},
+    )
+    monkeypatch.setattr(day, "post_control_comment", lambda **_kwargs: None)
+    monkeypatch.setattr(day, "post_cost_comment", lambda **_kwargs: None)
+    monkeypatch.setattr(day, "verify_escalation_evidence", lambda **_kwargs: None)
+    retried = {(9, 12): MAXIMUM_INFRASTRUCTURE_RETRIES}
+    assert day.work_reference(
+        context=context,
+        reference=reference,
+        authorized_logins={"member"},
+        retried_references=retried,
+    )
+    assert sessions == [1]
