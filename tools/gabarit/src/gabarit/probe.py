@@ -53,25 +53,18 @@ SIZE_EXCEPTION_TRAILER = "Size-Exception:"
 NUMSTAT_FIELD_COUNT = 3  # additions, deletions and the path of a numstat line
 
 # The fast fronts of H5 - the cheap deterministic oracles that must
-# pass on EVERY commit of the branch, not only on its tip. Same argv
-# as the make targets (lint, typecheck, imports); `uv run` syncs the
-# worktree environment for the tree state being probed, and a lock
-# file out of sync with the tree is itself a greenness failure.
+# pass on EVERY commit of the branch, not only on its tip. Each front
+# is the PROBED TREE's own `make` target (lint, typecheck, imports):
+# the driver never hardcodes the template's paths, because an instance
+# carries no `tools/` (ADR-0018) - its Makefile thin-sugars its own
+# fronts over the CLI, and those definitions are what the probe must
+# honor (issue #117). The targets run `uv run` inside the worktree, so
+# the environment still syncs for the tree state being probed, and a
+# lock file out of sync with the tree is itself a greenness failure.
 FAST_FRONT_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("lint", ("uv", "run", "ruff", "check", ".")),
-    (
-        "typecheck",
-        (
-            "uv",
-            "run",
-            "mypy",
-            "tools/notify/src",
-            "tools/notify/tests",
-            "tools/gabarit/src",
-            "tools/gabarit/tests",
-        ),
-    ),
-    ("imports", ("uv", "run", "lint-imports")),
+    ("lint", ("make", "lint")),
+    ("typecheck", ("make", "typecheck")),
+    ("imports", ("make", "imports")),
 )
 
 

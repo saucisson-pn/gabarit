@@ -18,6 +18,20 @@ def _passing_front() -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
 
 
+def test_fast_fronts_delegate_to_the_probed_trees_make_targets() -> None:
+    """No fast front hardcodes the template's tools/ paths (issue #117).
+
+    The probe runs inside an instance's worktree too, and an instance
+    carries no `tools/` (ADR-0018): each front must be the probed
+    tree's own make target, never a template path baked into the driver.
+    """
+    front_names = [front_name for front_name, _ in probe.FAST_FRONT_COMMANDS]
+    assert front_names == ["lint", "typecheck", "imports"]
+    for _, command in probe.FAST_FRONT_COMMANDS:
+        assert command[0] == "make"
+        assert not any("tools/" in argument for argument in command)
+
+
 def test_list_commits_parses_rev_list_oldest_first(monkeypatch: pytest.MonkeyPatch) -> None:
     """rev-list output becomes the oldest-first commit list."""
     monkeypatch.setattr(probe, "run_git", lambda *, arguments: "aaa\nbbb\n\n")
@@ -133,7 +147,7 @@ def test_probe_single_commit_stops_at_the_first_red_front(
         *, command: tuple[str, ...], directory: Path
     ) -> subprocess.CompletedProcess[str]:
         front_commands.append(command)
-        if "mypy" in command:
+        if "typecheck" in command:
             return subprocess.CompletedProcess(
                 args=list(command), returncode=1, stdout="type error\n", stderr=""
             )
