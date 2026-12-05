@@ -24,6 +24,15 @@ next session resumes (branch, unpushed commits, unfinished
 verification). Nothing substitutes for that comment: the loop
 resumes nothing a session never wrote down.
 
+Two rules of the approval policy, stated once because sessions
+lose whole budgets to learning them: run ONE shell command per
+invocation (engineering rule D5) - a compound command (`a && b`,
+`a; b`) matches no allowlist entry, falls to the approval
+classifier, and gets denied, while each piece alone was allowed.
+And keep every scratch path inside the working directory - `/tmp`,
+`..` and home paths are denied by the approval policy
+(`outside_workdir`), by design, not by mistake.
+
 Before anything else, read: `AGENTS.md`, `docs/protocol.md`,
 `docs/rules.md`, and the worklist below - in full, including each
 item's acceptance criteria.
