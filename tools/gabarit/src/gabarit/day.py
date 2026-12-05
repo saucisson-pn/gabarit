@@ -48,6 +48,15 @@ prompts under ``.day/sessions/<run>/``, and the consumed references
 persist in ``.day/consumed-references.json`` so a restart never
 replays an old directive. The poll cadence is ``DAY_POLL_SECONDS``
 (default 120).
+
+The loop composes: setting ``DAY_ONCE`` (the fail-closed flag contract
+of the shared settings) runs exactly one pass - at most one
+reference, one session, then exit - and ``DAY_WATERLINE`` pins the
+waterline to an external start time, so an orchestrator that rotates
+several repositories (``gabarit day-pool``, gabarit/pool.py) keeps every
+``stop`` fresh for the whole run. The once-mode exit contract: ``0`` -
+one reference worked; ``1`` - nothing worked this pass (idle, parked,
+or ``stop``); ``2`` - protocol failure.
 """
 
 from __future__ import annotations
@@ -65,6 +74,7 @@ from typing import TYPE_CHECKING
 
 from gabarit._shared import (
     CLAIM_LABEL_NAME,
+    EXIT_CODE_CRITERIA_UNMET,
     EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
     REPOSITORY_ROOT,
@@ -103,6 +113,7 @@ from gabarit.night import (
     item_has_claim_label,
     parse_backing_issue_number,
     post_cost_comment,
+    read_flag_setting,
     read_integer_setting,
     render_attempt_line,
     render_cost_comment,
@@ -124,6 +135,8 @@ CONTROL_ISSUES_PAGE_SIZE = 100
 ORG_MEMBERS_PAGE_SIZE = 100
 DAY_POLL_SECONDS_VARIABLE = "DAY_POLL_SECONDS"
 DEFAULT_DAY_POLL_SECONDS = 120
+DAY_ONCE_VARIABLE = "DAY_ONCE"
+DAY_WATERLINE_VARIABLE = "DAY_WATERLINE"
 DAY_LOG_FILE_VARIABLE = "DAY_LOG_FILE"
 DEFAULT_DAY_LOG_FILE_NAME = ".day/day-loop.log"
 DAY_STATE_DIRECTORY_NAME = ".day"
@@ -1061,7 +1074,11 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
             " control issues fail closed. `stop` alone on one line, in an"
             " authorized comment, ends the loop. No option: the control"
             " issue is the directive, the session budgets come from the"
-            " shared NIGHT_* settings."
+            " shared NIGHT_* settings. Setting"
+            f" {DAY_ONCE_VARIABLE} runs one pass then exits (0: one"
+            " reference worked, 1: nothing worked, 2: protocol failure) -"
+            " the seam the instance pool composes on (gabarit/pool.py),"
+            f" with {DAY_WATERLINE_VARIABLE} pinning the `stop` waterline."
         ),
     )
     subparser.set_defaults(runner=run)
@@ -1113,9 +1130,174 @@ def announce_loop_start(
     return poll_seconds
 
 
+def read_once_mode() -> bool:
+    """Read ``DAY_ONCE``: the one-pass switch an external orchestrator sets."""
+    return read_flag_setting(variable_name=DAY_ONCE_VARIABLE)
+
+
+def read_waterline(*, fallback: str) -> str:
+    """Read ``DAY_WATERLINE``: an ISO 8601 timestamp, or the fallback.
+
+    An explicit waterline must parse as a timestamp: an orchestrator
+    that passes garbage would silently widen or narrow the ``stop``
+    window, so an invalid value fails closed.
+    """
+    raw_waterline = os.environ.get(DAY_WATERLINE_VARIABLE, "").strip()
+    if not raw_waterline:
+        return fallback
+    try:
+        datetime.fromisoformat(raw_waterline)
+    except ValueError as error:
+        print(
+            f"Error: {DAY_WATERLINE_VARIABLE} must be an ISO 8601 timestamp"
+            f" (got {raw_waterline!r}).",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE) from error
+    return raw_waterline
+
+
+def next_poll(
+    *,
+    context: DayLoopContext,
+    once_mode: bool,
+    poll_seconds: int,
+) -> tuple[list[dict[str, object]], set[str]] | None:
+    """Fetch one poll's inputs; parks on unreadable ones, None ends the loop."""
+    while True:
+        comments = fetch_item_comments(
+            repository_slug=context.repository_slug,
+            item_number=context.control_issue_number,
+        )
+        if comments is not None:
+            break
+        print("Warning: the control comments are unknown this poll - waiting.")
+        if once_mode:
+            return None
+        time.sleep(poll_seconds)
+    while True:
+        authorized_logins = resolve_authorized_logins(repository_slug=context.repository_slug)
+        if authorized_logins is not None:
+            return comments, authorized_logins
+        print("Warning: nobody verifiable this poll - the membership could not be listed; waiting.")
+        if once_mode:
+            return None
+        time.sleep(poll_seconds)
+
+
+def handle_stop_command(
+    *,
+    context: DayLoopContext,
+    comments: list[dict[str, object]],
+    authorized_logins: set[str],
+    loop_started_at: str,
+    once_mode: bool,
+) -> bool:
+    """Post the stop verdict when an authorized ``stop`` lands; True ends the loop."""
+    stop_author = scan_stop_command(
+        comments=comments,
+        authorized_logins=authorized_logins,
+        loop_started_at=loop_started_at,
+    )
+    if stop_author is None:
+        return False
+    print(f"Stop command by @{stop_author} - the day loop ends.")
+    context.journal.record(
+        line=f"Stopped by @{stop_author}.",
+        text=f"stop command by @{stop_author}; the loop ends",
+    )
+    if not once_mode:
+        post_control_comment(
+            repository_slug=context.repository_slug,
+            control_issue_number=context.control_issue_number,
+            comment_text=(f"{VERDICT_HEADER}\n\nThe day loop stopped (command by @{stop_author})."),
+        )
+    return True
+
+
+def handle_pending_reference(
+    *,
+    context: DayLoopContext,
+    reference: ItemReference,
+    authorized_logins: set[str],
+    consumed: set[tuple[int, int]],
+    retried: dict[tuple[int, int], int],
+    state_path: Path,
+    retried_state_path: Path,
+) -> bool:
+    """Work the next pending reference; un-consume it when parked."""
+    consumed.add((reference.comment_id, reference.item_number))
+    worked = work_pending_reference(
+        context=context,
+        reference=reference,
+        authorized_logins=authorized_logins,
+        consumed=consumed,
+        retried=retried,
+        state_path=state_path,
+        retried_state_path=retried_state_path,
+    )
+    if not worked:
+        consumed.discard((reference.comment_id, reference.item_number))
+    return worked
+
+
+def run_poll_loop(
+    *,
+    context: DayLoopContext,
+    consumed: set[tuple[int, int]],
+    retried: dict[tuple[int, int], int],
+    state_path: Path,
+    retried_state_path: Path,
+    once_mode: bool,
+    poll_seconds: int,
+    loop_started_at: str,
+) -> int:
+    """Poll the control issue until ``stop``, a once-mode exit, or a kill."""
+    references_worked = 0
+    while True:
+        poll = next_poll(context=context, once_mode=once_mode, poll_seconds=poll_seconds)
+        if poll is None:
+            break
+        comments, authorized_logins = poll
+        if handle_stop_command(
+            context=context,
+            comments=comments,
+            authorized_logins=authorized_logins,
+            loop_started_at=loop_started_at,
+            once_mode=once_mode,
+        ):
+            break
+        reference = next_pending_reference(
+            references=scan_references(comments=comments, authorized_logins=authorized_logins),
+            consumed=consumed,
+        )
+        if reference is None:
+            if once_mode:
+                break
+            time.sleep(poll_seconds)
+            continue
+        worked = handle_pending_reference(
+            context=context,
+            reference=reference,
+            authorized_logins=authorized_logins,
+            consumed=consumed,
+            retried=retried,
+            state_path=state_path,
+            retried_state_path=retried_state_path,
+        )
+        if worked:
+            references_worked += 1
+        if once_mode:
+            break
+        if not worked:
+            time.sleep(poll_seconds)
+    return references_worked
+
+
 def run(*, arguments: argparse.Namespace) -> int:
     """Entry point: poll the control issue until ``stop`` or a kill."""
     del arguments  # The day loop takes no option, on purpose.
+    once_mode = read_once_mode()
     if shutil.which(DEVELOPER_CLI_COMMAND) is None:
         print(
             f"Error: {DEVELOPER_CLI_COMMAND} is not on PATH - the attended"
@@ -1129,12 +1311,15 @@ def run(*, arguments: argparse.Namespace) -> int:
     control_issue_number = resolve_control_issue_number(repository_slug=repository_slug)
     if control_issue_number is None:
         return EXIT_CODE_PROTOCOL_FAILURE
-    loop_started_at = datetime.now(UTC).isoformat()
+    loop_started_at = read_waterline(fallback=datetime.now(UTC).isoformat())
     poll_seconds = announce_loop_start(
         repository_slug=repository_slug,
         control_issue_number=control_issue_number,
         journal=journal,
     )
+    if once_mode:
+        print("Once mode: one pass, at most one reference, then exit (DAY_ONCE).")
+        journal.log(text="once mode: one pass, at most one reference (DAY_ONCE)")
     context = build_day_loop_context(
         repository_slug=repository_slug,
         control_issue_number=control_issue_number,
@@ -1146,67 +1331,20 @@ def run(*, arguments: argparse.Namespace) -> int:
     retried_state_path = REPOSITORY_ROOT / DAY_STATE_DIRECTORY_NAME / RETRIED_STATE_FILE_NAME
     consumed = load_consumed_references(state_path=state_path)
     retried = load_retried_references(state_path=retried_state_path)
-    references_worked = 0
-    while True:
-        comments = fetch_item_comments(
-            repository_slug=repository_slug,
-            item_number=control_issue_number,
-        )
-        if comments is None:
-            print("Warning: the control comments are unknown this poll - waiting.")
-            time.sleep(poll_seconds)
-            continue
-        authorized_logins = resolve_authorized_logins(repository_slug=repository_slug)
-        if authorized_logins is None:
-            print(
-                "Warning: nobody verifiable this poll - the membership could not"
-                " be listed; waiting."
-            )
-            time.sleep(poll_seconds)
-            continue
-        stop_author = scan_stop_command(
-            comments=comments,
-            authorized_logins=authorized_logins,
-            loop_started_at=loop_started_at,
-        )
-        if stop_author is not None:
-            print(f"Stop command by @{stop_author} - the day loop ends.")
-            journal.record(
-                line=f"Stopped by @{stop_author}.",
-                text=f"stop command by @{stop_author}; the loop ends",
-            )
-            post_control_comment(
-                repository_slug=repository_slug,
-                control_issue_number=control_issue_number,
-                comment_text=(
-                    f"{VERDICT_HEADER}\n\nThe day loop stopped (command by @{stop_author})."
-                ),
-            )
-            break
-        reference = next_pending_reference(
-            references=scan_references(comments=comments, authorized_logins=authorized_logins),
-            consumed=consumed,
-        )
-        if reference is None:
-            time.sleep(poll_seconds)
-            continue
-        consumed.add((reference.comment_id, reference.item_number))
-        worked = work_pending_reference(
-            context=context,
-            reference=reference,
-            authorized_logins=authorized_logins,
-            consumed=consumed,
-            retried=retried,
-            state_path=state_path,
-            retried_state_path=retried_state_path,
-        )
-        if worked:
-            references_worked += 1
-        else:
-            consumed.discard((reference.comment_id, reference.item_number))
-            time.sleep(poll_seconds)
+    references_worked = run_poll_loop(
+        context=context,
+        consumed=consumed,
+        retried=retried,
+        state_path=state_path,
+        retried_state_path=retried_state_path,
+        once_mode=once_mode,
+        poll_seconds=poll_seconds,
+        loop_started_at=loop_started_at,
+    )
     print(f"\n=== Day summary ({references_worked} reference(s) worked) ===")
     for result in journal.summary_lines:
         print(f"- {result}")
     journal.log(text=f"day loop finished: {references_worked} reference(s) worked")
+    if once_mode and references_worked == 0:
+        return EXIT_CODE_CRITERIA_UNMET
     return EXIT_CODE_SUCCESS

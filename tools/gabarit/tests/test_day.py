@@ -7,7 +7,7 @@ import json
 from typing import TYPE_CHECKING
 
 from gabarit import day
-from gabarit._shared import EXIT_CODE_SUCCESS
+from gabarit._shared import EXIT_CODE_PROTOCOL_FAILURE, EXIT_CODE_SUCCESS
 from gabarit.night import (
     DEFAULT_MAXIMUM_SESSION_TURNS,
     DEFAULT_SESSION_HEARTBEAT_SECONDS,
@@ -889,3 +889,49 @@ def test_work_reference_caps_at_one_retry_per_reference(
         retried_references=retried,
     )
     assert sessions == [1]
+
+
+def test_read_once_mode_follows_the_fail_closed_flag_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DAY_ONCE uses the shared flag contract: explicit truthy only."""
+    monkeypatch.delenv(day.DAY_ONCE_VARIABLE, raising=False)
+    assert day.read_once_mode() is False
+    for truthy in ("1", "true", "YES", "On"):
+        monkeypatch.setenv(day.DAY_ONCE_VARIABLE, truthy)
+        assert day.read_once_mode() is True
+    for falsy in ("", "0", "false", "maybe"):
+        monkeypatch.setenv(day.DAY_ONCE_VARIABLE, falsy)
+        assert day.read_once_mode() is False
+
+
+def test_read_waterline_falls_back_when_unset_or_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No explicit waterline means the caller's fallback wins."""
+    fallback = "2026-12-05T09:00:00+00:00"
+    monkeypatch.delenv(day.DAY_WATERLINE_VARIABLE, raising=False)
+    assert day.read_waterline(fallback=fallback) == fallback
+    monkeypatch.setenv(day.DAY_WATERLINE_VARIABLE, "  ")
+    assert day.read_waterline(fallback=fallback) == fallback
+
+
+def test_read_waterline_returns_a_valid_timestamp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A parseable ISO 8601 waterline passes through unchanged."""
+    monkeypatch.setenv(day.DAY_WATERLINE_VARIABLE, "2026-12-05T08:17:00+00:00")
+    assert day.read_waterline(fallback="fallback") == "2026-12-05T08:17:00+00:00"
+
+
+def test_read_waterline_fails_closed_on_garbage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unparseable waterline aborts instead of guessing the stop window."""
+    monkeypatch.setenv(day.DAY_WATERLINE_VARIABLE, "not-a-timestamp")
+    try:
+        day.read_waterline(fallback="2026-12-05T09:00:00+00:00")
+    except SystemExit as error:
+        assert error.code == EXIT_CODE_PROTOCOL_FAILURE
+    else:
+        raise AssertionError("an invalid waterline must fail closed")
