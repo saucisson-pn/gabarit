@@ -1173,6 +1173,7 @@ def next_poll(
             break
         print("Warning: the control comments are unknown this poll - waiting.")
         if once_mode:
+            print("Once mode: the pass ends here (DAY_ONCE).")
             return None
         time.sleep(poll_seconds)
     while True:
@@ -1181,6 +1182,7 @@ def next_poll(
             return comments, authorized_logins
         print("Warning: nobody verifiable this poll - the membership could not be listed; waiting.")
         if once_mode:
+            print("Once mode: the pass ends here (DAY_ONCE).")
             return None
         time.sleep(poll_seconds)
 

@@ -4,10 +4,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 from typing import TYPE_CHECKING
 
+from gabarit import __main__ as cli
 from gabarit import day
-from gabarit._shared import EXIT_CODE_PROTOCOL_FAILURE, EXIT_CODE_SUCCESS
+from gabarit import pool as pool_module
+from gabarit._shared import (
+    EXIT_CODE_CRITERIA_UNMET,
+    EXIT_CODE_PROTOCOL_FAILURE,
+    EXIT_CODE_SUCCESS,
+    REPOSITORY_ROOT,
+)
 from gabarit.night import (
     DEFAULT_MAXIMUM_SESSION_TURNS,
     DEFAULT_SESSION_HEARTBEAT_SECONDS,
@@ -935,3 +943,75 @@ def test_read_waterline_fails_closed_on_garbage(
         assert error.code == EXIT_CODE_PROTOCOL_FAILURE
     else:
         raise AssertionError("an invalid waterline must fail closed")
+
+
+def test_run_poll_loop_once_mode_works_one_reference_then_exits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Once mode: one worked reference ends the pass with count 1 (exit contract anchor)."""
+    reference = day.ItemReference(comment_id=9, item_number=12)
+    context = _retry_test_context(tmp_path)
+    monkeypatch.setattr(
+        day,
+        "fetch_item_comments",
+        lambda *, repository_slug, item_number: [{"id": 9}],
+    )
+    monkeypatch.setattr(day, "resolve_authorized_logins", lambda *, repository_slug: {"member"})
+    monkeypatch.setattr(day, "scan_stop_command", lambda **_kwargs: None)
+    monkeypatch.setattr(day, "scan_references", lambda *, comments, authorized_logins: [reference])
+    monkeypatch.setattr(
+        day,
+        "next_pending_reference",
+        lambda *, references, consumed: reference if reference not in consumed else None,
+    )
+    monkeypatch.setattr(day, "work_pending_reference", lambda **_kwargs: True)
+    worked = day.run_poll_loop(
+        context=context,
+        consumed=set(),
+        retried={},
+        state_path=tmp_path / "consumed.json",
+        retried_state_path=tmp_path / "retried.json",
+        once_mode=True,
+        poll_seconds=0,
+        loop_started_at="2026-12-05T10:00:00+00:00",
+    )
+    assert worked == 1
+
+
+def test_run_once_mode_idle_returns_criteria_unmet(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Once mode with nothing worked exits CRITERIA_UNMET (the honest idle verdict)."""
+    monkeypatch.setenv(day.DAY_ONCE_VARIABLE, "1")
+    monkeypatch.setattr(shutil, "which", lambda _command: "/usr/bin/vibe")
+    monkeypatch.setattr(day, "resolve_repository_slug", lambda: "owner/repository")
+    monkeypatch.setattr(day, "resolve_day_log_file_path", lambda: tmp_path / "day.log")
+    monkeypatch.setattr(day, "resolve_control_issue_number", lambda *, repository_slug: 100)
+
+    def fake_announce(**_kwargs: object) -> int:
+        return 0
+
+    def fake_build_context(**_kwargs: object) -> day.DayLoopContext:
+        return _retry_test_context(tmp_path)
+
+    def fake_poll_loop(**_kwargs: object) -> int:
+        return 0
+
+    monkeypatch.setattr(day, "announce_loop_start", fake_announce)
+    monkeypatch.setattr(day, "build_day_loop_context", fake_build_context)
+    monkeypatch.setattr(day, "load_consumed_references", lambda *, state_path: set())  # noqa: PLW0108
+    monkeypatch.setattr(day, "load_retried_references", lambda *, state_path: {})
+    monkeypatch.setattr(day, "run_poll_loop", fake_poll_loop)
+    assert day.run(arguments=argparse.Namespace()) == EXIT_CODE_CRITERIA_UNMET
+
+
+def test_pool_wiring_is_pinned() -> None:
+    """The day-pool/night-pool make targets and the CLI registration are pinned."""
+    makefile = (REPOSITORY_ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "day-pool:" in makefile
+    assert "night-pool:" in makefile
+    assert pool_module in cli.COMMAND_MODULES
+    registered = argparse.ArgumentParser()
+    subparsers = registered.add_subparsers(dest="command", required=True)
+    pool_module.register(subparsers)
+    assert set(subparsers.choices) >= {"day-pool", "night-pool"}
