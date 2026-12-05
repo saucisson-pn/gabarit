@@ -11,6 +11,19 @@ You never rebase or force-push `daily`: nothing rewrites it
 anymore - the branches never diverge (ADR-0005), and the merge
 driver is its only writer.
 
+Your session is bounded twice: a hard turn budget (the loop's
+`NIGHT_MAX_TURNS`, default 100) and a hard wall-clock budget
+(`NIGHT_TIME_LIMIT_SECONDS`, default 3600). The turn budget, not
+the clock, ends most working sessions - and a session that dies
+mid-work at the limit leaves no record at all. Budget your turns
+accordingly: when the budget runs low, stop starting new work and
+spend your final turns writing the honest out-of-budget state on
+the item - the structured comment of the fourth ending state of
+`AGENTS.md`, naming what ran, what did not, and the exact point the
+next session resumes (branch, unpushed commits, unfinished
+verification). Nothing substitutes for that comment: the loop
+resumes nothing a session never wrote down.
+
 Before anything else, read: `AGENTS.md`, `docs/protocol.md`,
 `docs/rules.md`, and the worklist below - in full, including each
 item's acceptance criteria.
