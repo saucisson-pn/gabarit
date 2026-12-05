@@ -29,7 +29,7 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
   would open a series gap the adr-sequence gate fails on (issue
   #21): the gate is the newer rule, it wins.
 - **Numbering** (docs/rules.md, by repository role): the template's own
-  decisions number `0001`-`0099` (currently 0001-0018). A project
+  decisions number `0001`-`0099` (currently 0001-0019, 0019 in draft). A project
   instantiated from this template commits only its own,
   project-specific decisions, numbered from `0100` upward, so a
   template update can add new template decisions without ever
@@ -66,3 +66,4 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 | [0016](adr-0016-fast-forward-integration.md) | Fast-forward integration and the coverage-proven main sync: ff-only landings, declared review walks, the sync coverage gate, protection verification |
 | [0017](adr-0017-depends-on-triage-gate.md) | The `Depends on: #N` rule in the triage gate: fail-closed dependency triage |
 | [0018](adr-0018-published-tooling-package.md) | The published tooling package: sync-by-bump instances, the single CLI `gabarit`, semver, tag-only trusted publishing |
+| [0019](adr-0019-infrastructure-failure-retry.md) | One automatic retry when a session dies of a provider-side failure (draft; flag `GABARIT_INFRA_RETRY`, default off) |
