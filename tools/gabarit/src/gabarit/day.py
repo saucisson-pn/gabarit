@@ -38,6 +38,10 @@ milestone filter, no session cap, no time window: the human stops the
 loop with ``stop``, and the session budgets come from the shared
 settings (``NIGHT_MAX_TURNS``, ``NIGHT_TIME_LIMIT_SECONDS``,
 ``NIGHT_HEARTBEAT_SECONDS``; ``NIGHT_MODEL`` keeps the last word).
+The deep session trace flag is shared the same way:
+``NIGHT_SESSION_VERBOSE`` on (issue #134, default off) makes every
+session quote its prompt, mirror its whole output, and dump its
+cost export in the trace.
 
 The verdict returns where the directive came from: every session and
 every skip posts a comment on the control issue (loop-authored
