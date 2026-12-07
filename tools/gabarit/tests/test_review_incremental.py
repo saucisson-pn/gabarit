@@ -10,6 +10,7 @@ where the two modes meet.
 from typing import TYPE_CHECKING
 
 from gabarit import review, session
+from gabarit._shared import EXIT_CODE_CRITERIA_UNMET
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -227,6 +228,35 @@ def test_render_progress_comment_posts_findings_without_gating_lines() -> None:
     assert "reviewed head:" not in comment
     assert "Reviewed walk:" not in comment
     assert "not a review report" in comment
+
+
+def test_handle_stopped_walk_names_the_full_walk_in_the_comment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stop comment's total is the walk's length, not the partial prefix."""
+    posted: list[str] = []
+    monkeypatch.setattr(
+        review,
+        "post_comment_body",
+        lambda *, pull_request_number, comment_text: posted.append(comment_text),
+    )
+    outcome = review.CommitWalkOutcome(
+        commit_reviews=[],
+        walk=[review.CommitWalkEntry(sha="1" * 40, subject="s", message="m")],
+        stopped_index=0,
+        stopped_review=_faulty_review("1" * 40),
+    )
+    exit_code = review.handle_stopped_walk(
+        outcome=outcome,
+        checkpoint_path=None,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        fix_cycles={},
+        total_commits=4,
+    )
+    assert exit_code == EXIT_CODE_CRITERIA_UNMET
+    assert len(posted) == 1
+    assert "stopped at commit 1 of 4" in posted[0]
 
 
 def test_render_fix_cycle_cap_comment_directs_the_escalation() -> None:

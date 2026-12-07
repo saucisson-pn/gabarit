@@ -1452,6 +1452,7 @@ def handle_stopped_walk(
     pull_request_number: int,
     walk_base_sha: str,
     fix_cycles: dict[str, int],
+    total_commits: int,
 ) -> int | None:
     """Post an incremental walk's stop; None when the walk completed.
 
@@ -1506,7 +1507,7 @@ def handle_stopped_walk(
             pull_request_number=pull_request_number,
             commit_review=outcome.stopped_review,
             commit_position=outcome.stopped_index,
-            total_commits=len(outcome.walk),
+            total_commits=total_commits,
             fix_cycle=fix_cycle,
             maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
         ),
@@ -1678,6 +1679,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             pull_request_number=arguments.pr_number,
             walk_base_sha=walk_base_sha,
             fix_cycles=fix_cycles,
+            total_commits=len(commit_shas),
         )
         if stop_exit is not None:
             return stop_exit
