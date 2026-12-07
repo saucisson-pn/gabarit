@@ -1,10 +1,12 @@
-"""Pin the session command, the cost trace, and the label-driven model routing."""
+"""Pin the session command, the cost trace, the deep session trace, and the model routing."""
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import subprocess
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,6 +16,8 @@ from gabarit.night import (
     INFRASTRUCTURE_RETRY_VARIABLE,
     SESSION_EXPORT_FILE_NAME,
     SESSION_OUTPUT_FORMAT,
+    SESSION_VERBOSE_OUTPUT_FORMAT,
+    SESSION_VERBOSE_VARIABLE,
     NightJournal,
     build_session_command,
     dependency_skip_reason,
@@ -22,6 +26,9 @@ from gabarit.night import (
     extract_dependency_numbers,
     infrastructure_retry_enabled,
     is_infrastructure_failure,
+    join_mirror_thread,
+    log_session_prompt,
+    mirror_output_stream,
     profile_strength,
     read_flag_setting,
     read_session_export,
@@ -30,11 +37,12 @@ from gabarit.night import (
     render_cost_summary,
     resolve_export_directory,
     resolve_profile_for_labels,
+    session_verbose_enabled,
     strongest_profile,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     import pytest
 
@@ -526,3 +534,222 @@ def test_fetch_item_comments_fails_closed_on_a_refused_call(
     monkeypatch.setattr(night, "try_gh", fake_try_gh)
     comments = night.fetch_item_comments(repository_slug="owner/repository", item_number=61)
     assert comments is None
+
+
+def test_session_verbose_flag_defaults_to_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deep session trace ships behind the flag, default off."""
+    monkeypatch.delenv(SESSION_VERBOSE_VARIABLE, raising=False)
+    assert session_verbose_enabled() is False
+    monkeypatch.setenv(SESSION_VERBOSE_VARIABLE, "1")
+    assert session_verbose_enabled() is True
+
+
+def test_session_command_carries_the_deep_trace_output_format() -> None:
+    """The deep trace swaps the session's output to the JSON transcript."""
+    command = build_session_command(
+        prompt_path=Path("session-1.md"),
+        export_directory=Path("session-1-export"),
+        maximum_session_turns=100,
+        session_time_limit_seconds=3600,
+        output_format=SESSION_VERBOSE_OUTPUT_FORMAT,
+    )
+    assert SESSION_VERBOSE_OUTPUT_FORMAT == "json"
+    output_index = command.index("--output")
+    assert command[output_index + 1] == "json"
+
+
+def test_log_session_prompt_quotes_the_whole_prompt(tmp_path: Path) -> None:
+    """The deep trace carries the prompt verbatim, not just its path."""
+    prompt_path = tmp_path / "issue-7.md"
+    prompt_path.write_text("# Issue #7: the work\n\ncriteria", encoding="utf-8")
+    journal = NightJournal(log_file=tmp_path / "trace.log")
+    log_session_prompt(prompt_path=prompt_path, session_label="issue 7", journal=journal)
+    trace_text = (tmp_path / "trace.log").read_text(encoding="utf-8")
+    assert "issue 7: prompt (issue-7.md):" in trace_text
+    assert "# Issue #7: the work" in trace_text
+
+
+def test_log_session_prompt_names_an_unreadable_prompt(tmp_path: Path) -> None:
+    """A prompt that cannot be read is named in the trace, never guessed."""
+    journal = NightJournal(log_file=tmp_path / "trace.log")
+    log_session_prompt(prompt_path=tmp_path / "absent.md", session_label="issue 7", journal=journal)
+    trace_text = (tmp_path / "trace.log").read_text(encoding="utf-8")
+    assert "issue 7: prompt unreadable:" in trace_text
+
+
+def test_log_session_prompt_names_a_non_utf8_prompt(tmp_path: Path) -> None:
+    """A prompt that is not valid UTF-8 takes the same unreadable path."""
+    prompt_path = tmp_path / "issue-7.md"
+    prompt_path.write_bytes(b"\xff\xfe invalid utf-8")
+    journal = NightJournal(log_file=tmp_path / "trace.log")
+    log_session_prompt(prompt_path=prompt_path, session_label="issue 7", journal=journal)
+    trace_text = (tmp_path / "trace.log").read_text(encoding="utf-8")
+    assert "issue 7: prompt unreadable:" in trace_text
+
+
+def test_mirror_output_stream_appends_every_line(tmp_path: Path) -> None:
+    """Each captured output line becomes one trace entry."""
+    journal = NightJournal(log_file=tmp_path / "trace.log")
+    mirror_output_stream(
+        stream=io.StringIO("line one\nline two\n"),
+        session_label="issue 7",
+        journal=journal,
+    )
+    trace_text = (tmp_path / "trace.log").read_text(encoding="utf-8")
+    assert "issue 7: session output: line one" in trace_text
+    assert "issue 7: session output: line two" in trace_text
+
+
+def test_mirror_output_stream_survives_a_broken_trace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A failed trace write drops the lines but keeps draining the pipe."""
+
+    def broken_write(*, log_file: Path, text: str) -> None:
+        """Fail every trace write, like a full disk."""
+        raise OSError("disk full")
+
+    monkeypatch.setattr(night, "write_log_entry", broken_write)
+    consumed: list[str] = []
+
+    class _CountingStream:
+        """An iterable that records every line it hands out."""
+
+        def __iter__(self) -> Iterator[str]:
+            """Yield three lines, recording each one."""
+            for line in ("one\n", "two\n", "three\n"):
+                consumed.append(line)
+                yield line
+
+    mirror_output_stream(
+        stream=_CountingStream(),
+        session_label="issue 7",
+        journal=NightJournal(log_file=tmp_path / "trace.log"),
+    )
+    assert consumed == ["one\n", "two\n", "three\n"]
+
+
+class _FakeSessionProcess:
+    """A stand-in session process: prints two lines, writes its export."""
+
+    def __init__(self, command: list[str], **_kwargs: object) -> None:
+        """Record the command; the captured stdout yields two lines."""
+        self.command = command
+        self.stdout = io.StringIO("line one\nline two\n")
+
+    def poll(self) -> int | None:
+        """The stand-in never reports liveness; the heartbeat stays off."""
+        return None
+
+    def wait(self) -> int:
+        """Write the cost export where the command points, then exit clean."""
+        export_index = self.command.index("--output-dir")
+        export_directory = Path(self.command[export_index + 1])
+        export_directory.mkdir(parents=True, exist_ok=True)
+        (export_directory / SESSION_EXPORT_FILE_NAME).write_text(
+            json.dumps({"stop_reason": "end_turn"}), encoding="utf-8"
+        )
+        return 0
+
+
+def test_verbose_session_traces_prompt_output_and_export(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """One verbose session leaves its prompt, output, and export in the trace."""
+    monkeypatch.setenv(SESSION_VERBOSE_VARIABLE, "1")
+    commands: list[list[str]] = []
+    popen_kwargs: list[dict[str, object]] = []
+
+    def fake_popen(command: list[str], **kwargs: object) -> _FakeSessionProcess:
+        """Record the command and its redirection, answer with the stand-in."""
+        commands.append(command)
+        popen_kwargs.append(kwargs)
+        return _FakeSessionProcess(command)
+
+    monkeypatch.setattr("gabarit.night.subprocess.Popen", fake_popen)
+    prompt_path = tmp_path / "issue-7.md"
+    prompt_path.write_text("the whole prompt", encoding="utf-8")
+    journal = NightJournal(log_file=tmp_path / "trace.log")
+    exit_code, _elapsed, export_payload = night.run_developer_session(
+        prompt_path=prompt_path,
+        maximum_session_turns=10,
+        session_time_limit_seconds=60,
+        session_label="issue 7",
+        journal=journal,
+        heartbeat_seconds=0,
+    )
+    assert exit_code == 0
+    assert export_payload == {"stop_reason": "end_turn"}
+    assert commands[0][commands[0].index("--output") + 1] == "json"
+    assert popen_kwargs[0]["stdout"] is subprocess.PIPE
+    assert popen_kwargs[0]["stderr"] is subprocess.STDOUT
+    trace_text = (tmp_path / "trace.log").read_text(encoding="utf-8")
+    assert "issue 7: prompt (issue-7.md):" in trace_text
+    assert "the whole prompt" in trace_text
+    assert "issue 7: session output: line one" in trace_text
+    assert "issue 7: session output: line two" in trace_text
+    assert 'issue 7: export: {"stop_reason": "end_turn"}' in trace_text
+
+
+def test_default_session_keeps_the_ordinary_trace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Off by default: text output, inherited stdout, no deep trace entries."""
+    monkeypatch.delenv(SESSION_VERBOSE_VARIABLE, raising=False)
+    commands: list[list[str]] = []
+
+    def fake_popen(command: list[str], **_kwargs: object) -> _FakeSessionProcess:
+        """Record the command and answer with the stand-in process."""
+        commands.append(command)
+        return _FakeSessionProcess(command)
+
+    monkeypatch.setattr("gabarit.night.subprocess.Popen", fake_popen)
+    prompt_path = tmp_path / "issue-7.md"
+    prompt_path.write_text("the whole prompt", encoding="utf-8")
+    journal = NightJournal(log_file=tmp_path / "trace.log")
+    exit_code, _elapsed, export_payload = night.run_developer_session(
+        prompt_path=prompt_path,
+        maximum_session_turns=10,
+        session_time_limit_seconds=60,
+        session_label="issue 7",
+        journal=journal,
+        heartbeat_seconds=0,
+    )
+    assert exit_code == 0
+    assert export_payload == {"stop_reason": "end_turn"}
+    assert commands[0][commands[0].index("--output") + 1] == "text"
+    trace_text = (tmp_path / "trace.log").read_text(encoding="utf-8")
+    assert "the whole prompt" not in trace_text
+    assert "session output" not in trace_text
+    assert "issue 7: export:" not in trace_text
+
+
+def test_join_mirror_thread_names_a_stuck_mirror(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A mirror still alive after the grace period is named in the trace."""
+    release = threading.Event()
+
+    def stuck_mirror() -> None:
+        release.wait(timeout=30)
+
+    mirror = threading.Thread(target=stuck_mirror, daemon=True)
+    mirror.start()
+    monkeypatch.setattr(night, "MIRROR_DRAIN_TIMEOUT_SECONDS", 0)
+    journal = NightJournal(log_file=tmp_path / "trace.log")
+    join_mirror_thread(mirror_thread=mirror, session_label="issue 7", journal=journal)
+    release.set()
+    mirror.join(timeout=1)
+    trace_text = (tmp_path / "trace.log").read_text(encoding="utf-8")
+    assert "issue 7: the output mirror is still draining after 0s" in trace_text
+
+
+def test_join_mirror_thread_quiet_when_the_mirror_drained(tmp_path: Path) -> None:
+    """A mirror that finished within the grace period leaves no trace entry."""
+    mirror = threading.Thread(target=lambda: None, daemon=True)
+    mirror.start()
+    journal = NightJournal(log_file=tmp_path / "trace.log")
+    join_mirror_thread(mirror_thread=mirror, session_label="issue 7", journal=journal)
+    trace_path = tmp_path / "trace.log"
+    trace_text = trace_path.read_text(encoding="utf-8") if trace_path.exists() else ""
+    assert "still draining" not in trace_text

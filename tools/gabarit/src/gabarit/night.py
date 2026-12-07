@@ -58,6 +58,17 @@ output channels and in a comment on the worked item - warn-and-
 continue: a missing export or a failed posting never masks the
 verdict. The morning audit reads the terminal; the post-mortem reads
 the log.
+
+A third channel exists behind the ``NIGHT_SESSION_VERBOSE`` flag
+(issue #134, default off): the deep session trace. On runs that
+carry the flag, every developer session quotes its whole prompt in
+the trace, switches to the JSON output format so the session prints
+its whole transcript instead of its final answer, has that
+transcript mirrored into the trace line by line, and appends its
+cost export verbatim - the trace of one session then answers what
+it was asked, what it answered, and what it did, without opening
+the session's export directory. The terminal keeps its terse
+contract either way (issue 110).
 """
 
 import dataclasses
@@ -67,10 +78,11 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from gabarit._shared import (
     CLAIM_LABEL_NAME,
@@ -88,12 +100,13 @@ from gabarit._shared import (
 
 if TYPE_CHECKING:
     import argparse
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
 EXIT_CODE_ALL_ISSUES_PROCESSED = EXIT_CODE_SUCCESS  # a subcommand-local alias, same protocol code
 DEVELOPER_CLI_COMMAND = "vibe"
 SESSION_TRUST_FLAG = "--trust"
-SESSION_OUTPUT_FORMAT = "text"
+SessionOutputFormat = Literal["text", "json"]
+SESSION_OUTPUT_FORMAT: SessionOutputFormat = "text"
 SESSION_EXPORT_FILE_NAME = "export.json"
 # The export's fields are not documented in this repository: the
 # extractor lists every field it knows, and the first real run
@@ -124,6 +137,19 @@ NIGHT_HEARTBEAT_VARIABLE = "NIGHT_HEARTBEAT_SECONDS"
 # provider-side failure (issue #118). Behind this flag, default OFF
 # (engineering-rules N1) until the draft ADR is accepted.
 INFRASTRUCTURE_RETRY_VARIABLE = "GABARIT_INFRA_RETRY"
+# The deep session trace (issue #134): one opt-in flag turns every
+# developer session into a fully traced one - the prompt is quoted in
+# the trace, the session prints its whole transcript instead of its
+# final answer, and the captured output is mirrored into the trace
+# line by line. Default OFF (engineering-rules N1): a normal run keeps
+# the trace exactly as ADR-0007 defines it.
+SESSION_VERBOSE_VARIABLE = "NIGHT_SESSION_VERBOSE"
+SESSION_VERBOSE_OUTPUT_FORMAT: SessionOutputFormat = "json"
+# The mirror thread gets a bounded grace period once the session process
+# exits: a pipe-inheriting descendant holding stdout must not hang the
+# loop, so a thread still alive after it is named in the trace and its
+# remaining lines are dropped (issue #134).
+MIRROR_DRAIN_TIMEOUT_SECONDS = 30
 STOP_REASON_INFRASTRUCTURE_FAILURE = "infrastructure_failure"
 STOP_REASON_KEYS = ("stop_reason", "stop", "outcome")
 MAXIMUM_INFRASTRUCTURE_RETRIES = 1
@@ -233,6 +259,84 @@ def read_flag_setting(*, variable_name: str) -> bool:
 def infrastructure_retry_enabled() -> bool:
     """The flag gate of the infrastructure retry (ADR-0019, draft)."""
     return read_flag_setting(variable_name=INFRASTRUCTURE_RETRY_VARIABLE)
+
+
+def session_verbose_enabled() -> bool:
+    """The flag gate of the deep session trace (issue #134).
+
+    An opt-in debugging aid, default off: the flag deepens what the
+    trace file collects - never what the protocol does.
+    """
+    return read_flag_setting(variable_name=SESSION_VERBOSE_VARIABLE)
+
+
+def log_session_prompt(
+    *,
+    prompt_path: Path,
+    session_label: str,
+    journal: NightJournal,
+) -> None:
+    """Append the session's whole prompt to the verbose trace.
+
+    The path alone names a file a later run may overwrite; the deep
+    trace quotes the prompt verbatim, so the post-mortem reads one
+    document. An unreadable prompt is named in the trace and the
+    session proceeds - the session itself fails loudly when the file
+    is truly broken.
+    """
+    try:
+        prompt_text = prompt_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as prompt_error:
+        journal.log(text=f"{session_label}: prompt unreadable: {prompt_error}")
+        return
+    journal.log(text=f"{session_label}: prompt ({prompt_path.name}):\n{prompt_text}")
+
+
+def mirror_output_stream(
+    *,
+    stream: Iterable[str] | None,
+    session_label: str,
+    journal: NightJournal,
+) -> None:
+    """Append every line of the session's captured output to the trace.
+
+    Runs as a daemon thread while the session runs. The mirror never
+    throttles the session it observes: once a trace write fails, the
+    stream keeps draining and the lines are dropped - a blocked pipe
+    would silently eat the session's whole time budget.
+    """
+    if stream is None:
+        return
+    trace_broken = False
+    for raw_line in stream:
+        if trace_broken:
+            continue
+        try:
+            journal.log(text=f"{session_label}: session output: {raw_line.rstrip('\n')}")
+        except OSError:
+            trace_broken = True
+
+
+def join_mirror_thread(
+    *,
+    mirror_thread: threading.Thread,
+    session_label: str,
+    journal: NightJournal,
+) -> None:
+    """Join the output mirror with a bounded grace period (issue #134).
+
+    A pipe-inheriting descendant still holding stdout after the session
+    exits must not hang the loop: a thread alive past the grace period
+    is named in the trace and its remaining lines are dropped.
+    """
+    mirror_thread.join(timeout=MIRROR_DRAIN_TIMEOUT_SECONDS)
+    if mirror_thread.is_alive():
+        journal.log(
+            text=(
+                f"{session_label}: the output mirror is still draining after"
+                f" {MIRROR_DRAIN_TIMEOUT_SECONDS}s - its remaining lines are dropped"
+            )
+        )
 
 
 def export_stop_reason(*, export_payload: dict[str, object]) -> str | None:
@@ -1004,23 +1108,25 @@ def build_session_command(
     export_directory: Path,
     maximum_session_turns: int,
     session_time_limit_seconds: int,
+    output_format: SessionOutputFormat = SESSION_OUTPUT_FORMAT,
 ) -> list[str]:
-    """Build the headless session command: trusted, text output, bounded.
+    """Build the headless session command: trusted, bounded, cost export.
 
     ``--trust`` is the documented scripting pattern: programmatic mode
     never prompts for trust, so without the flag a fresh clone would
     run every session with the project's ``.vibe/`` profile silently
     ignored. The trust is temporary - this invocation only - which is
-    exactly the blast radius an unattended session should have.
+    exactly the blast radius an unattended session should have. The
+    output format is the caller's choice: ``text`` (the default, the
+    final answer only) or the deep trace's whole-session transcript.
     """
-    """Build the headless session command: text output, bounded budget, cost export."""
     return [
         DEVELOPER_CLI_COMMAND,
         SESSION_TRUST_FLAG,
         "--prompt-file",
         str(prompt_path),
         "--output",
-        SESSION_OUTPUT_FORMAT,
+        output_format,
         "--output-dir",
         str(export_directory),
         "--max-turns",
@@ -1230,7 +1336,17 @@ def run_developer_session(
     session is still running and how much of its budget is spent. The
     route, when the routing table resolves one, names the session's
     model and thinking level in the trace before the session starts.
+
+    With ``NIGHT_SESSION_VERBOSE`` on (issue #134), the same function
+    runs the deep session trace instead: the prompt is quoted in full
+    before the session starts, the session switches to ``--output
+    json`` - the whole-session transcript - and its captured output
+    is mirrored into the trace line by line, while the terminal keeps
+    its terse contract (issue 110). The cost export lands in the
+    trace verbatim. An opt-in debugging aid: the default run changes
+    nothing.
     """
+    verbose = session_verbose_enabled()
     export_directory = resolve_export_directory(prompt_path=prompt_path)
     export_directory.mkdir(parents=True, exist_ok=True)
     command = extend_command_with_route(
@@ -1239,6 +1355,7 @@ def run_developer_session(
             export_directory=export_directory,
             maximum_session_turns=maximum_session_turns,
             session_time_limit_seconds=session_time_limit_seconds,
+            output_format=SESSION_VERBOSE_OUTPUT_FORMAT if verbose else SESSION_OUTPUT_FORMAT,
         ),
         route=route,
         developer_model=os.environ.get(NIGHT_MODEL_VARIABLE, "").strip(),
@@ -1252,8 +1369,37 @@ def run_developer_session(
                 f" (model {route.model}, thinking {route.thinking or 'default'})"
             ),
         )
+    if verbose:
+        journal.log(text=f"{session_label}: deep session trace on ({SESSION_VERBOSE_VARIABLE})")
+        log_session_prompt(
+            prompt_path=prompt_path,
+            session_label=session_label,
+            journal=journal,
+        )
     started_at = time.monotonic()
-    process = subprocess.Popen(command, cwd=REPOSITORY_ROOT)
+    mirror_thread: threading.Thread | None = None
+    if verbose:
+        captured_process = subprocess.Popen(
+            command,
+            cwd=REPOSITORY_ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        mirror_thread = threading.Thread(
+            target=mirror_output_stream,
+            kwargs={
+                "stream": captured_process.stdout,
+                "session_label": session_label,
+                "journal": journal,
+            },
+            daemon=True,
+        )
+        mirror_thread.start()
+        process: subprocess.Popen[str] | subprocess.Popen[bytes] = captured_process
+    else:
+        process = subprocess.Popen(command, cwd=REPOSITORY_ROOT)
     if heartbeat_seconds > 0:
         next_heartbeat_at = time.monotonic() + heartbeat_seconds
         while process.poll() is None:
@@ -1275,8 +1421,16 @@ def run_developer_session(
                 )
                 next_heartbeat_at = time.monotonic() + heartbeat_seconds
     exit_code = process.wait()
+    if mirror_thread is not None:
+        join_mirror_thread(
+            mirror_thread=mirror_thread,
+            session_label=session_label,
+            journal=journal,
+        )
     elapsed_seconds = int(time.monotonic() - started_at)
     export_payload = read_session_export(export_directory=export_directory)
+    if verbose and export_payload is not None:
+        journal.log(text=f"{session_label}: export: {json.dumps(export_payload, sort_keys=True)}")
     return exit_code, elapsed_seconds, export_payload
 
 
