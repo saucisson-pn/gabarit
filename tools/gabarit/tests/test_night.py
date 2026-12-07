@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -33,6 +34,8 @@ from gabarit.night import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     import pytest
 
 ROUTING_TABLE = {
@@ -482,3 +485,26 @@ def test_explicit_directive_caps_at_one_retry_per_issue(
         routing_table=None,
     )
     assert len(sessions) == 2
+
+
+def test_fetch_item_comments_walks_every_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The comment fetch paginates: a directive past the first page stays visible."""
+    captured: list[list[str]] = []
+
+    def fake_try_gh(*, arguments: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        captured.append(list(arguments))
+        return subprocess.CompletedProcess(
+            args=["gh", *arguments],
+            returncode=0,
+            stdout='[{"id": 1}, {"id": 2}, "not-a-dict"]',
+            stderr="",
+        )
+
+    monkeypatch.setattr(night, "try_gh", fake_try_gh)
+    comments = night.fetch_item_comments(repository_slug="owner/repository", item_number=61)
+    assert comments == [{"id": 1}, {"id": 2}]
+    assert captured == [
+        ["api", "--paginate", "repos/owner/repository/issues/61/comments?per_page=100"],
+    ]

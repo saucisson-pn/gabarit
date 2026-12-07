@@ -137,6 +137,7 @@ DEFAULT_CANDIDATE_COUNT = 10
 OPEN_ISSUES_PAGE_SIZE = 100
 OPEN_PULL_REQUESTS_PAGE_SIZE = 100
 BRANCHES_PAGE_SIZE = 100
+COMMENTS_PAGE_SIZE = 100
 DAILY_BRANCH_NAME = "daily"
 PROMPTS_DIRECTORY_NAME = ".night/sessions"
 RUN_DIRECTORY_FORMAT = "%Y%m%d-%H%M%S"
@@ -573,9 +574,21 @@ def fetch_item_comments(
     covers both kinds of worklist item. A refused call is not "no
     comments": it returns None so the caller reports an unverified
     escalation instead of a false all-clear.
+
+    The comment stream is paginated: the endpoint serves 30 comments
+    per page by default, so an item with more comments than one page
+    would silently hide the tail - on the control issue that tail is
+    the directive file itself (ADR-0015). ``--paginate`` walks every
+    page, and an explicit ``per_page`` keeps the walk at few requests;
+    gh concatenates the pages into the single JSON array parsed below.
     """
     completed_process = try_gh(
-        arguments=["api", f"repos/{repository_slug}/issues/{item_number}/comments"],
+        arguments=[
+            "api",
+            "--paginate",
+            f"repos/{repository_slug}/issues/{item_number}/comments"
+            f"?per_page={COMMENTS_PAGE_SIZE}",
+        ],
     )
     if completed_process.returncode != EXIT_CODE_SUCCESS:
         print(
