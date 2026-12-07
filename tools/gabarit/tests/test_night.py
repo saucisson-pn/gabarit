@@ -514,6 +514,7 @@ def test_fetch_item_comments_fails_closed_on_a_refused_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A refused gh call means the comments are unknown, never an empty all-clear."""
+
     def fake_try_gh(*, arguments: Sequence[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(
             args=["gh", *arguments],
