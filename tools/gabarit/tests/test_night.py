@@ -508,3 +508,20 @@ def test_fetch_item_comments_walks_every_page(
     assert captured == [
         ["api", "--paginate", "repos/owner/repository/issues/61/comments?per_page=100"],
     ]
+
+
+def test_fetch_item_comments_fails_closed_on_a_refused_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused gh call means the comments are unknown, never an empty all-clear."""
+    def fake_try_gh(*, arguments: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=["gh", *arguments],
+            returncode=1,
+            stdout="",
+            stderr="denied",
+        )
+
+    monkeypatch.setattr(night, "try_gh", fake_try_gh)
+    comments = night.fetch_item_comments(repository_slug="owner/repository", item_number=61)
+    assert comments is None
