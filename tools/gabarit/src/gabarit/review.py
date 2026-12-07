@@ -44,6 +44,14 @@ before the escalation goes to the human. The stop comment
 deliberately carries none of the merge gate's parsing lines: the
 aggregated report of the completed walk stays the only gate record.
 
+Setting ``GABARIT_REBASE_FIRST`` (default off, draft ADR-0022,
+engineering-rules N1) adds one precondition to the same entry: a head
+whose merge-base with the fetched base ref is not that ref's tip is
+refused before any reviewer session runs (exit 3, preconditions
+unmet) - the merge lands only a fast-forward of the reviewed head
+(ADR-0016), so a stale base wastes the whole walk, and the rebase
+that follows voids every SHA of the coverage record.
+
 Every count is recomputed locally (never trusted from a session);
 the aggregated report (one section per commit, the composition pass,
 and totals) is what
@@ -81,7 +89,7 @@ import sys
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, cast
 
-from gabarit import session
+from gabarit import rebase_first, session
 from gabarit._shared import (
     EXIT_CODE_CRITERIA_UNMET,
     EXIT_CODE_PROTOCOL_FAILURE,
@@ -1615,6 +1623,11 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_CODE_CRITERIA_UNMET
+    if rebase_first.rebase_first_enabled():
+        stale_base_reason = rebase_first.stale_base_refusal(base_ref=base_ref)
+        if stale_base_reason is not None:
+            print(f"Review refused: {stale_base_reason}.", file=sys.stderr)
+            return EXIT_CODE_PRECONDITIONS_UNMET
     walk_base_sha = run_git(arguments=["rev-parse", f"origin/{base_ref}"]).strip()
     goal_text = load_pr_goal(pull_request=pull_request)
     write_pr_goal(goal_text=goal_text, review_directory=REVIEW_DIRECTORY)
