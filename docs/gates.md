@@ -19,7 +19,7 @@ reason exists to split them.
 
 | Gate id | Flavor(s) | What it enforces |
 | ------- | --------- | ---------------- |
-| english-only | agnostic | G4: repository artifacts are English |
+| english-only | agnostic | G4: repository artifacts are English; argued exceptions live in `french-allowlist.txt` |
 | adr-sequence | agnostic | Decision series unique and gap-free (docs/rules.md) |
 | ruff-lint | agnostic | Lint (python ecosystem, CI step) |
 | ruff-format | agnostic | Format check (python ecosystem) |
@@ -51,6 +51,18 @@ with `#`; blank lines are ignored. Every license-gate flavor
 admission judgment lives in one place per repository. When the
 platform registry hosts a shared allowlist, the file becomes the
 pin-synced copy (ADR-0010).
+
+### french-allowlist.txt
+
+Bare relative POSIX paths, one per line, sorted. Comment lines start
+with `#`; blank lines are ignored. The english-only gate skips each
+listed file in the whole-scope scan; the commit-subject shape never
+reads the file. The file is absent by default: an instance commits it
+only to argue a deliberate exception (a bilingual reference table,
+for example) in its own pull request - the license-allowlist
+precedent: the allowed set is configuration, not constitution. A
+present but unreadable file fails the gate closed as a protocol
+failure.
 
 ### platform-lock.txt
 
