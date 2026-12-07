@@ -111,6 +111,8 @@ COMPOSITION_SECTION_LABEL = "Composition pass over the commit walk (H5)"
 SHORT_SHA_LENGTH = 12
 EXIT_CODE_FAILURE = EXIT_CODE_CRITERIA_UNMET  # local alias: a bundle component is missing
 EXIT_CODE_PRECONDITIONS_UNMET = 3  # the review never started: not a verdict, not an attempt
+CHECKPOINT_DIRECTORY_NAME = "checkpoints"
+CHECKPOINT_FILE_TEMPLATE = "pr-{pull_request_number}.json"
 
 
 @dataclass(frozen=True)
@@ -552,6 +554,171 @@ def finding_payload(*, finding: session.ReviewFinding) -> dict[str, object]:
     if finding.superseded_evidence is not None:
         payload["superseded_evidence"] = finding.superseded_evidence
     return payload
+
+
+def resolve_checkpoint_path(*, pull_request_number: int) -> Path:
+    """The per-pull-request checkpoint store, under the review directory."""
+    return (
+        REVIEW_DIRECTORY
+        / CHECKPOINT_DIRECTORY_NAME
+        / CHECKPOINT_FILE_TEMPLATE.format(pull_request_number=pull_request_number)
+    )
+
+
+def commit_review_payload(*, commit_review: CommitReview) -> dict[str, object]:
+    """Render one clean reviewed commit as plain JSON data."""
+    return {
+        "sha": commit_review.sha,
+        "subject": commit_review.subject,
+        "findings": [
+            finding_payload(finding=finding) for finding in commit_review.findings
+        ],
+    }
+
+
+def commit_review_from_payload(*, payload: object) -> CommitReview | None:
+    """Rebuild one stored review; None means: not a stored review.
+
+    Every field is checked: a damaged entry is dropped by the loader,
+    never guessed through (fail closed, issue #139).
+    """
+    if not isinstance(payload, dict):
+        return None
+    sha = payload.get("sha")
+    subject = payload.get("subject")
+    raw_findings = payload.get("findings")
+    if not isinstance(sha, str) or not isinstance(subject, str):
+        return None
+    if not isinstance(raw_findings, list):
+        return None
+    findings: list[session.ReviewFinding] = []
+    for raw_finding in raw_findings:
+        if not isinstance(raw_finding, dict):
+            return None
+        severity = raw_finding.get("severity")
+        file_name = raw_finding.get("file")
+        line = raw_finding.get("line")
+        rule = raw_finding.get("rule")
+        evidence = raw_finding.get("evidence")
+        superseded_evidence = raw_finding.get("superseded_evidence")
+        if not all(
+            isinstance(value, str) for value in (severity, file_name, rule, evidence)
+        ):
+            return None
+        if not isinstance(line, int) or isinstance(line, bool):
+            return None
+        try:
+            finding_severity = session.FindingSeverity(severity)
+        except ValueError:
+            return None
+        findings.append(
+            session.ReviewFinding(
+                severity=finding_severity,
+                file=file_name,
+                line=line,
+                rule=rule,
+                evidence=evidence,
+                superseded_evidence=(
+                    superseded_evidence if isinstance(superseded_evidence, str) else None
+                ),
+            )
+        )
+    return CommitReview(
+        sha=sha,
+        subject=subject,
+        findings=findings,
+        counts=session.count_by_severity(findings=findings),
+    )
+
+
+def load_checkpoint_store(
+    *,
+    path: Path,
+    pull_request_number: int,
+    walk_base_sha: str,
+    commit_shas: Sequence[str],
+) -> tuple[list[CommitReview], dict[str, int]]:
+    """Load the reviewed prefix and its fix-cycle counts; damage starts over.
+
+    A stored entry counts only when its SHA sits at the same position of
+    the current walk: the longest matching prefix is kept, everything
+    after the first mismatch is stale (a rewritten commit) and dropped.
+    Another pull request, a moved base or an unreadable file drops the
+    store whole, and the fix-cycle counts survive only with the exact
+    prefix they were recorded against - fail closed, never a benefit
+    of the doubt (issue #139).
+    """
+    if not path.is_file():
+        return [], {}
+    try:
+        payload: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as store_error:
+        print(f"Warning: the checkpoint store {path.name} is unreadable ({store_error}).")
+        return [], {}
+    if not isinstance(payload, dict):
+        print(f"Warning: the checkpoint store {path.name} is not an object - starting over.")
+        return [], {}
+    if payload.get("pr_number") != pull_request_number:
+        return [], {}
+    if payload.get("walk_base_sha") != walk_base_sha:
+        return [], {}
+    raw_entries = payload.get("commits")
+    raw_cycles = payload.get("fix_cycles")
+    if not isinstance(raw_entries, list) or not isinstance(raw_cycles, dict):
+        return [], {}
+    prefix: list[CommitReview] = []
+    for position, raw_entry in enumerate(raw_entries):
+        if position >= len(commit_shas):
+            break
+        commit_review = commit_review_from_payload(payload=raw_entry)
+        if commit_review is None or commit_review.sha != commit_shas[position]:
+            break
+        if commit_review.findings:
+            # The stored prefix is clean by construction (the walk never
+            # checkpoints a commit with findings): an entry that carries
+            # findings is a damaged store - the prefix ends here.
+            break
+        prefix.append(commit_review)
+    fix_cycles: dict[str, int] = {}
+    if len(prefix) == len(raw_entries):
+        for slot, raw_count in raw_cycles.items():
+            if isinstance(slot, str) and isinstance(raw_count, int) and raw_count > 0:
+                fix_cycles[slot] = raw_count
+    return prefix, fix_cycles
+
+
+def save_checkpoint_store(
+    *,
+    path: Path,
+    pull_request_number: int,
+    walk_base_sha: str,
+    commit_reviews: Sequence[CommitReview],
+    fix_cycles: dict[str, int],
+) -> None:
+    """Persist the reviewed prefix after every clean commit (issue #139).
+
+    A run that dies at any moment loses only the suffix: the binding
+    rule of issue #41 stays intact, because a checkpoint is not a
+    verdict - the verdict exists exactly when the aggregated report
+    does.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "pr_number": pull_request_number,
+                "walk_base_sha": walk_base_sha,
+                "commits": [
+                    commit_review_payload(commit_review=commit_review)
+                    for commit_review in commit_reviews
+                ],
+                "fix_cycles": dict(sorted(fix_cycles.items())),
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
 
 def render_report_payload(
