@@ -33,6 +33,17 @@ the finding stays on the record and stops counting toward the merge
 gate, and a supersession the walk cannot resolve is a warning under
 which the finding stands - fail closed (issue #50).
 
+Setting ``GABARIT_INCREMENTAL_REVIEW`` (default off, draft ADR-0021,
+engineering-rules N1) makes the same walk incremental (issue #139):
+every clean commit is checkpointed by full SHA after its session, a
+resumed run re-uses the checkpointed prefix and pays only the
+unreviewed suffix, the walk stops at the first commit carrying ANY
+finding - a progress comment posts that commit's findings at once,
+never a verdict - and a commit slot is capped at three fix cycles
+before the escalation goes to the human. The stop comment
+deliberately carries none of the merge gate's parsing lines: the
+aggregated report of the completed walk stays the only gate record.
+
 Every count is recomputed locally (never trusted from a session);
 the aggregated report (one section per commit, the composition pass,
 and totals) is what
@@ -88,6 +99,7 @@ from gabarit._shared import (
     section_string_list,
     try_gh,
 )
+from gabarit.night import read_flag_setting
 
 if TYPE_CHECKING:
     import argparse
@@ -111,8 +123,12 @@ COMPOSITION_SECTION_LABEL = "Composition pass over the commit walk (H5)"
 SHORT_SHA_LENGTH = 12
 EXIT_CODE_FAILURE = EXIT_CODE_CRITERIA_UNMET  # local alias: a bundle component is missing
 EXIT_CODE_PRECONDITIONS_UNMET = 3  # the review never started: not a verdict, not an attempt
+INCREMENTAL_REVIEW_VARIABLE = "GABARIT_INCREMENTAL_REVIEW"
 CHECKPOINT_DIRECTORY_NAME = "checkpoints"
 CHECKPOINT_FILE_TEMPLATE = "pr-{pull_request_number}.json"
+MAXIMUM_FIX_CYCLES = 3  # per commit slot, then the human decides (issue #139)
+PROGRESS_COMMENT_HEADER = "## Review driver progress (incremental walk, ADR-0021 draft)"
+PROGRESS_CAP_HEADER = "## Review driver progress - fix-cycle cap reached (ADR-0021 draft)"
 
 
 @dataclass(frozen=True)
@@ -136,6 +152,23 @@ class CommitWalkEntry:
     sha: str
     subject: str
     message: str
+
+
+@dataclass(frozen=True)
+class CommitWalkOutcome:
+    """One walk's result: the clean reviews, the walk, and the stop.
+
+    ``stopped_index`` and ``stopped_review`` name the commit the
+    incremental walk stopped at (None: the walk completed). The
+    stopped commit is never part of ``commit_reviews``: its review is
+    a stop, not a checkpoint - the fixed replacement is reviewed
+    fresh under its own SHA (issue #139).
+    """
+
+    commit_reviews: list[CommitReview]
+    walk: list[CommitWalkEntry]
+    stopped_index: int | None
+    stopped_review: CommitReview | None
 
 
 def read_text_file(*, path: Path) -> str:
@@ -556,6 +589,16 @@ def finding_payload(*, finding: session.ReviewFinding) -> dict[str, object]:
     return payload
 
 
+def incremental_review_enabled() -> bool:
+    """Read ``GABARIT_INCREMENTAL_REVIEW``: the fail-fast walk (ADR-0021 draft).
+
+    Absent or unrecognized is off, the shared fail-closed flag contract:
+    a typo never silently changes the review protocol
+    (engineering-rules N1, issue #139).
+    """
+    return read_flag_setting(variable_name=INCREMENTAL_REVIEW_VARIABLE)
+
+
 def resolve_checkpoint_path(*, pull_request_number: int) -> Path:
     """The per-pull-request checkpoint store, under the review directory."""
     return (
@@ -719,6 +762,168 @@ def save_checkpoint_store(
         + "\n",
         encoding="utf-8",
     )
+
+
+def resolve_fix_cycle(
+    *,
+    fix_cycles: dict[str, int],
+    parent_sha: str,
+    maximum_fix_cycles: int,
+) -> tuple[int, bool]:
+    """The slot's next fix-cycle number, and whether the cap is exceeded.
+
+    A slot is the child of one parent SHA: an amend keeps the parent,
+    so the count follows the commit position, not the changing SHAs.
+    Three recorded stops mean three corrections were tried; a fourth
+    stop at the same slot is the human's call (issue #139).
+    """
+    recorded = fix_cycles.get(parent_sha, 0)
+    return recorded + 1, recorded >= maximum_fix_cycles
+
+
+def render_goal_progress_comment(
+    *,
+    pull_request_number: int,
+    goal_findings: Sequence[session.ReviewFinding],
+) -> str:
+    """The stop comment when the goal's own evidence fails (issue #139).
+
+    Driver-verified findings cost no session, so the walk never starts
+    on a goal that already blocks the merge.
+    """
+    return "\n".join(
+        [
+            PROGRESS_COMMENT_HEADER,
+            "",
+            f"Pull request #{pull_request_number}: the incremental review"
+            " stopped before any commit session - the pull request goal's"
+            " own mechanical claims do not hold.",
+            "",
+            "This is not a review report: no verdict, no merge ticket.",
+            "",
+            session.render_commit_section(
+                commit_label="Pull request goal evidence (driver-verified)",
+                findings=list(goal_findings),
+                counts=session.count_by_severity(findings=list(goal_findings)),
+            ),
+            "",
+            "Fix the goal (a `gh pr edit` body correction, or the code a"
+            " cited path names), then re-run `make review PR=...`: this"
+            " check is driver-side and costs no session.",
+        ]
+    ) + "\n"
+
+
+def render_progress_comment(
+    *,
+    pull_request_number: int,
+    commit_review: CommitReview,
+    commit_position: int,
+    total_commits: int,
+    fix_cycle: int,
+    maximum_fix_cycles: int,
+) -> str:
+    """The fail-fast stop comment: the findings now, never a merge ticket.
+
+    The header is deliberately not the aggregated report's, and no
+    ``reviewed head:`` or ``Reviewed walk:`` line appears here: the
+    merge driver and the sync gate parse those lines back, and a
+    partial walk must never read as a verdict (issues #41, #50).
+    """
+    return "\n".join(
+        [
+            PROGRESS_COMMENT_HEADER,
+            "",
+            f"Pull request #{pull_request_number}: the incremental review"
+            f" stopped at commit {commit_position + 1} of {total_commits}"
+            f" (`{commit_review.sha[:SHORT_SHA_LENGTH]}`: {commit_review.subject}).",
+            "",
+            "This is not a review report: no verdict, no merge ticket. The"
+            " merge driver still requires the aggregated report of a"
+            " completed walk over the current head.",
+            "",
+            session.render_commit_section(
+                commit_label=(
+                    f"Findings of commit {commit_review.sha[:SHORT_SHA_LENGTH]}"
+                    f" ({commit_review.subject})"
+                ),
+                findings=commit_review.findings,
+                counts=commit_review.counts,
+            ),
+            "",
+            f"Progress: the first {commit_position} commit(s) of the walk"
+            " are reviewed clean and checkpointed by SHA - a re-run pays"
+            " only the suffix, never the prefix.",
+            "",
+            f"Fix cycle {fix_cycle} of at most {maximum_fix_cycles} for"
+            " this commit slot. Fix the commit itself (amend it, rebase"
+            " the rest of the branch on it), push, wait for CI, then"
+            " re-run `make review PR=...`. While ADR-0021 stays a draft,"
+            " rewriting this feature branch before its merge is the"
+            " incremental contract; `daily` and `main` stay unwritable"
+            " as ever.",
+        ]
+    ) + "\n"
+
+
+def render_fix_cycle_cap_comment(
+    *,
+    pull_request_number: int,
+    commit_review: CommitReview,
+    maximum_fix_cycles: int,
+) -> str:
+    """The cap comment: no further session on this slot, the human decides.
+
+    Three corrections were tried and the commit still carries findings:
+    the finding is either contested (a false positive to argue in the
+    open) or beyond the session. Either way the next act is human
+    (issue #139).
+    """
+    return "\n".join(
+        [
+            PROGRESS_CAP_HEADER,
+            "",
+            f"Pull request #{pull_request_number}: commit"
+            f" `{commit_review.sha[:SHORT_SHA_LENGTH]}`"
+            f" ({commit_review.subject}) still carries findings after"
+            f" {maximum_fix_cycles} fix cycles - the per-slot cap"
+            " (issue #139). The incremental walk parks here: no further"
+            " reviewer session runs on this commit slot.",
+            "",
+            "Escalate: label the backing issue `needs-human`, quote the"
+            " findings below, and name what the three fixes tried. The"
+            " human decides in the open, on the record.",
+            "",
+            session.render_commit_section(
+                commit_label=(
+                    f"Findings of commit {commit_review.sha[:SHORT_SHA_LENGTH]}"
+                    f" ({commit_review.subject}), last review"
+                ),
+                findings=commit_review.findings,
+                counts=commit_review.counts,
+            ),
+        ]
+    ) + "\n"
+
+
+def post_comment_body(*, pull_request_number: int, comment_text: str) -> None:
+    """Post one comment on the pull request; warn, never block."""
+    completed_process = try_gh(
+        arguments=[
+            "pr",
+            "comment",
+            str(pull_request_number),
+            "--body",
+            comment_text,
+        ]
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(
+            f"Warning: could not post the progress comment"
+            f" ({completed_process.stderr.strip()}); the stop is unchanged,"
+            " but the audit trail is incomplete.",
+            file=sys.stderr,
+        )
 
 
 def render_report_payload(
@@ -962,7 +1167,13 @@ def run_commit_walk(
     decisions: Sequence[tuple[str, str]],
     reviewer_model: str,
     sessions_root: Path,
-) -> tuple[list[CommitReview], list[CommitWalkEntry]]:
+    incremental: bool = False,
+    resume_reviews: Sequence[CommitReview] = (),
+    checkpoint_path: Path | None = None,
+    pull_request_number: int = 0,
+    walk_base_sha: str = "",
+    fix_cycles: dict[str, int] | None = None,
+) -> CommitWalkOutcome:
     """Run one isolated reviewer session per commit, oldest first.
 
     Collects the walk (every commit's full message) beside the
@@ -971,10 +1182,19 @@ def run_commit_walk(
     reviewer answer that violates the contract raises
     ``ReviewProtocolError``; the driver turns that into protocol
     failure.
+
+    The incremental walk (flag on, ADR-0021 draft, issue #139) re-uses
+    the checkpointed prefix without a session, checkpoints every clean
+    commit after its session, and stops at the first commit carrying
+    any finding: the stop is not a verdict, the faulty commit is never
+    checkpointed, and the caller posts the progress comment. The
+    default walk reviews every commit and always completes - the
+    flag-off behavior is unchanged.
     """
     commit_reviews: list[CommitReview] = []
     walk: list[CommitWalkEntry] = []
     for commit_index, commit_sha in enumerate(commit_shas, start=1):
+        commit_position = commit_index - 1
         commit_subject_text = commit_subject(commit_sha=commit_sha)
         commit_message_text = commit_message(commit_sha=commit_sha)
         walk.append(
@@ -984,6 +1204,13 @@ def run_commit_walk(
                 message=commit_message_text,
             )
         )
+        if commit_position < len(resume_reviews):
+            commit_reviews.append(resume_reviews[commit_position])
+            print(
+                f"Commit {commit_sha[:SHORT_SHA_LENGTH]}:"
+                " re-used from the checkpoint - no session re-paid."
+            )
+            continue
         bundle_text = build_commit_bundle(
             goal_text=goal_text,
             commit_sha=commit_sha,
@@ -1006,21 +1233,40 @@ def run_commit_walk(
                 f"the reviewer answer for commit {commit_sha}"
                 f" violated the contract: {protocol_error}"
             ) from protocol_error
-        commit_reviews.append(
-            CommitReview(
-                sha=commit_sha,
-                subject=commit_subject_text,
-                findings=findings,
-                counts=counts,
-            )
+        commit_review = CommitReview(
+            sha=commit_sha,
+            subject=commit_subject_text,
+            findings=findings,
+            counts=counts,
         )
+        if incremental and commit_review.findings:
+            return CommitWalkOutcome(
+                commit_reviews=commit_reviews,
+                walk=walk,
+                stopped_index=commit_position,
+                stopped_review=commit_review,
+            )
+        commit_reviews.append(commit_review)
+        if incremental and checkpoint_path is not None:
+            save_checkpoint_store(
+                path=checkpoint_path,
+                pull_request_number=pull_request_number,
+                walk_base_sha=walk_base_sha,
+                commit_reviews=commit_reviews,
+                fix_cycles=fix_cycles if fix_cycles is not None else {},
+            )
         print(
             f"Commit {commit_sha[:SHORT_SHA_LENGTH]}:"
             f" {counts[session.FindingSeverity.BLOCKING]} BLOCKING,"
             f" {counts[session.FindingSeverity.TO_FIX]} TO-FIX,"
             f" {counts[session.FindingSeverity.SUGGESTION]} SUGGESTION."
         )
-    return commit_reviews, walk
+    return CommitWalkOutcome(
+        commit_reviews=commit_reviews,
+        walk=walk,
+        stopped_index=None,
+        stopped_review=None,
+    )
 
 
 def run_composition_pass(
@@ -1144,6 +1390,34 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             f"Pull request goal: {len(goal_findings)} BLOCKING evidence"
             " finding(s) - the merge driver will refuse."
         )
+    incremental = incremental_review_enabled()
+    checkpoint_path = (
+        resolve_checkpoint_path(pull_request_number=arguments.pr_number) if incremental else None
+    )
+    resume_reviews: list[CommitReview] = []
+    fix_cycles: dict[str, int] = {}
+    if incremental:
+        if goal_findings:
+            post_comment_body(
+                pull_request_number=arguments.pr_number,
+                comment_text=render_goal_progress_comment(
+                    pull_request_number=arguments.pr_number,
+                    goal_findings=goal_findings,
+                ),
+            )
+            return EXIT_CODE_CRITERIA_UNMET
+        if checkpoint_path is not None:
+            resume_reviews, fix_cycles = load_checkpoint_store(
+                path=checkpoint_path,
+                pull_request_number=arguments.pr_number,
+                walk_base_sha=walk_base_sha,
+                commit_shas=commit_shas,
+            )
+            if resume_reviews:
+                print(
+                    f"Resuming: {len(resume_reviews)} checkpointed commit(s)"
+                    " re-used - no session re-paid."
+                )
     decisions = collect_decisions()
     print(
         f"Reviewing PR #{arguments.pr_number} against {base_ref}:"
@@ -1154,13 +1428,76 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     if sessions_root.exists():
         shutil.rmtree(sessions_root)
     try:
-        commit_reviews, walk = run_commit_walk(
+        walk_outcome = run_commit_walk(
             goal_text=goal_text,
             commit_shas=commit_shas,
             decisions=decisions,
             reviewer_model=reviewer_model,
             sessions_root=sessions_root,
+            incremental=incremental,
+            resume_reviews=resume_reviews,
+            checkpoint_path=checkpoint_path,
+            pull_request_number=arguments.pr_number,
+            walk_base_sha=walk_base_sha,
+            fix_cycles=fix_cycles,
         )
+        if walk_outcome.stopped_review is not None and walk_outcome.stopped_index is not None:
+            parent_sha = (
+                walk_outcome.walk[walk_outcome.stopped_index - 1].sha
+                if walk_outcome.stopped_index > 0
+                else walk_base_sha
+            )
+            fix_cycle, cap_exceeded = resolve_fix_cycle(
+                fix_cycles=fix_cycles,
+                parent_sha=parent_sha,
+                maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
+            )
+            if checkpoint_path is not None:
+                save_checkpoint_store(
+                    path=checkpoint_path,
+                    pull_request_number=arguments.pr_number,
+                    walk_base_sha=walk_base_sha,
+                    commit_reviews=walk_outcome.commit_reviews,
+                    fix_cycles=fix_cycles,
+                )
+            if cap_exceeded:
+                post_comment_body(
+                    pull_request_number=arguments.pr_number,
+                    comment_text=render_fix_cycle_cap_comment(
+                        pull_request_number=arguments.pr_number,
+                        commit_review=walk_outcome.stopped_review,
+                        maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
+                    ),
+                )
+                print(
+                    "Fix-cycle cap exceeded on this commit slot -"
+                    " the escalation goes to the human (issue #139).",
+                    file=sys.stderr,
+                )
+                return EXIT_CODE_CRITERIA_UNMET
+            fix_cycles[parent_sha] = fix_cycle
+            if checkpoint_path is not None:
+                save_checkpoint_store(
+                    path=checkpoint_path,
+                    pull_request_number=arguments.pr_number,
+                    walk_base_sha=walk_base_sha,
+                    commit_reviews=walk_outcome.commit_reviews,
+                    fix_cycles=fix_cycles,
+                )
+            post_comment_body(
+                pull_request_number=arguments.pr_number,
+                comment_text=render_progress_comment(
+                    pull_request_number=arguments.pr_number,
+                    commit_review=walk_outcome.stopped_review,
+                    commit_position=walk_outcome.stopped_index,
+                    total_commits=len(commit_shas),
+                    fix_cycle=fix_cycle,
+                    maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
+                ),
+            )
+            return EXIT_CODE_CRITERIA_UNMET
+        commit_reviews = walk_outcome.commit_reviews
+        walk = walk_outcome.walk
         commit_reviews, composition_findings = run_composition_pass(
             goal_text=goal_text,
             walk=walk,
@@ -1213,4 +1550,6 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     all_findings = standing_findings + list(goal_findings) + list(composition_findings)
     if session.count_by_severity(findings=all_findings)[session.FindingSeverity.BLOCKING] > 0:
         return EXIT_CODE_CRITERIA_UNMET
+    if incremental and checkpoint_path is not None:
+        checkpoint_path.unlink(missing_ok=True)
     return EXIT_CODE_SUCCESS

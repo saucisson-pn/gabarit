@@ -180,3 +180,216 @@ def test_checkpoint_store_ends_the_prefix_at_an_entry_with_findings(tmp_path: Pa
         commit_shas=["1" * 40, "2" * 40],
     )
     assert [entry.sha for entry in prefix] == ["1" * 40]
+
+
+def test_resolve_fix_cycle_counts_the_slot_and_flags_the_cap() -> None:
+    """Three recorded stops cap the slot; the fourth stop is the human's call."""
+    first_cycle, first_capped = review.resolve_fix_cycle(
+        fix_cycles={},
+        parent_sha=WALK_BASE_SHA,
+        maximum_fix_cycles=3,
+    )
+    second_cycle, second_capped = review.resolve_fix_cycle(
+        fix_cycles={WALK_BASE_SHA: 1},
+        parent_sha=WALK_BASE_SHA,
+        maximum_fix_cycles=3,
+    )
+    third_cycle, third_capped = review.resolve_fix_cycle(
+        fix_cycles={WALK_BASE_SHA: 2},
+        parent_sha=WALK_BASE_SHA,
+        maximum_fix_cycles=3,
+    )
+    fourth_cycle, fourth_capped = review.resolve_fix_cycle(
+        fix_cycles={WALK_BASE_SHA: 3},
+        parent_sha=WALK_BASE_SHA,
+        maximum_fix_cycles=3,
+    )
+    assert (first_cycle, first_capped) == (1, False)
+    assert (second_cycle, second_capped) == (2, False)
+    assert (third_cycle, third_capped) == (3, False)
+    assert (fourth_cycle, fourth_capped) == (4, True)
+
+
+def test_render_progress_comment_posts_findings_without_gating_lines() -> None:
+    """The stop comment carries the findings and none of the gate's lines."""
+    comment = review.render_progress_comment(
+        pull_request_number=PULL_REQUEST_NUMBER,
+        commit_review=_faulty_review("2" * 40),
+        commit_position=2,
+        total_commits=5,
+        fix_cycle=1,
+        maximum_fix_cycles=3,
+    )
+    assert "stopped at commit 3 of 5" in comment
+    assert "Fix cycle 1 of at most 3" in comment
+    assert "A trailing blank line." in comment
+    assert "## Reviewer agent report" not in comment
+    assert "reviewed head:" not in comment
+    assert "Reviewed walk:" not in comment
+    assert "not a review report" in comment
+
+
+def test_render_fix_cycle_cap_comment_directs_the_escalation() -> None:
+    """The cap comment names the human act and quotes the findings."""
+    comment = review.render_fix_cycle_cap_comment(
+        pull_request_number=PULL_REQUEST_NUMBER,
+        commit_review=_faulty_review("2" * 40),
+        maximum_fix_cycles=3,
+    )
+    assert "after 3 fix cycles" in comment
+    assert "needs-human" in comment
+    assert "A trailing blank line." in comment
+    assert "## Reviewer agent report" not in comment
+
+
+def _patch_walk_edges(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    faulty_positions: set[int],
+) -> list[str]:
+    """Patch the walk's edges; return the log of the session calls made."""
+    calls: list[str] = []
+    monkeypatch.setattr(review, "RULES_DOCUMENT_PATH", _write_component(tmp_path, "rules.md", "R"))
+    monkeypatch.setattr(
+        review,
+        "ENGINEERING_RULES_DOCUMENT_PATH",
+        _write_component(tmp_path, "engineering-rules.md", "E"),
+    )
+    monkeypatch.setattr(review, "REVIEW_DIRECTORY", tmp_path / "review")
+    monkeypatch.setattr(review, "commit_subject", lambda *, commit_sha: f"subject {commit_sha[:1]}")
+    monkeypatch.setattr(review, "commit_message", lambda *, commit_sha: f"subject {commit_sha[:1]}")
+    monkeypatch.setattr(review, "commit_diff", lambda *, commit_sha: f"diff {commit_sha[:1]}")
+
+    def fake_session(*, model_name: str, bundle_path: Path, session_directory: Path) -> str:
+        commit_number = bundle_path.name.removeprefix("commit-").removesuffix(".md")
+        calls.append(commit_number)
+        return f"answer-{commit_number}"
+
+    monkeypatch.setattr(session, "run_reviewer_session", fake_session)
+
+    def fake_evaluate(
+        *, answer_text: str
+    ) -> tuple[list[session.ReviewFinding], dict[session.FindingSeverity, int]]:
+        position = int(answer_text.removeprefix("answer-")) - 1
+        if position in faulty_positions:
+            finding = session.ReviewFinding(
+                severity=session.FindingSeverity.TO_FIX,
+                file="gabarit/review.py",
+                line=10,
+                rule="D7",
+                evidence="A trailing blank line.",
+            )
+            return [finding], session.count_by_severity(findings=[finding])
+        return [], session.count_by_severity(findings=[])
+
+    monkeypatch.setattr(session, "evaluate_answer", fake_evaluate)
+    return calls
+
+
+def test_walk_without_the_flag_completes_over_findings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Flag off: a faulty commit does not stop the walk - the previous behavior."""
+    calls = _patch_walk_edges(monkeypatch, tmp_path, faulty_positions={1})
+    shas = ["1" * 40, "2" * 40, "3" * 40]
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=shas,
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+    )
+    assert calls == ["01", "02", "03"]
+    assert outcome.stopped_index is None
+    assert outcome.stopped_review is None
+    assert [entry.sha for entry in outcome.commit_reviews] == shas
+    assert outcome.commit_reviews[1].findings
+
+
+def test_incremental_walk_stops_at_the_first_commit_with_any_finding(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Flag on: the walk stops at the first faulty commit, un-checkpointed."""
+    calls = _patch_walk_edges(monkeypatch, tmp_path, faulty_positions={1})
+    checkpoint_path = _store_path(tmp_path)
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=["1" * 40, "2" * 40, "3" * 40],
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+        incremental=True,
+        checkpoint_path=checkpoint_path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        fix_cycles={},
+    )
+    assert calls == ["01", "02"]
+    assert outcome.stopped_index == 1
+    assert outcome.stopped_review is not None
+    assert outcome.stopped_review.sha == "2" * 40
+    assert outcome.stopped_review.findings
+    assert [entry.sha for entry in outcome.commit_reviews] == ["1" * 40]
+    prefix, fix_cycles = review.load_checkpoint_store(
+        path=checkpoint_path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_shas=["1" * 40, "2" * 40, "3" * 40],
+    )
+    assert [entry.sha for entry in prefix] == ["1" * 40]
+    assert fix_cycles == {}
+
+
+def test_incremental_walk_checkpoints_every_clean_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Flag on: a clean walk persists the whole prefix by SHA."""
+    _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    checkpoint_path = _store_path(tmp_path)
+    shas = ["1" * 40, "2" * 40, "3" * 40]
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=shas,
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+        incremental=True,
+        checkpoint_path=checkpoint_path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        fix_cycles={},
+    )
+    assert outcome.stopped_index is None
+    prefix, fix_cycles = review.load_checkpoint_store(
+        path=checkpoint_path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_shas=shas,
+    )
+    assert [entry.sha for entry in prefix] == shas
+    assert fix_cycles == {}
+
+
+def test_incremental_walk_resumes_the_checkpointed_prefix(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Flag on: the checkpointed prefix runs no session - only the suffix is paid."""
+    calls = _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    shas = ["1" * 40, "2" * 40, "3" * 40]
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=shas,
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+        incremental=True,
+        resume_reviews=[_clean_review("1" * 40), _clean_review("2" * 40)],
+        checkpoint_path=_store_path(tmp_path),
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        fix_cycles={},
+    )
+    assert calls == ["03"]
+    assert [entry.sha for entry in outcome.commit_reviews] == shas
+    assert all(not entry.findings for entry in outcome.commit_reviews)
