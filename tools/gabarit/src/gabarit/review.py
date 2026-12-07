@@ -79,7 +79,7 @@ import re
 import shutil
 import sys
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from gabarit import session
 from gabarit._shared import (
@@ -169,6 +169,22 @@ class CommitWalkOutcome:
     walk: list[CommitWalkEntry]
     stopped_index: int | None
     stopped_review: CommitReview | None
+
+
+@dataclass(frozen=True)
+class IncrementalWalkState:
+    """One pull request's incremental-walk checkpoint state (issue #139).
+
+    ``checkpoint_path`` is None when the flag is off: the default walk
+    never touches the store. The state is data, not a verdict - the
+    report binding of issue #41 still lives exactly when the report does.
+    """
+
+    checkpoint_path: Path | None
+    pull_request_number: int
+    walk_base_sha: str
+    fix_cycles: dict[str, int]
+    resume_reviews: Sequence[CommitReview] = ()
 
 
 def read_text_file(*, path: Path) -> str:
@@ -613,10 +629,36 @@ def commit_review_payload(*, commit_review: CommitReview) -> dict[str, object]:
     return {
         "sha": commit_review.sha,
         "subject": commit_review.subject,
-        "findings": [
-            finding_payload(finding=finding) for finding in commit_review.findings
-        ],
+        "findings": [finding_payload(finding=finding) for finding in commit_review.findings],
     }
+
+
+def finding_from_payload(*, payload: object) -> session.ReviewFinding | None:
+    """Rebuild one stored finding; None means: not a stored finding."""
+    if not isinstance(payload, dict):
+        return None
+    severity = payload.get("severity")
+    file_name = payload.get("file")
+    line = payload.get("line")
+    rule = payload.get("rule")
+    evidence = payload.get("evidence")
+    superseded_evidence = payload.get("superseded_evidence")
+    if not all(isinstance(value, str) for value in (severity, file_name, rule, evidence)):
+        return None
+    if not isinstance(line, int) or isinstance(line, bool):
+        return None
+    try:
+        finding_severity = session.FindingSeverity(cast("str", severity))
+    except ValueError:
+        return None
+    return session.ReviewFinding(
+        severity=finding_severity,
+        file=cast("str", file_name),
+        line=line,
+        rule=cast("str", rule),
+        evidence=cast("str", evidence),
+        superseded_evidence=(superseded_evidence if isinstance(superseded_evidence, str) else None),
+    )
 
 
 def commit_review_from_payload(*, payload: object) -> CommitReview | None:
@@ -636,42 +678,68 @@ def commit_review_from_payload(*, payload: object) -> CommitReview | None:
         return None
     findings: list[session.ReviewFinding] = []
     for raw_finding in raw_findings:
-        if not isinstance(raw_finding, dict):
+        finding = finding_from_payload(payload=raw_finding)
+        if finding is None:
             return None
-        severity = raw_finding.get("severity")
-        file_name = raw_finding.get("file")
-        line = raw_finding.get("line")
-        rule = raw_finding.get("rule")
-        evidence = raw_finding.get("evidence")
-        superseded_evidence = raw_finding.get("superseded_evidence")
-        if not all(
-            isinstance(value, str) for value in (severity, file_name, rule, evidence)
-        ):
-            return None
-        if not isinstance(line, int) or isinstance(line, bool):
-            return None
-        try:
-            finding_severity = session.FindingSeverity(severity)
-        except ValueError:
-            return None
-        findings.append(
-            session.ReviewFinding(
-                severity=finding_severity,
-                file=file_name,
-                line=line,
-                rule=rule,
-                evidence=evidence,
-                superseded_evidence=(
-                    superseded_evidence if isinstance(superseded_evidence, str) else None
-                ),
-            )
-        )
+        findings.append(finding)
     return CommitReview(
         sha=sha,
         subject=subject,
         findings=findings,
         counts=session.count_by_severity(findings=findings),
     )
+
+
+def read_checkpoint_payload(*, path: Path) -> dict[str, object] | None:
+    """Read the raw checkpoint JSON object; None means: no usable store file."""
+    if not path.is_file():
+        return None
+    try:
+        payload: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as store_error:
+        print(f"Warning: the checkpoint store {path.name} is unreadable ({store_error}).")
+        return None
+    if not isinstance(payload, dict):
+        print(f"Warning: the checkpoint store {path.name} is not an object - starting over.")
+        return None
+    return payload
+
+
+def match_checkpoint_prefix(
+    *,
+    raw_entries: list[object],
+    commit_shas: Sequence[str],
+) -> list[CommitReview]:
+    """The longest stored prefix whose SHAs still match the current walk."""
+    prefix: list[CommitReview] = []
+    for position, raw_entry in enumerate(raw_entries):
+        if position >= len(commit_shas):
+            break
+        commit_review = commit_review_from_payload(payload=raw_entry)
+        if commit_review is None or commit_review.sha != commit_shas[position]:
+            break
+        if commit_review.findings:
+            # The stored prefix is clean by construction (the walk never
+            # checkpoints a commit with findings): an entry that carries
+            # findings is a damaged store - the prefix ends here.
+            break
+        prefix.append(commit_review)
+    return prefix
+
+
+def match_fix_cycles(
+    *,
+    raw_cycles: dict[object, object],
+    prefix_complete: bool,
+) -> dict[str, int]:
+    """The fix-cycle counts, kept only with the exact prefix they belong to."""
+    fix_cycles: dict[str, int] = {}
+    if not prefix_complete:
+        return fix_cycles
+    for slot, raw_count in raw_cycles.items():
+        if isinstance(slot, str) and isinstance(raw_count, int) and raw_count > 0:
+            fix_cycles[slot] = raw_count
+    return fix_cycles
 
 
 def load_checkpoint_store(
@@ -691,15 +759,8 @@ def load_checkpoint_store(
     prefix they were recorded against - fail closed, never a benefit
     of the doubt (issue #139).
     """
-    if not path.is_file():
-        return [], {}
-    try:
-        payload: object = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as store_error:
-        print(f"Warning: the checkpoint store {path.name} is unreadable ({store_error}).")
-        return [], {}
-    if not isinstance(payload, dict):
-        print(f"Warning: the checkpoint store {path.name} is not an object - starting over.")
+    payload = read_checkpoint_payload(path=path)
+    if payload is None:
         return [], {}
     if payload.get("pr_number") != pull_request_number:
         return [], {}
@@ -709,24 +770,11 @@ def load_checkpoint_store(
     raw_cycles = payload.get("fix_cycles")
     if not isinstance(raw_entries, list) or not isinstance(raw_cycles, dict):
         return [], {}
-    prefix: list[CommitReview] = []
-    for position, raw_entry in enumerate(raw_entries):
-        if position >= len(commit_shas):
-            break
-        commit_review = commit_review_from_payload(payload=raw_entry)
-        if commit_review is None or commit_review.sha != commit_shas[position]:
-            break
-        if commit_review.findings:
-            # The stored prefix is clean by construction (the walk never
-            # checkpoints a commit with findings): an entry that carries
-            # findings is a damaged store - the prefix ends here.
-            break
-        prefix.append(commit_review)
-    fix_cycles: dict[str, int] = {}
-    if len(prefix) == len(raw_entries):
-        for slot, raw_count in raw_cycles.items():
-            if isinstance(slot, str) and isinstance(raw_count, int) and raw_count > 0:
-                fix_cycles[slot] = raw_count
+    prefix = match_checkpoint_prefix(raw_entries=raw_entries, commit_shas=commit_shas)
+    fix_cycles = match_fix_cycles(
+        raw_cycles=raw_cycles,
+        prefix_complete=len(prefix) == len(raw_entries),
+    )
     return prefix, fix_cycles
 
 
@@ -791,27 +839,30 @@ def render_goal_progress_comment(
     Driver-verified findings cost no session, so the walk never starts
     on a goal that already blocks the merge.
     """
-    return "\n".join(
-        [
-            PROGRESS_COMMENT_HEADER,
-            "",
-            f"Pull request #{pull_request_number}: the incremental review"
-            " stopped before any commit session - the pull request goal's"
-            " own mechanical claims do not hold.",
-            "",
-            "This is not a review report: no verdict, no merge ticket.",
-            "",
-            session.render_commit_section(
-                commit_label="Pull request goal evidence (driver-verified)",
-                findings=list(goal_findings),
-                counts=session.count_by_severity(findings=list(goal_findings)),
-            ),
-            "",
-            "Fix the goal (a `gh pr edit` body correction, or the code a"
-            " cited path names), then re-run `make review PR=...`: this"
-            " check is driver-side and costs no session.",
-        ]
-    ) + "\n"
+    return (
+        "\n".join(
+            [
+                PROGRESS_COMMENT_HEADER,
+                "",
+                f"Pull request #{pull_request_number}: the incremental review"
+                " stopped before any commit session - the pull request goal's"
+                " own mechanical claims do not hold.",
+                "",
+                "This is not a review report: no verdict, no merge ticket.",
+                "",
+                session.render_commit_section(
+                    commit_label="Pull request goal evidence (driver-verified)",
+                    findings=list(goal_findings),
+                    counts=session.count_by_severity(findings=list(goal_findings)),
+                ),
+                "",
+                "Fix the goal (a `gh pr edit` body correction, or the code a"
+                " cited path names), then re-run `make review PR=...`: this"
+                " check is driver-side and costs no session.",
+            ]
+        )
+        + "\n"
+    )
 
 
 def render_progress_comment(
@@ -830,40 +881,43 @@ def render_progress_comment(
     merge driver and the sync gate parse those lines back, and a
     partial walk must never read as a verdict (issues #41, #50).
     """
-    return "\n".join(
-        [
-            PROGRESS_COMMENT_HEADER,
-            "",
-            f"Pull request #{pull_request_number}: the incremental review"
-            f" stopped at commit {commit_position + 1} of {total_commits}"
-            f" (`{commit_review.sha[:SHORT_SHA_LENGTH]}`: {commit_review.subject}).",
-            "",
-            "This is not a review report: no verdict, no merge ticket. The"
-            " merge driver still requires the aggregated report of a"
-            " completed walk over the current head.",
-            "",
-            session.render_commit_section(
-                commit_label=(
-                    f"Findings of commit {commit_review.sha[:SHORT_SHA_LENGTH]}"
-                    f" ({commit_review.subject})"
+    return (
+        "\n".join(
+            [
+                PROGRESS_COMMENT_HEADER,
+                "",
+                f"Pull request #{pull_request_number}: the incremental review"
+                f" stopped at commit {commit_position + 1} of {total_commits}"
+                f" (`{commit_review.sha[:SHORT_SHA_LENGTH]}`: {commit_review.subject}).",
+                "",
+                "This is not a review report: no verdict, no merge ticket. The"
+                " merge driver still requires the aggregated report of a"
+                " completed walk over the current head.",
+                "",
+                session.render_commit_section(
+                    commit_label=(
+                        f"Findings of commit {commit_review.sha[:SHORT_SHA_LENGTH]}"
+                        f" ({commit_review.subject})"
+                    ),
+                    findings=commit_review.findings,
+                    counts=commit_review.counts,
                 ),
-                findings=commit_review.findings,
-                counts=commit_review.counts,
-            ),
-            "",
-            f"Progress: the first {commit_position} commit(s) of the walk"
-            " are reviewed clean and checkpointed by SHA - a re-run pays"
-            " only the suffix, never the prefix.",
-            "",
-            f"Fix cycle {fix_cycle} of at most {maximum_fix_cycles} for"
-            " this commit slot. Fix the commit itself (amend it, rebase"
-            " the rest of the branch on it), push, wait for CI, then"
-            " re-run `make review PR=...`. While ADR-0021 stays a draft,"
-            " rewriting this feature branch before its merge is the"
-            " incremental contract; `daily` and `main` stay unwritable"
-            " as ever.",
-        ]
-    ) + "\n"
+                "",
+                f"Progress: the first {commit_position} commit(s) of the walk"
+                " are reviewed clean and checkpointed by SHA - a re-run pays"
+                " only the suffix, never the prefix.",
+                "",
+                f"Fix cycle {fix_cycle} of at most {maximum_fix_cycles} for"
+                " this commit slot. Fix the commit itself (amend it, rebase"
+                " the rest of the branch on it), push, wait for CI, then"
+                " re-run `make review PR=...`. While ADR-0021 stays a draft,"
+                " rewriting this feature branch before its merge is the"
+                " incremental contract; `daily` and `main` stay unwritable"
+                " as ever.",
+            ]
+        )
+        + "\n"
+    )
 
 
 def render_fix_cycle_cap_comment(
@@ -879,31 +933,34 @@ def render_fix_cycle_cap_comment(
     open) or beyond the session. Either way the next act is human
     (issue #139).
     """
-    return "\n".join(
-        [
-            PROGRESS_CAP_HEADER,
-            "",
-            f"Pull request #{pull_request_number}: commit"
-            f" `{commit_review.sha[:SHORT_SHA_LENGTH]}`"
-            f" ({commit_review.subject}) still carries findings after"
-            f" {maximum_fix_cycles} fix cycles - the per-slot cap"
-            " (issue #139). The incremental walk parks here: no further"
-            " reviewer session runs on this commit slot.",
-            "",
-            "Escalate: label the backing issue `needs-human`, quote the"
-            " findings below, and name what the three fixes tried. The"
-            " human decides in the open, on the record.",
-            "",
-            session.render_commit_section(
-                commit_label=(
-                    f"Findings of commit {commit_review.sha[:SHORT_SHA_LENGTH]}"
-                    f" ({commit_review.subject}), last review"
+    return (
+        "\n".join(
+            [
+                PROGRESS_CAP_HEADER,
+                "",
+                f"Pull request #{pull_request_number}: commit"
+                f" `{commit_review.sha[:SHORT_SHA_LENGTH]}`"
+                f" ({commit_review.subject}) still carries findings after"
+                f" {maximum_fix_cycles} fix cycles - the per-slot cap"
+                " (issue #139). The incremental walk parks here: no further"
+                " reviewer session runs on this commit slot.",
+                "",
+                "Escalate: label the backing issue `needs-human`, quote the"
+                " findings below, and name what the three fixes tried. The"
+                " human decides in the open, on the record.",
+                "",
+                session.render_commit_section(
+                    commit_label=(
+                        f"Findings of commit {commit_review.sha[:SHORT_SHA_LENGTH]}"
+                        f" ({commit_review.subject}), last review"
+                    ),
+                    findings=commit_review.findings,
+                    counts=commit_review.counts,
                 ),
-                findings=commit_review.findings,
-                counts=commit_review.counts,
-            ),
-        ]
-    ) + "\n"
+            ]
+        )
+        + "\n"
+    )
 
 
 def post_comment_body(*, pull_request_number: int, comment_text: str) -> None:
@@ -1168,11 +1225,7 @@ def run_commit_walk(
     reviewer_model: str,
     sessions_root: Path,
     incremental: bool = False,
-    resume_reviews: Sequence[CommitReview] = (),
-    checkpoint_path: Path | None = None,
-    pull_request_number: int = 0,
-    walk_base_sha: str = "",
-    fix_cycles: dict[str, int] | None = None,
+    incremental_state: IncrementalWalkState | None = None,
 ) -> CommitWalkOutcome:
     """Run one isolated reviewer session per commit, oldest first.
 
@@ -1191,6 +1244,12 @@ def run_commit_walk(
     default walk reviews every commit and always completes - the
     flag-off behavior is unchanged.
     """
+    state = incremental_state or IncrementalWalkState(
+        checkpoint_path=None,
+        pull_request_number=0,
+        walk_base_sha="",
+        fix_cycles={},
+    )
     commit_reviews: list[CommitReview] = []
     walk: list[CommitWalkEntry] = []
     for commit_index, commit_sha in enumerate(commit_shas, start=1):
@@ -1204,8 +1263,8 @@ def run_commit_walk(
                 message=commit_message_text,
             )
         )
-        if commit_position < len(resume_reviews):
-            commit_reviews.append(resume_reviews[commit_position])
+        if commit_position < len(state.resume_reviews):
+            commit_reviews.append(state.resume_reviews[commit_position])
             print(
                 f"Commit {commit_sha[:SHORT_SHA_LENGTH]}:"
                 " re-used from the checkpoint - no session re-paid."
@@ -1247,13 +1306,13 @@ def run_commit_walk(
                 stopped_review=commit_review,
             )
         commit_reviews.append(commit_review)
-        if incremental and checkpoint_path is not None:
+        if incremental and state.checkpoint_path is not None:
             save_checkpoint_store(
-                path=checkpoint_path,
-                pull_request_number=pull_request_number,
-                walk_base_sha=walk_base_sha,
+                path=state.checkpoint_path,
+                pull_request_number=state.pull_request_number,
+                walk_base_sha=state.walk_base_sha,
                 commit_reviews=commit_reviews,
-                fix_cycles=fix_cycles if fix_cycles is not None else {},
+                fix_cycles=state.fix_cycles,
             )
         print(
             f"Commit {commit_sha[:SHORT_SHA_LENGTH]}:"
@@ -1327,6 +1386,202 @@ def run_composition_pass(
     return rebuilt_reviews, composition_findings
 
 
+def resolve_reviewer_model(
+    *,
+    pull_request: dict[str, object],
+    base_ref: str,
+) -> tuple[str, str]:
+    """The reviewer model and its routing note: override, profile or default."""
+    reviewer_profile = resolve_reviewer_profile(
+        label_names=item_label_names(item=pull_request),
+        paths=touched_paths(base_ref=base_ref),
+        routing_table=load_routing_table(),
+    )
+    reviewer_model = session.load_model_name()
+    if reviewer_model:
+        return reviewer_model, "REVIEWER_MODEL override"
+    if reviewer_profile is not None:
+        return reviewer_profile.model, reviewer_profile.name
+    return "", "unrouted"
+
+
+def prepare_incremental_state(
+    *,
+    incremental: bool,
+    goal_findings: Sequence[session.ReviewFinding],
+    checkpoint_path: Path | None,
+    pull_request_number: int,
+    walk_base_sha: str,
+    commit_shas: Sequence[str],
+) -> tuple[list[CommitReview], dict[str, int], int | None]:
+    """Load the checkpointed prefix; an exit code stands in when the goal blocks.
+
+    Driver-verified goal findings cost no session, so the incremental
+    walk never starts on a goal that already blocks the merge.
+    """
+    if not incremental:
+        return [], {}, None
+    if goal_findings:
+        post_comment_body(
+            pull_request_number=pull_request_number,
+            comment_text=render_goal_progress_comment(
+                pull_request_number=pull_request_number,
+                goal_findings=goal_findings,
+            ),
+        )
+        return [], {}, EXIT_CODE_CRITERIA_UNMET
+    if checkpoint_path is None:
+        return [], {}, None
+    resume_reviews, fix_cycles = load_checkpoint_store(
+        path=checkpoint_path,
+        pull_request_number=pull_request_number,
+        walk_base_sha=walk_base_sha,
+        commit_shas=commit_shas,
+    )
+    if resume_reviews:
+        print(
+            f"Resuming: {len(resume_reviews)} checkpointed commit(s) re-used - no session re-paid."
+        )
+    return resume_reviews, fix_cycles, None
+
+
+def handle_stopped_walk(
+    *,
+    outcome: CommitWalkOutcome,
+    checkpoint_path: Path | None,
+    pull_request_number: int,
+    walk_base_sha: str,
+    fix_cycles: dict[str, int],
+) -> int | None:
+    """Post an incremental walk's stop; None when the walk completed.
+
+    The stop is not a verdict: the progress comment carries none of the
+    lines the merge driver and the sync gate parse back (issues #41, #50).
+    """
+    if outcome.stopped_review is None or outcome.stopped_index is None:
+        return None
+    parent_sha = (
+        outcome.walk[outcome.stopped_index - 1].sha if outcome.stopped_index > 0 else walk_base_sha
+    )
+    fix_cycle, cap_exceeded = resolve_fix_cycle(
+        fix_cycles=fix_cycles,
+        parent_sha=parent_sha,
+        maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
+    )
+    if checkpoint_path is not None:
+        save_checkpoint_store(
+            path=checkpoint_path,
+            pull_request_number=pull_request_number,
+            walk_base_sha=walk_base_sha,
+            commit_reviews=outcome.commit_reviews,
+            fix_cycles=fix_cycles,
+        )
+    if cap_exceeded:
+        post_comment_body(
+            pull_request_number=pull_request_number,
+            comment_text=render_fix_cycle_cap_comment(
+                pull_request_number=pull_request_number,
+                commit_review=outcome.stopped_review,
+                maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
+            ),
+        )
+        print(
+            "Fix-cycle cap exceeded on this commit slot -"
+            " the escalation goes to the human (issue #139).",
+            file=sys.stderr,
+        )
+        return EXIT_CODE_CRITERIA_UNMET
+    fix_cycles[parent_sha] = fix_cycle
+    if checkpoint_path is not None:
+        save_checkpoint_store(
+            path=checkpoint_path,
+            pull_request_number=pull_request_number,
+            walk_base_sha=walk_base_sha,
+            commit_reviews=outcome.commit_reviews,
+            fix_cycles=fix_cycles,
+        )
+    post_comment_body(
+        pull_request_number=pull_request_number,
+        comment_text=render_progress_comment(
+            pull_request_number=pull_request_number,
+            commit_review=outcome.stopped_review,
+            commit_position=outcome.stopped_index,
+            total_commits=len(outcome.walk),
+            fix_cycle=fix_cycle,
+            maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
+        ),
+    )
+    return EXIT_CODE_CRITERIA_UNMET
+
+
+def write_review_artifacts(
+    *,
+    commit_reviews: Sequence[CommitReview],
+    goal_findings: Sequence[session.ReviewFinding],
+    composition_findings: Sequence[session.ReviewFinding],
+    reviewer_model: str,
+    profile_note: str,
+    pull_request_number: int,
+    head_sha: str,
+    walk_base_sha: str,
+) -> None:
+    """Write the report and the comment, then post the comment on the item."""
+    (REVIEW_DIRECTORY / "review-report.json").write_text(
+        json.dumps(
+            render_report_payload(
+                commit_reviews=commit_reviews,
+                goal_findings=goal_findings,
+                composition_findings=composition_findings,
+                reviewer_model=reviewer_model,
+                pull_request_number=pull_request_number,
+                head_sha=head_sha,
+            ),
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    (REVIEW_DIRECTORY / "review-comment.md").write_text(
+        render_review_comment(
+            commit_reviews=commit_reviews,
+            goal_findings=goal_findings,
+            composition_findings=composition_findings,
+            reviewer_model=reviewer_model,
+            profile_note=profile_note,
+            pull_request_number=pull_request_number,
+            head_sha=head_sha,
+            walk_base_sha=walk_base_sha,
+        ),
+        encoding="utf-8",
+    )
+    post_review_comment(
+        pull_request_number=pull_request_number,
+        review_directory=REVIEW_DIRECTORY,
+    )
+
+
+def verdict_exit_code(
+    *,
+    commit_reviews: Sequence[CommitReview],
+    goal_findings: Sequence[session.ReviewFinding],
+    composition_findings: Sequence[session.ReviewFinding],
+    incremental: bool,
+    checkpoint_path: Path | None,
+) -> int:
+    """The aggregated exit code; a clean verdict deletes the checkpoint store."""
+    standing_findings = [
+        finding
+        for commit_review in commit_reviews
+        for finding in commit_review.findings
+        if finding.superseded_evidence is None
+    ]
+    all_findings = standing_findings + list(goal_findings) + list(composition_findings)
+    if session.count_by_severity(findings=all_findings)[session.FindingSeverity.BLOCKING] > 0:
+        return EXIT_CODE_CRITERIA_UNMET
+    if incremental and checkpoint_path is not None:
+        checkpoint_path.unlink(missing_ok=True)
+    return EXIT_CODE_SUCCESS
+
+
 def run_review(*, arguments: argparse.Namespace) -> int:
     """Entry point: pull request number in, aggregated verdict out."""
     repository_slug = resolve_repository_slug()
@@ -1335,17 +1590,14 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         pull_request_number=arguments.pr_number,
     )
     head_sha = extract_head_sha(pull_request=pull_request)
-    local_head = run_git(arguments=["rev-parse", "HEAD"]).strip()
-    pending_changes = run_git(arguments=["status", "--porcelain"]).strip()
-    check_runs = fetch_check_runs(
-        repository_slug=repository_slug,
-        head_sha=head_sha,
-    )
     refusal_reason = review_preconditions_refusal(
         head_sha=head_sha,
-        local_head=local_head,
-        pending_changes=pending_changes,
-        check_runs=check_runs,
+        local_head=run_git(arguments=["rev-parse", "HEAD"]).strip(),
+        pending_changes=run_git(arguments=["status", "--porcelain"]).strip(),
+        check_runs=fetch_check_runs(
+            repository_slug=repository_slug,
+            head_sha=head_sha,
+        ),
     )
     if refusal_reason is not None:
         print(f"Review refused: {refusal_reason}.", file=sys.stderr)
@@ -1365,19 +1617,10 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     walk_base_sha = run_git(arguments=["rev-parse", f"origin/{base_ref}"]).strip()
     goal_text = load_pr_goal(pull_request=pull_request)
     write_pr_goal(goal_text=goal_text, review_directory=REVIEW_DIRECTORY)
-    reviewer_profile = resolve_reviewer_profile(
-        label_names=item_label_names(item=pull_request),
-        paths=touched_paths(base_ref=base_ref),
-        routing_table=load_routing_table(),
+    reviewer_model, profile_note = resolve_reviewer_model(
+        pull_request=pull_request,
+        base_ref=base_ref,
     )
-    reviewer_model = session.load_model_name()
-    if reviewer_model:
-        profile_note = "REVIEWER_MODEL override"
-    elif reviewer_profile is not None:
-        reviewer_model = reviewer_profile.model
-        profile_note = reviewer_profile.name
-    else:
-        profile_note = "unrouted"
     write_review_context(
         pull_request_number=arguments.pr_number,
         head_sha=head_sha,
@@ -1394,30 +1637,16 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     checkpoint_path = (
         resolve_checkpoint_path(pull_request_number=arguments.pr_number) if incremental else None
     )
-    resume_reviews: list[CommitReview] = []
-    fix_cycles: dict[str, int] = {}
-    if incremental:
-        if goal_findings:
-            post_comment_body(
-                pull_request_number=arguments.pr_number,
-                comment_text=render_goal_progress_comment(
-                    pull_request_number=arguments.pr_number,
-                    goal_findings=goal_findings,
-                ),
-            )
-            return EXIT_CODE_CRITERIA_UNMET
-        if checkpoint_path is not None:
-            resume_reviews, fix_cycles = load_checkpoint_store(
-                path=checkpoint_path,
-                pull_request_number=arguments.pr_number,
-                walk_base_sha=walk_base_sha,
-                commit_shas=commit_shas,
-            )
-            if resume_reviews:
-                print(
-                    f"Resuming: {len(resume_reviews)} checkpointed commit(s)"
-                    " re-used - no session re-paid."
-                )
+    resume_reviews, fix_cycles, early_exit = prepare_incremental_state(
+        incremental=incremental,
+        goal_findings=goal_findings,
+        checkpoint_path=checkpoint_path,
+        pull_request_number=arguments.pr_number,
+        walk_base_sha=walk_base_sha,
+        commit_shas=commit_shas,
+    )
+    if early_exit is not None:
+        return early_exit
     decisions = collect_decisions()
     print(
         f"Reviewing PR #{arguments.pr_number} against {base_ref}:"
@@ -1435,73 +1664,27 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             reviewer_model=reviewer_model,
             sessions_root=sessions_root,
             incremental=incremental,
-            resume_reviews=resume_reviews,
+            incremental_state=IncrementalWalkState(
+                checkpoint_path=checkpoint_path,
+                pull_request_number=arguments.pr_number,
+                walk_base_sha=walk_base_sha,
+                fix_cycles=fix_cycles,
+                resume_reviews=resume_reviews,
+            ),
+        )
+        stop_exit = handle_stopped_walk(
+            outcome=walk_outcome,
             checkpoint_path=checkpoint_path,
             pull_request_number=arguments.pr_number,
             walk_base_sha=walk_base_sha,
             fix_cycles=fix_cycles,
         )
-        if walk_outcome.stopped_review is not None and walk_outcome.stopped_index is not None:
-            parent_sha = (
-                walk_outcome.walk[walk_outcome.stopped_index - 1].sha
-                if walk_outcome.stopped_index > 0
-                else walk_base_sha
-            )
-            fix_cycle, cap_exceeded = resolve_fix_cycle(
-                fix_cycles=fix_cycles,
-                parent_sha=parent_sha,
-                maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
-            )
-            if checkpoint_path is not None:
-                save_checkpoint_store(
-                    path=checkpoint_path,
-                    pull_request_number=arguments.pr_number,
-                    walk_base_sha=walk_base_sha,
-                    commit_reviews=walk_outcome.commit_reviews,
-                    fix_cycles=fix_cycles,
-                )
-            if cap_exceeded:
-                post_comment_body(
-                    pull_request_number=arguments.pr_number,
-                    comment_text=render_fix_cycle_cap_comment(
-                        pull_request_number=arguments.pr_number,
-                        commit_review=walk_outcome.stopped_review,
-                        maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
-                    ),
-                )
-                print(
-                    "Fix-cycle cap exceeded on this commit slot -"
-                    " the escalation goes to the human (issue #139).",
-                    file=sys.stderr,
-                )
-                return EXIT_CODE_CRITERIA_UNMET
-            fix_cycles[parent_sha] = fix_cycle
-            if checkpoint_path is not None:
-                save_checkpoint_store(
-                    path=checkpoint_path,
-                    pull_request_number=arguments.pr_number,
-                    walk_base_sha=walk_base_sha,
-                    commit_reviews=walk_outcome.commit_reviews,
-                    fix_cycles=fix_cycles,
-                )
-            post_comment_body(
-                pull_request_number=arguments.pr_number,
-                comment_text=render_progress_comment(
-                    pull_request_number=arguments.pr_number,
-                    commit_review=walk_outcome.stopped_review,
-                    commit_position=walk_outcome.stopped_index,
-                    total_commits=len(commit_shas),
-                    fix_cycle=fix_cycle,
-                    maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
-                ),
-            )
-            return EXIT_CODE_CRITERIA_UNMET
-        commit_reviews = walk_outcome.commit_reviews
-        walk = walk_outcome.walk
+        if stop_exit is not None:
+            return stop_exit
         commit_reviews, composition_findings = run_composition_pass(
             goal_text=goal_text,
-            walk=walk,
-            commit_reviews=commit_reviews,
+            walk=walk_outcome.walk,
+            commit_reviews=walk_outcome.commit_reviews,
             decisions=decisions,
             base_ref=base_ref,
             reviewer_model=reviewer_model,
@@ -1510,46 +1693,20 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     except session.ReviewProtocolError as protocol_error:
         print(f"Error: {protocol_error}.", file=sys.stderr)
         return EXIT_CODE_PROTOCOL_FAILURE
-    (REVIEW_DIRECTORY / "review-report.json").write_text(
-        json.dumps(
-            render_report_payload(
-                commit_reviews=commit_reviews,
-                goal_findings=goal_findings,
-                composition_findings=composition_findings,
-                reviewer_model=reviewer_model,
-                pull_request_number=arguments.pr_number,
-                head_sha=head_sha,
-            ),
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    (REVIEW_DIRECTORY / "review-comment.md").write_text(
-        render_review_comment(
-            commit_reviews=commit_reviews,
-            goal_findings=goal_findings,
-            composition_findings=composition_findings,
-            reviewer_model=reviewer_model,
-            profile_note=profile_note,
-            pull_request_number=arguments.pr_number,
-            head_sha=head_sha,
-            walk_base_sha=walk_base_sha,
-        ),
-        encoding="utf-8",
-    )
-    post_review_comment(
+    write_review_artifacts(
+        commit_reviews=commit_reviews,
+        goal_findings=goal_findings,
+        composition_findings=composition_findings,
+        reviewer_model=reviewer_model,
+        profile_note=profile_note,
         pull_request_number=arguments.pr_number,
-        review_directory=REVIEW_DIRECTORY,
+        head_sha=head_sha,
+        walk_base_sha=walk_base_sha,
     )
-    standing_findings = [
-        finding
-        for commit_review in commit_reviews
-        for finding in commit_review.findings
-        if finding.superseded_evidence is None
-    ]
-    all_findings = standing_findings + list(goal_findings) + list(composition_findings)
-    if session.count_by_severity(findings=all_findings)[session.FindingSeverity.BLOCKING] > 0:
-        return EXIT_CODE_CRITERIA_UNMET
-    if incremental and checkpoint_path is not None:
-        checkpoint_path.unlink(missing_ok=True)
-    return EXIT_CODE_SUCCESS
+    return verdict_exit_code(
+        commit_reviews=commit_reviews,
+        goal_findings=goal_findings,
+        composition_findings=composition_findings,
+        incremental=incremental,
+        checkpoint_path=checkpoint_path,
+    )

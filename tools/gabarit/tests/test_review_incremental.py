@@ -9,12 +9,12 @@ where the two modes meet.
 
 from typing import TYPE_CHECKING
 
-import pytest
-
 from gabarit import review, session
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    import pytest
 
 WALK_BASE_SHA = "b" * 40
 PULL_REQUEST_NUMBER = 41
@@ -320,10 +320,12 @@ def test_incremental_walk_stops_at_the_first_commit_with_any_finding(
         reviewer_model="large",
         sessions_root=tmp_path / "sessions",
         incremental=True,
-        checkpoint_path=checkpoint_path,
-        pull_request_number=PULL_REQUEST_NUMBER,
-        walk_base_sha=WALK_BASE_SHA,
-        fix_cycles={},
+        incremental_state=review.IncrementalWalkState(
+            checkpoint_path=checkpoint_path,
+            pull_request_number=PULL_REQUEST_NUMBER,
+            walk_base_sha=WALK_BASE_SHA,
+            fix_cycles={},
+        ),
     )
     assert calls == ["01", "02"]
     assert outcome.stopped_index == 1
@@ -355,10 +357,12 @@ def test_incremental_walk_checkpoints_every_clean_commit(
         reviewer_model="large",
         sessions_root=tmp_path / "sessions",
         incremental=True,
-        checkpoint_path=checkpoint_path,
-        pull_request_number=PULL_REQUEST_NUMBER,
-        walk_base_sha=WALK_BASE_SHA,
-        fix_cycles={},
+        incremental_state=review.IncrementalWalkState(
+            checkpoint_path=checkpoint_path,
+            pull_request_number=PULL_REQUEST_NUMBER,
+            walk_base_sha=WALK_BASE_SHA,
+            fix_cycles={},
+        ),
     )
     assert outcome.stopped_index is None
     prefix, fix_cycles = review.load_checkpoint_store(
@@ -384,11 +388,13 @@ def test_incremental_walk_resumes_the_checkpointed_prefix(
         reviewer_model="large",
         sessions_root=tmp_path / "sessions",
         incremental=True,
-        resume_reviews=[_clean_review("1" * 40), _clean_review("2" * 40)],
-        checkpoint_path=_store_path(tmp_path),
-        pull_request_number=PULL_REQUEST_NUMBER,
-        walk_base_sha=WALK_BASE_SHA,
-        fix_cycles={},
+        incremental_state=review.IncrementalWalkState(
+            checkpoint_path=_store_path(tmp_path),
+            pull_request_number=PULL_REQUEST_NUMBER,
+            walk_base_sha=WALK_BASE_SHA,
+            fix_cycles={},
+            resume_reviews=[_clean_review("1" * 40), _clean_review("2" * 40)],
+        ),
     )
     assert calls == ["03"]
     assert [entry.sha for entry in outcome.commit_reviews] == shas
