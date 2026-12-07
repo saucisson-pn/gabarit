@@ -146,6 +146,29 @@ def test_run_whole_scope_fails_on_an_offender(
     assert english.run(arguments=arguments) == EXIT_CODE_CRITERIA_UNMET
 
 
+def test_run_whole_scope_passes_an_allowed_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A file listed in french-allowlist.txt scans clean (docs/gates.md)."""
+    (tmp_path / "README.md").write_text(
+        "Bienvenue sur le probl" + E_GRAVE + "me\n", encoding="utf-8"
+    )
+    (tmp_path / "french-allowlist.txt").write_text("README.md\n", encoding="utf-8")
+    monkeypatch.setattr(english, "REPOSITORY_ROOT", tmp_path)
+    arguments = argparse.Namespace(subject_file=None)
+    assert english.run(arguments=arguments) == EXIT_CODE_SUCCESS
+
+
+def test_run_whole_scope_fails_closed_on_a_broken_allowlist(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A present but undecodable allowlist is a protocol failure, never silence."""
+    (tmp_path / "french-allowlist.txt").write_bytes(b"\xe9.md\n")
+    monkeypatch.setattr(english, "REPOSITORY_ROOT", tmp_path)
+    arguments = argparse.Namespace(subject_file=None)
+    assert english.run(arguments=arguments) == EXIT_CODE_PROTOCOL_FAILURE
+
+
 def test_offender_rendering() -> None:
     """The finding renders as ``path:line: evidence``, line optional."""
     located = english.Offender(Path("a/b.md"), 3, "French stop-word: le")
@@ -155,9 +178,33 @@ def test_offender_rendering() -> None:
 
 
 def test_is_allowed_skips_lock_files() -> None:
-    """Machine-generated lock files never scan; Markdown always does."""
-    assert english.is_allowed(Path("uv.lock")) is True
-    assert english.is_allowed(Path("docs/rules.md")) is False
+    """Machine-generated lock files never scan; the allowlist decides the rest."""
+    assert english.is_allowed(relative=Path("uv.lock"), allowed_exact=frozenset()) is True
+    assert english.is_allowed(relative=Path("docs/rules.md"), allowed_exact=frozenset()) is False
+
+
+def test_is_allowed_reads_the_allowlist_argument() -> None:
+    """A listed path is skipped; an unlisted neighbor of it is not."""
+    allowed = frozenset({"docs/glossary.md"})
+    assert english.is_allowed(relative=Path("docs/glossary.md"), allowed_exact=allowed) is True
+    assert english.is_allowed(relative=Path("docs/rules.md"), allowed_exact=allowed) is False
+
+
+def test_load_allowed_exact_reads_paths_and_ignores_comments(tmp_path: Path) -> None:
+    """Bare POSIX paths; comment lines, blanks and trailing comments drop out."""
+    (tmp_path / "french-allowlist.txt").write_text(
+        "# Bilingual reference table, argued in this repository.\n"
+        "docs/glossary.md\n"
+        "\n"
+        "docs/other.md  # trailing comment\n",
+        encoding="utf-8",
+    )
+    assert english.load_allowed_exact(tmp_path) == frozenset({"docs/glossary.md", "docs/other.md"})
+
+
+def test_load_allowed_exact_tolerates_the_absent_file(tmp_path: Path) -> None:
+    """No allowlist file means: empty set, the front runs unweakened."""
+    assert english.load_allowed_exact(tmp_path) == frozenset()
 
 
 def test_scan_file_plain_text_contracts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

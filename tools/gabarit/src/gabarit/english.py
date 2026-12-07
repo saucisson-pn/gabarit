@@ -30,9 +30,12 @@ The subcommand takes two shapes:
   artifact like any other, and the template hooks it in
   ``.pre-commit-config.yaml``.
 
-An instance that must keep an in-scope file in French argues the
-addition to ``ALLOWED_EXACT`` per PR, reviewed like any change; lock
-files are machine-generated and never scanned.
+An instance that must keep an in-scope file in French (a bilingual
+reference table, for example) lists it in ``french-allowlist.txt``
+and argues the entry in its own pull request - the license-allowlist
+precedent: the allowed set is configuration, not constitution, and
+lives in the repository it governs. Lock files are machine-generated
+and never scanned.
 
 The package targets Python 3.15: the sources use unparenthesized
 multi-exception ``except`` clauses, which parse only from Python 3.14,
@@ -189,9 +192,12 @@ SCOPE_GLOBS = (
     ".github/**/*.md",
 )
 
-# Deliberately allowed to hold French (argued per PR, see the module
-# docstring); empty in the template itself: its tree scans clean.
-ALLOWED_EXACT: frozenset[str] = frozenset()
+# The per-repository allowlist file (docs/gates.md): bare relative
+# POSIX paths, one per line, sorted; comment lines start with #,
+# blank lines are ignored. Absent by default - an instance commits
+# it only to argue a deliberate exception, and the template itself
+# never needs one: its tree scans clean.
+FRENCH_ALLOWLIST_NAME = "french-allowlist.txt"
 
 _TEXT_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".ttf"})
 
@@ -224,9 +230,29 @@ class Offender:
         return f"{location}: {self.evidence}"
 
 
-def is_allowed(relative: Path) -> bool:
+def load_allowed_exact(root: Path) -> frozenset[str]:
+    """Read the repository's French allowlist; an absent file is an empty set.
+
+    Format (docs/gates.md): bare relative POSIX paths, one per
+    line, sorted; comment lines start with #, blank lines are
+    ignored. The root is a parameter, never a module constant: an
+    installed package can run outside any checkout (ADR-0018), and
+    the file is read only when the gate runs.
+    """
+    path = root / FRENCH_ALLOWLIST_NAME
+    if not path.is_file():
+        return frozenset()
+    entries: set[str] = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        entry = line.split("#", 1)[0].strip()
+        if entry:
+            entries.add(entry)
+    return frozenset(entries)
+
+
+def is_allowed(*, relative: Path, allowed_exact: frozenset[str]) -> bool:
     """Tell whether a scanned file is deliberately allowed to hold French."""
-    if relative.as_posix() in ALLOWED_EXACT:
+    if relative.as_posix() in allowed_exact:
         return True
     return relative.suffix == ".lock"
 
@@ -373,9 +399,10 @@ def iter_scope() -> list[Path]:
 
 def scan_repository() -> list[Offender]:
     """Scan the whole scope; return every offender found."""
+    allowed_exact = load_allowed_exact(REPOSITORY_ROOT)
     offenders: list[Offender] = []
     for relative in iter_scope():
-        if is_allowed(relative):
+        if is_allowed(relative=relative, allowed_exact=allowed_exact):
             continue
         offender = scan_file(relative)
         if offender is not None:
@@ -416,7 +443,11 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 def run(*, arguments: argparse.Namespace) -> int:
     """Entry point: whole-scope scan, or one-subject scan for the hook."""
     if arguments.subject_file is None:
-        offenders = scan_repository()
+        try:
+            offenders = scan_repository()
+        except (OSError, UnicodeDecodeError) as failure:
+            print(f"Error: the French allowlist is unreadable: {failure}.", file=sys.stderr)
+            return EXIT_CODE_PROTOCOL_FAILURE
         for offender in offenders:
             print(f"english-only: {offender}")
         if offenders:
