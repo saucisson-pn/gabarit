@@ -29,7 +29,8 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
   would open a series gap the adr-sequence gate fails on (issue
   #21): the gate is the newer rule, it wins.
 - **Numbering** (docs/rules.md, by repository role): the template's own
-  decisions number `0001`-`0099` (currently 0001-0021, 0019, 0020 and 0021 in draft). A project
+  decisions number `0001`-`0099` (currently 0001-0022, 0019, 0020, 0021 and 0022
+  in draft). A project
   instantiated from this template commits only its own,
   project-specific decisions, numbered from `0100` upward, so a
   template update can add new template decisions without ever
@@ -69,3 +70,4 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 | [0019](adr-0019-infrastructure-failure-retry.md) | One automatic retry when a session dies of a provider-side failure (draft; flag `GABARIT_INFRA_RETRY`, default off) |
 | [0020](adr-0020-instance-pool.md) | The instance pool: one day agent across the sibling instances, day-pool/night-pool (draft; flag `GABARIT_POOL`, default off) |
 | [0021](adr-0021-incremental-review.md) | The incremental review walk: checkpoint by SHA, fail-fast on any finding, the per-slot fix-cycle cap (draft; flag `GABARIT_INCREMENTAL_REVIEW`, default off) |
+| [0022](adr-0022-rebase-first.md) | Rebase-first: the review refuses a stale base before any session (draft; flag `GABARIT_REBASE_FIRST`, default off) |
