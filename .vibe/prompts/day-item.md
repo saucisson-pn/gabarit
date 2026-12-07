@@ -51,8 +51,12 @@ contract exactly:
 1. If the item is an ISSUE, take it from scratch: branch from `daily`
    (`feat/<issue>` or `fix/<issue>`, ADR-0005). If it is a PULL
    REQUEST an earlier session left open (recovery), check out its
-   head branch, diagnose where it stands, and resume it - never open
-   a second pull request for the same branch.
+   head branch, fetch `origin/daily`, and rebase the head onto it
+   FIRST: the merge lands only a fast-forward of the reviewed head
+   (ADR-0016) and the review record is SHA-bound, so a stale base
+   wastes the whole review - the merge refuses it and the rebase
+   voids the coverage record. Then diagnose where it stands, and
+   resume it - never open a second pull request for the same branch.
 2. Implement with tests the runner collects, as commits one idea
    each: every commit message explains what the commit does.
 3. Every commit green (`make probe-merge` passes), full `make check`
