@@ -586,8 +586,7 @@ def fetch_item_comments(
         arguments=[
             "api",
             "--paginate",
-            f"repos/{repository_slug}/issues/{item_number}/comments"
-            f"?per_page={COMMENTS_PAGE_SIZE}",
+            f"repos/{repository_slug}/issues/{item_number}/comments?per_page={COMMENTS_PAGE_SIZE}",
         ],
     )
     if completed_process.returncode != EXIT_CODE_SUCCESS:
