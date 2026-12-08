@@ -79,7 +79,18 @@ jobs:
           fi
 
       - name: mypy strict
-        run: uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests
+        run: |
+          set +e
+          output=$(uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests 2>&1)
+          status=$?
+          set -e
+          echo "$output"
+          if [ "$status" -ne 0 ]; then
+            printf '%s\n' "$output" | grep -E ': error: |: note: ' | head -10 | while IFS= read -r line; do
+              echo "::error title=mypy::$line"
+            done
+            exit 1
+          fi
 
       - name: import-linter onion contract
         run: uv run lint-imports
