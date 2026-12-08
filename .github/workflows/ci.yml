@@ -65,7 +65,18 @@ jobs:
           fi
 
       - name: Ruff format check
-        run: uv run ruff format --check .
+        run: |
+          set +e
+          output=$(uv run ruff format --check . 2>&1)
+          status=$?
+          set -e
+          echo "$output"
+          if [ "$status" -ne 0 ]; then
+            printf '%s\n' "$output" | grep -E 'Would reformat|reformatted' | while IFS= read -r line; do
+              echo "::error title=ruff-format::$line"
+            done
+            exit 1
+          fi
 
       - name: mypy strict
         run: uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests
