@@ -9,6 +9,8 @@ import re
 import shutil
 from typing import TYPE_CHECKING
 
+import pytest
+
 from gabarit import __main__ as cli
 from gabarit import day
 from gabarit import pool as pool_module
@@ -29,8 +31,6 @@ from gabarit.night import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 
 def fake_comment(
