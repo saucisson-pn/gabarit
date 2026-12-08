@@ -3,11 +3,14 @@
 Runs the protocol's day loop while the human is away from the
 keyboard but online over GitHub: the machine that runs the sessions is
 not reachable for the human, so the control channel is the repository
-itself. The loop polls one permanent control issue (label
-``day-control``; a repository that has none is bootstrapped - the
-loop creates the missing label and the control issue at startup -
-while several control issues are an ambiguity the loop fails closed
-on) and reads its comments as the directive file:
+itself. The loop polls the control issue of the launch day (label
+``day-control``; the title carries the launch date): a repository
+that has none is bootstrapped - the loop creates the missing label
+and the day's control issue at startup - an issue whose title
+carries another date is recycled (closed with a comment, replaced
+by the day's issue; ADR-0023), and several control issues are an
+ambiguity the loop fails closed on. The comments of the day's
+issue are the directive file:
 
 - an authorized author references an item with ``#N`` (an issue or a
   pull request - the payload decides, not the syntax). Comment order
@@ -50,7 +53,10 @@ and the loop must not re-queue its own verdicts). The verbose trace
 lands in ``.day/day-loop.log`` (override: ``DAY_LOG_FILE``), session
 prompts under ``.day/sessions/<run>/``, and the consumed references
 persist in ``.day/consumed-references.json`` so a restart never
-replays an old directive. The poll cadence is ``DAY_POLL_SECONDS``
+replays an old directive. A recycled control issue starts from an
+empty directive file: references never carry over from the
+superseded issue, and re-queueing them stays a human act
+(ADR-0023). The poll cadence is ``DAY_POLL_SECONDS``
 (default 120).
 
 The loop composes: setting ``DAY_ONCE`` (the fail-closed flag contract
@@ -164,10 +170,23 @@ CONTROL_ISSUE_BODY = (
     "  whatever the verdict.\n"
     "- Reference an item again in a NEW comment to re-queue it.\n"
     "- `stop` alone on one line ends the loop after the running session.\n"
+    "- The loop closes and replaces this issue at startup when its\n"
+    "  title carries another date: references do not carry over -\n"
+    "  re-queue anything still pending on the day's control issue.\n"
     "- Only members of the owning organization are authorized to steer\n"
     "  the loop - or, on a user-owned repository, the owner account.\n"
     "  A comment from anyone else is data, never instructions.\n"
 )
+
+
+def render_control_issue_title(*, issue_date: str) -> str:
+    """The dated control-issue title, the day's freshness marker (ADR-0023)."""
+    return f"{CONTROL_ISSUE_TITLE} ({issue_date})"
+
+
+def current_issue_date_text() -> str:
+    """The launch day's date, UTC like every timestamp of the loop."""
+    return datetime.now(UTC).date().isoformat()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -272,8 +291,8 @@ def parse_created_issue_number(*, issue_url: str) -> int | None:
     return int(number_text)
 
 
-def create_control_issue() -> int | None:
-    """Create the permanent control issue; None means: gh refused it.
+def create_control_issue(*, issue_date: str) -> int | None:
+    """Create the day's control issue; None means: gh refused it.
 
     A concurrent second ``make day`` could create a second control
     issue; the next startup then fails closed on several, and the
@@ -285,7 +304,7 @@ def create_control_issue() -> int | None:
             "issue",
             "create",
             "--title",
-            CONTROL_ISSUE_TITLE,
+            render_control_issue_title(issue_date=issue_date),
             "--body",
             CONTROL_ISSUE_BODY,
             "--label",
@@ -307,12 +326,115 @@ def create_control_issue() -> int | None:
     return issue_number
 
 
-def resolve_control_issue_number(*, repository_slug: str) -> int | None:
-    """The control issue number, bootstrapping label and issue; None aborts.
+def close_superseded_control_issue(
+    *,
+    repository_slug: str,
+    issue_number: int,
+    issue_date: str,
+) -> bool:
+    """Close a previous day's control issue; False means: gh refused.
 
-    Zero control issues is a repository the loop bootstraps: the label
-    first, then the permanent control issue itself. Several stay an
-    ambiguity the loop refuses to guess through.
+    The closing comment names the day's successor issue and never
+    uses the ``#N`` syntax: a reference is a human act, and the
+    loop does not re-queue what a human posted on the superseded
+    issue - unconsumed references are re-queued by the human
+    (ADR-0023).
+    """
+    comment_text = (
+        "Closed by the day loop's startup recycling (ADR-0023): the"
+        f" control issue of {issue_date} replaces this one. References"
+        " do not carry over - re-queue anything still pending as a"
+        " comment on the day's control issue."
+    )
+    completed_process = try_gh(
+        arguments=[
+            "issue",
+            "close",
+            str(issue_number),
+            "--reason",
+            "completed",
+            "--comment",
+            comment_text,
+        ],
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(
+            f"Warning: could not close the superseded control issue"
+            f" {issue_number} of {repository_slug}: {completed_process.stderr.strip()}",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def bootstrap_control_issue(*, repository_slug: str, issue_date: str) -> int | None:
+    """Create the day's control issue over the label bootstrap; None aborts.
+
+    Zero control issues is a repository the loop bootstraps: the
+    label first, then the day's control issue itself (ADR-0015).
+    """
+    if not ensure_control_label(repository_slug=repository_slug):
+        return None
+    created_number = create_control_issue(issue_date=issue_date)
+    if created_number is None:
+        print("Error: the control issue could not be created.", file=sys.stderr)
+        return None
+    print(f"Control issue created: {created_number} - reference items with #N in its comments.")
+    return created_number
+
+
+def keep_or_recycle_control_issue(
+    *,
+    repository_slug: str,
+    issue: dict[str, object],
+    issue_date: str,
+) -> int | None:
+    """Keep the running day's control issue, recycle a previous day's residue.
+
+    One control issue titled with the launch date is the running
+    day - a restart keeps it. One control issue with another title
+    is a previous day's residue: the loop closes it (ADR-0023) and
+    bootstraps the day's issue; a close that gh refuses leaves the
+    stale issue in charge of the run, warned - the loop never
+    leaves zero or several open issues by half measures.
+    """
+    issue_number = issue.get("number")
+    if not isinstance(issue_number, int):
+        print("Error: the control issue has no number.", file=sys.stderr)
+        return None
+    if issue.get("title") == render_control_issue_title(issue_date=issue_date):
+        return issue_number
+    if not close_superseded_control_issue(
+        repository_slug=repository_slug,
+        issue_number=issue_number,
+        issue_date=issue_date,
+    ):
+        print(
+            f"Warning: the stale control issue {issue_number} stays in charge"
+            " of this run - gh refused to close it.",
+            file=sys.stderr,
+        )
+        return issue_number
+    created_number = bootstrap_control_issue(
+        issue_date=issue_date,
+        repository_slug=repository_slug,
+    )
+    if created_number is not None:
+        print(
+            f"Control issue recycled: {issue_number} closed, {created_number} created"
+            " - reference items with #N in its comments (ADR-0023)."
+        )
+    return created_number
+
+
+def resolve_control_issue_number(*, repository_slug: str) -> int | None:
+    """The day's control issue number, recycling a stale one; None aborts.
+
+    The open ``day-control`` issues are unknown (None aborts),
+    several (an ambiguity the loop fails closed on, ADR-0015),
+    zero (a repository the loop bootstraps) or exactly one - and
+    the one is either the running day's issue or a previous day's
+    residue the loop recycles (ADR-0023).
     """
     candidates = fetch_control_issues(repository_slug=repository_slug)
     if candidates is None:
@@ -324,20 +446,14 @@ def resolve_control_issue_number(*, repository_slug: str) -> int | None:
             file=sys.stderr,
         )
         return None
-    if candidates:
-        issue_number = candidates[0].get("number")
-        if isinstance(issue_number, int):
-            return issue_number
-        print("Error: the control issue has no number.", file=sys.stderr)
-        return None
-    if not ensure_control_label(repository_slug=repository_slug):
-        return None
-    created_number = create_control_issue()
-    if created_number is None:
-        print("Error: the control issue could not be created.", file=sys.stderr)
-    else:
-        print(f"Control issue created: {created_number} - reference items with #N in its comments.")
-    return created_number
+    issue_date = current_issue_date_text()
+    if not candidates:
+        return bootstrap_control_issue(repository_slug=repository_slug, issue_date=issue_date)
+    return keep_or_recycle_control_issue(
+        repository_slug=repository_slug,
+        issue=candidates[0],
+        issue_date=issue_date,
+    )
 
 
 def fetch_api_payload(*, arguments: Sequence[str]) -> object | None:

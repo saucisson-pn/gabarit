@@ -187,14 +187,17 @@ def test_fetch_control_issues_fails_closed_on_a_refused_call(
 def test_resolve_control_issue_number_uses_the_existing_issue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One control issue is the directive; nothing is created."""
+    """The issue of the running day is the directive; nothing is created."""
+    monkeypatch.setattr(day, "current_issue_date_text", lambda: "2026-12-08")
     monkeypatch.setattr(
         day,
         "fetch_control_issues",
-        lambda **_kwargs: [{"number": 11}],
+        lambda **_kwargs: [
+            {"number": 11, "title": day.render_control_issue_title(issue_date="2026-12-08")}
+        ],
     )
 
-    def refuse_to_create() -> int:
+    def refuse_to_create(*, issue_date: str) -> int:
         raise AssertionError("the control issue already exists - nothing to create")
 
     monkeypatch.setattr(day, "create_control_issue", refuse_to_create)
@@ -204,7 +207,8 @@ def test_resolve_control_issue_number_uses_the_existing_issue(
 def test_resolve_control_issue_number_bootstraps_label_and_issue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Zero control issues: the loop creates the label, then the issue."""
+    """Zero control issues: the loop creates the label, then the day's issue."""
+    monkeypatch.setattr(day, "current_issue_date_text", lambda: "2026-12-08")
     monkeypatch.setattr(day, "fetch_control_issues", lambda **_kwargs: [])
     calls: list[str] = []
 
@@ -212,14 +216,14 @@ def test_resolve_control_issue_number_bootstraps_label_and_issue(
         calls.append("label")
         return True
 
-    def _record_issue() -> int:
-        calls.append("issue")
+    def _record_issue(*, issue_date: str) -> int:
+        calls.append(f"issue:{issue_date}")
         return 43
 
     monkeypatch.setattr(day, "ensure_control_label", _record_label)
     monkeypatch.setattr(day, "create_control_issue", _record_issue)
     assert day.resolve_control_issue_number(repository_slug="owner/repository") == 43
-    assert calls == ["label", "issue"]
+    assert calls == ["label", "issue:2026-12-08"]
 
 
 def test_resolve_control_issue_number_fails_closed_on_several(
@@ -238,13 +242,80 @@ def test_resolve_control_issue_number_aborts_when_the_label_refuses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No label, no control issue: the bootstrap aborts honestly."""
+    monkeypatch.setattr(day, "current_issue_date_text", lambda: "2026-12-08")
     monkeypatch.setattr(day, "fetch_control_issues", lambda **_kwargs: [])
     monkeypatch.setattr(day, "ensure_control_label", lambda **_kwargs: False)
 
-    def refuse_to_create() -> int:
+    def refuse_to_create(*, issue_date: str) -> int:
         raise AssertionError("the control issue is never created without the label")
 
     monkeypatch.setattr(day, "create_control_issue", refuse_to_create)
+    assert day.resolve_control_issue_number(repository_slug="owner/repository") is None
+
+
+def test_resolve_control_issue_number_recycles_a_stale_control_issue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A title without the launch date closes the old issue and creates the day's one."""
+    monkeypatch.setattr(day, "current_issue_date_text", lambda: "2026-12-08")
+    monkeypatch.setattr(
+        day,
+        "fetch_control_issues",
+        lambda **_kwargs: [{"number": 104, "title": "Day loop control issue"}],
+    )
+    calls: list[str] = []
+
+    def _record_close(**_kwargs: object) -> bool:
+        calls.append("close")
+        return True
+
+    def _record_label(**_kwargs: object) -> bool:
+        calls.append("label")
+        return True
+
+    def _record_issue(*, issue_date: str) -> int:
+        calls.append(f"issue:{issue_date}")
+        return 108
+
+    monkeypatch.setattr(day, "close_superseded_control_issue", _record_close)
+    monkeypatch.setattr(day, "ensure_control_label", _record_label)
+    monkeypatch.setattr(day, "create_control_issue", _record_issue)
+    assert day.resolve_control_issue_number(repository_slug="owner/repository") == 108
+    assert calls == ["close", "label", "issue:2026-12-08"]
+
+
+def test_resolve_control_issue_number_keeps_the_stale_issue_when_the_close_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused close never orphans the directive: the stale issue runs the day."""
+    monkeypatch.setattr(day, "current_issue_date_text", lambda: "2026-12-08")
+    monkeypatch.setattr(
+        day,
+        "fetch_control_issues",
+        lambda **_kwargs: [{"number": 104, "title": "Day loop control issue"}],
+    )
+    monkeypatch.setattr(day, "close_superseded_control_issue", lambda **_kwargs: False)
+
+    def refuse_to_create(*, issue_date: str) -> int:
+        raise AssertionError("a refused close keeps the stale issue - nothing to create")
+
+    monkeypatch.setattr(day, "create_control_issue", refuse_to_create)
+    assert day.resolve_control_issue_number(repository_slug="owner/repository") == 104
+
+
+def test_resolve_control_issue_number_aborts_when_the_recycled_successor_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The old issue is closed but the successor never comes: the run aborts."""
+    monkeypatch.setattr(day, "current_issue_date_text", lambda: "2026-12-08")
+    monkeypatch.setattr(
+        day,
+        "fetch_control_issues",
+        lambda **_kwargs: [{"number": 104, "title": "Day loop control issue"}],
+    )
+    monkeypatch.setattr(day, "close_superseded_control_issue", lambda **_kwargs: True)
+    monkeypatch.setattr(day, "ensure_control_label", lambda **_kwargs: True)
+    monkeypatch.setattr(day, "create_control_issue", lambda **_kwargs: None)
     assert day.resolve_control_issue_number(repository_slug="owner/repository") is None
 
 
@@ -288,13 +359,77 @@ def test_create_control_issue_parses_the_number_from_the_url(
         "weird": argparse.Namespace(returncode=EXIT_CODE_SUCCESS, stdout="not a url", stderr=""),
         "refused": argparse.Namespace(returncode=1, stdout="", stderr="gh: refused"),
     }
+    titles: list[str] = []
     current = {"key": "ok"}
-    monkeypatch.setattr(day, "try_gh", lambda *, arguments: answers[current["key"]])
-    assert day.create_control_issue() == 45
+
+    def fake_try_gh(*, arguments: list[str]) -> argparse.Namespace:
+        if "--title" in arguments:
+            titles.append(arguments[arguments.index("--title") + 1])
+        return answers[current["key"]]
+
+    monkeypatch.setattr(day, "try_gh", fake_try_gh)
+    assert day.create_control_issue(issue_date="2026-12-08") == 45
     current["key"] = "weird"
-    assert day.create_control_issue() is None
+    assert day.create_control_issue(issue_date="2026-12-08") is None
     current["key"] = "refused"
-    assert day.create_control_issue() is None
+    assert day.create_control_issue(issue_date="2026-12-08") is None
+    assert titles == ["Day loop control issue (2026-12-08)"] * 3
+
+
+def test_render_control_issue_title_carries_the_date() -> None:
+    """The title is the freshness marker the resolver compares against (ADR-0023)."""
+    assert (
+        day.render_control_issue_title(issue_date="2026-12-08")
+        == "Day loop control issue (2026-12-08)"
+    )
+
+
+def test_close_superseded_control_issue_closes_with_the_recycling_comment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The close names the day and never uses the reference syntax (ADR-0023)."""
+    calls: list[list[str]] = []
+
+    def fake_try_gh(*, arguments: list[str]) -> argparse.Namespace:
+        calls.append(arguments)
+        return argparse.Namespace(returncode=EXIT_CODE_SUCCESS, stdout="", stderr="")
+
+    monkeypatch.setattr(day, "try_gh", fake_try_gh)
+    assert (
+        day.close_superseded_control_issue(
+            repository_slug="owner/repository",
+            issue_number=104,
+            issue_date="2026-12-08",
+        )
+        is True
+    )
+    arguments = calls[0]
+    assert arguments[:3] == ["issue", "close", "104"]
+    assert arguments[arguments.index("--reason") + 1] == "completed"
+    comment = arguments[arguments.index("--comment") + 1]
+    assert "2026-12-08" in comment
+    assert "do not carry over" in comment
+    assert day.ITEM_REFERENCE_PATTERN.search(comment) is None
+
+
+def test_close_superseded_control_issue_fails_closed_on_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused close is False, never a guessed success."""
+
+    def fake_try_gh(*, arguments: list[str]) -> argparse.Namespace:
+        del arguments
+        return argparse.Namespace(returncode=1, stdout="", stderr="gh: refused")
+
+    monkeypatch.setattr(day, "try_gh", fake_try_gh)
+    assert (
+        day.close_superseded_control_issue(
+            repository_slug="owner/repository",
+            issue_number=104,
+            issue_date="2026-12-08",
+        )
+        is False
+    )
 
 
 def test_fetch_referenced_item_consumes_404_for_good_and_parks_other_failures(
