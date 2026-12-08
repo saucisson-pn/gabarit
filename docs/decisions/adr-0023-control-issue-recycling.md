@@ -1,7 +1,10 @@
-# ADR-0023: Control-issue recycling - the day loop closes the previous control issue at startup and creates the day's dated issue
+# ADR-0023: Control-issue recycling - the day loop closes a stale-dated control issue and creates the day's dated one
 
-- Status: proposed (draft window per ADR-0011; opened 2026-12-08)
-- Reversal cost: low - the recycling is one startup path of the
+- Status: proposed (draft window per ADR-0011; opened 2026-12-08;
+  amended the same day by the second owner directive - the
+  per-pass resolution and the stop retirement are recorded in
+  ADR-0024)
+- Reversal cost: low - the recycling is one resolution path of the
   control-issue resolver (the keep-or-recycle helper and its
   close and bootstrap partners), its tests, this record, and a
   few doc lines; removing the path, the tests, this record, and
@@ -49,7 +52,7 @@ readable while the directive file restarts empty.
 
 - The control-issue title carries the launch date (`Day loop
   control issue (YYYY-MM-DD)`, UTC like every timestamp of the
-  loop). At startup the resolver keeps the open control issue
+  loop). On every pass (ADR-0024) the resolver keeps the open control issue
   whose title matches the launch date, and closes any other
   (reason completed) with a comment that names the day's successor
   issue and states that references do not carry over; it then
@@ -61,11 +64,11 @@ readable while the directive file restarts empty.
 - A close that gh refuses leaves the stale issue in charge of the
   run, warned: the loop never leaves zero or several open control
   issues by half measures. A refused successor after a successful
-  close aborts the run (protocol failure); the next startup
-  bootstraps a fresh issue, and the closing comment already told
-  the human where directives go.
+  close parks the pass (ADR-0024): the next resolution retries,
+  and the closing comment already told the human where directives
+  go.
 - Zero open control issues bootstraps exactly as before; several
-  still fail closed (ADR-0015).
+  park the pass, fail closed (ADR-0015, ADR-0024).
 
 ## Consequences
 
@@ -74,9 +77,9 @@ readable while the directive file restarts empty.
   state stays coherent - the comment ids of a closed issue can
   never collide with the day's issue.
 - The once-mode pool passes (ADR-0020) recycle through the same
-  startup path: a pass that starts after midnight opens the new
-  day's issue, and the closing comments of the pool's instances
-  record the rotation.
+  per-pass resolution path: a pass that starts after midnight
+  opens the new day's issue, and the closing comments of the
+  pool's instances record the rotation.
 - Negative: an unconsumed reference posted on the superseded issue
   is not carried over - the closing comment states it, and the
   human re-queues it; a human who misses the comment loses the

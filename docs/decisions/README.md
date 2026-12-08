@@ -71,4 +71,5 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 | [0020](adr-0020-instance-pool.md) | The instance pool: one day agent across the sibling instances, day-pool/night-pool (draft; flag `GABARIT_POOL`, default off) |
 | [0021](adr-0021-incremental-review.md) | The incremental review walk: checkpoint by SHA, fail-fast on any finding, the per-slot fix-cycle cap (draft; flag `GABARIT_INCREMENTAL_REVIEW`, default off) |
 | [0022](adr-0022-rebase-first.md) | Rebase-first: the review refuses a stale base before any session (draft; flag `GABARIT_REBASE_FIRST`, default off) |
-| [0023](adr-0023-control-issue-recycling.md) | Control-issue recycling: the day loop closes the previous day's control issue at startup and creates the day's dated issue; references never carry over |
+| [0023](adr-0023-control-issue-recycling.md) | Control-issue recycling: the day loop closes a stale-dated control issue and creates the day's dated one; references never carry over |
+| [0024](adr-0024-disposable-control-issue.md) | The disposable control issue: re-resolved on every pass, retired by stop; the loop runs until killed on the machine |
