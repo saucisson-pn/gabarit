@@ -76,11 +76,27 @@ contract exactly:
    (`docs/worklog/<date>-pr-<N>.md`) and commit it on the branch as
    its own commit (`worklog: PR #N`), before any review: never
    pre-number a card, never edit it after the review starts (N6).
-5. Push, then block on `gh pr checks <N> --watch --fail-fast` - the
-   active CI wait (ADR-0006). NEVER end the session "waiting for
+5. Before the review, consolidate the branch (ADR-0025 draft): read
+   every commit of the pull request, group the commits into
+   coherent sets - one idea per set, Conventional Commits - and
+   rewrite the branch so the sets form an incremental sequence:
+   each set builds on the one before it. The rewrite is the
+   ordinary one (rebase, fixup) with a single
+   `--force-with-lease` push: the branch is yours, `daily` and
+   `main` never are, and the worklog card commit stays its own
+   commit. Post the sets in a comment on the pull request when the
+   rewrite changed the head, and name in the same comment any
+   residue that cannot be made incremental - a warning, never a
+   gate: the review proceeds on the head as it is. The comment
+   carries none of the merge gate's parseable lines: no
+   `## Reviewer agent report` header, no `reviewed head:` or
+   `Reviewed walk:` line (issues #41, #50).
+6. Push (the consolidation's force-push already did when it
+   rewrote), then block on `gh pr checks <N> --watch --fail-fast` -
+   the active CI wait (ADR-0006). NEVER end the session "waiting for
    CI": nobody will resume you. Exit 0, then `make review PR=N`; a
    nonzero exit means fix, push, wait again.
-6. Address every BLOCKING and TO-FIX finding - they name their
+7. Address every BLOCKING and TO-FIX finding - they name their
    commit - push, wait, re-review.
    A size-budget BLOCKING (diff over ~500 lines) is resolved by a
    PR-level split proposal: compose the new body file (the pull
@@ -88,8 +104,8 @@ contract exactly:
    `gh pr edit <N> --body-file ...` - the only body-update path,
    and it REPLACES the whole body, so keep the existing body in
    the file. Then re-review.
-7. Merge via `make merge-pr PR=N`.
-8. STOP. Do not start another item: the loop owns the next session
+8. Merge via `make merge-pr PR=N`.
+9. STOP. Do not start another item: the loop owns the next session
    and the human owns the next reference.
 
 If anything blocks you - the triage gate, a denied call, a third
