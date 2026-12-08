@@ -53,7 +53,7 @@ jobs:
       - name: Ruff lint
         run: |
           set +e
-          output=$(uv run ruff check . 2>&1)
+          output=$(uv run ruff check . --output-format concise 2>&1)
           status=$?
           set -e
           echo "$output"
