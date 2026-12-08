@@ -66,9 +66,16 @@ commits whose fate a first finding already decided.
   it, push, wait for CI, re-run `make review` - the prefix is never
   re-paid, and each commit lands review-clean at its own SHA.
 - A commit slot - identified by its parent SHA, which an amend keeps
-  - is capped at three fix cycles. A fourth stop at the same slot
-  parks the walk with an escalation comment: three corrections that
-  did not hold is either a contested finding (a false positive to
+  - is capped at three fix cycles by default: the cap is read per run
+  from `GABARIT_FIX_CYCLE_CAP` (owner directive of 2026-12-08, issue
+  #154), the recorded stops persist in the checkpoint store, and the
+  cap is re-evaluated on every run - change the variable between
+  runs and the counts carry over. An invalid value fails closed
+  (exit 2, the shared reader contract), and a value below 1 parks
+  every finding-bearing slot at once: the owner's explicit choice,
+  never a silent clamp. A stop past the cap at the same slot
+  parks the walk with an escalation comment: corrections that
+  did not hold mean either a contested finding (a false positive to
   argue in the open) or a fix beyond the session; either way the
   next act is human. This replaces, in the incremental mode, the
   three-attempts-per-issue budget: the slot is where the spin
