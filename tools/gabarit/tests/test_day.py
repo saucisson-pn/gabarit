@@ -914,7 +914,7 @@ def test_run_retires_the_control_issue_on_stop_and_keeps_polling(
     monkeypatch.setattr(day, "resolve_open_control_issue", lambda *, repository_slug: 100)
     monkeypatch.setattr(day, "build_day_loop_context", lambda **_kwargs: context)
     monkeypatch.setattr(day, "refresh_control_issue", fake_refresh)
-    monkeypatch.setattr(day, "load_consumed_references", lambda *, state_path: set())
+    monkeypatch.setattr(day, "load_consumed_references", lambda *, state_path: set())  # noqa: PLW0108
     monkeypatch.setattr(day, "load_retried_references", lambda *, state_path: {})
     monkeypatch.setattr(
         day,
@@ -958,7 +958,7 @@ def test_run_once_mode_stop_retires_and_ends_the_pass(
     monkeypatch.setattr(day, "resolve_open_control_issue", lambda *, repository_slug: 100)
     monkeypatch.setattr(day, "build_day_loop_context", lambda **_kwargs: context)
     monkeypatch.setattr(day, "refresh_control_issue", lambda *, context, poll_seconds: context)
-    monkeypatch.setattr(day, "load_consumed_references", lambda *, state_path: set())
+    monkeypatch.setattr(day, "load_consumed_references", lambda *, state_path: set())  # noqa: PLW0108
     monkeypatch.setattr(day, "load_retried_references", lambda *, state_path: {})
     monkeypatch.setattr(
         day,
