@@ -3,14 +3,14 @@
 Runs the protocol's day loop while the human is away from the
 keyboard but online over GitHub: the machine that runs the sessions is
 not reachable for the human, so the control channel is the repository
-itself. The loop polls the control issue of the launch day (label
-``day-control``; the title carries the launch date): a repository
-that has none is bootstrapped - the loop creates the missing label
-and the day's control issue at startup - an issue whose title
-carries another date is recycled (closed with a comment, replaced
-by the day's issue; ADR-0023), and several control issues are an
-ambiguity the loop fails closed on. The comments of the day's
-issue are the directive file:
+itself. The loop polls one control issue (label ``day-control``;
+the title carries the date), re-resolved on every pass so the loop
+outlives any single issue (ADR-0024): a repository that has none
+is bootstrapped, an issue whose title carries another date is
+recycled (closed with a comment, replaced by the day's issue;
+ADR-0023), and several control issues are an ambiguity the loop
+parks on, fail closed per pass. The comments of the polled issue
+are the directive file:
 
 - an authorized author references an item with ``#N`` (an issue or a
   pull request - the payload decides, not the syntax). Comment order
@@ -22,9 +22,11 @@ issue are the directive file:
 - a reference is consumed once per comment: referencing an item again
   in a NEW comment re-queues it - the retry stays a human act;
 - ``stop`` alone on one line, in an authorized comment posted after
-  the loop started, ends the loop once the running session finishes;
-  an older ``stop`` never kills a fresh run (the waterline is the
-  loop's start time).
+  the loop started, retires the control issue it was posted on once
+  the running session finishes: the loop closes it and opens a fresh
+  one on the next pass - the loop itself runs until killed
+  (ADR-0024); an older ``stop`` never retires a fresh issue (the
+  waterline is the loop's start time).
 
 Authorization is membership (the repositories are public, so the
 comment stream is attacker-controlled): the members of the owning
@@ -37,8 +39,9 @@ The night machinery is reused as is (ADR-0007): the claim
 (``night-claimed``) before the session, the triage gate, the recovery
 contract for referenced pull requests, the cost export posted on the
 worked item, the escalation-evidence check, the label routing. No
-milestone filter, no session cap, no time window: the human stops the
-loop with ``stop``, and the session budgets come from the shared
+milestone filter, no session cap, no time window: the human retires
+the polled control issue with ``stop`` and the loop keeps running
+(ADR-0024), and the session budgets come from the shared
 settings (``NIGHT_MAX_TURNS``, ``NIGHT_TIME_LIMIT_SECONDS``,
 ``NIGHT_HEARTBEAT_SECONDS``; ``NIGHT_MODEL`` keeps the last word).
 The deep session trace flag is shared the same way:
@@ -64,7 +67,10 @@ of the shared settings) runs exactly one pass - at most one
 reference, one session, then exit - and ``DAY_WATERLINE`` pins the
 waterline to an external start time, so an orchestrator that rotates
 several repositories (``gabarit day-pool``, gabarit/pool.py) keeps every
-``stop`` fresh for the whole run. The once-mode exit contract: ``0`` -
+``stop`` fresh for the whole run: a stop retires the polled issue of
+that pass's instance and the next pass opens a fresh one - the stop
+is a queue reset, never an exclusion (ADR-0024). The once-mode exit
+contract: ``0`` -
 one reference worked; ``1`` - nothing worked this pass (idle, parked,
 or ``stop``); ``2`` - protocol failure.
 """
@@ -169,8 +175,10 @@ CONTROL_ISSUE_BODY = (
     "  order is the priority; one reference buys exactly one session,\n"
     "  whatever the verdict.\n"
     "- Reference an item again in a NEW comment to re-queue it.\n"
-    "- `stop` alone on one line ends the loop after the running session.\n"
-    "- The loop closes and replaces this issue at startup when its\n"
+    "- `stop` alone on one line retires this control issue after the\n"
+    "  running session: the loop keeps running and opens a fresh issue\n"
+    "  on the next pass - re-queue anything still pending there.\n"
+    "- The loop closes and replaces this issue on every pass when its\n"
     "  title carries another date: references do not carry over -\n"
     "  re-queue anything still pending on the day's control issue.\n"
     "- Only members of the owning organization are authorized to steer\n"
@@ -427,22 +435,26 @@ def keep_or_recycle_control_issue(
     return created_number
 
 
-def resolve_control_issue_number(*, repository_slug: str) -> int | None:
-    """The day's control issue number, recycling a stale one; None aborts.
+def resolve_open_control_issue(*, repository_slug: str) -> int | None:
+    """The control issue to poll this pass; None parks the pass.
 
-    The open ``day-control`` issues are unknown (None aborts),
-    several (an ambiguity the loop fails closed on, ADR-0015),
-    zero (a repository the loop bootstraps) or exactly one - and
-    the one is either the running day's issue or a previous day's
-    residue the loop recycles (ADR-0023).
+    The open ``day-control`` issues are unknown (gh refused),
+    several (an ambiguity the loop parks on, fail closed per pass,
+    ADR-0015), zero (a repository the loop bootstraps) or exactly
+    one - and the one is either the running day's issue or a
+    previous day's residue the loop recycles (ADR-0023). Every
+    pass resolves again (ADR-0024): the loop outlives any single
+    issue, and a retired issue is replaced by a fresh one on the
+    next pass.
     """
     candidates = fetch_control_issues(repository_slug=repository_slug)
     if candidates is None:
+        print("Warning: the control issues are unknown this pass - parking.")
         return None
     if len(candidates) > 1:
         print(
-            f"Error: the day loop needs exactly one open issue labeled {DAY_CONTROL_LABEL},"
-            f" found {len(candidates)} - close the extras and rerun `make day` (ADR-0015).",
+            f"Warning: the day loop needs exactly one open issue labeled {DAY_CONTROL_LABEL},"
+            f" found {len(candidates)} - close the extras (ADR-0015); parking.",
             file=sys.stderr,
         )
         return None
@@ -454,6 +466,23 @@ def resolve_control_issue_number(*, repository_slug: str) -> int | None:
         issue=candidates[0],
         issue_date=issue_date,
     )
+
+
+def refresh_control_issue(*, context: DayLoopContext, poll_seconds: int) -> DayLoopContext | None:
+    """Resolve the pass's control issue; None parks, a new number replaces the context.
+
+    Every pass resolves again (ADR-0024): a recycled or retired
+    issue hands the loop a fresh number, and the loop context
+    follows it.
+    """
+    control_issue_number = resolve_open_control_issue(repository_slug=context.repository_slug)
+    if control_issue_number is None:
+        return None
+    if control_issue_number == context.control_issue_number:
+        return context
+    print(f"Control issue: {control_issue_number} - polling every {poll_seconds} seconds.")
+    context.journal.log(text=f"control issue: {control_issue_number}")
+    return dataclasses.replace(context, control_issue_number=control_issue_number)
 
 
 def fetch_api_payload(*, arguments: Sequence[str]) -> object | None:
@@ -574,7 +603,7 @@ def comment_created_after(*, comment: dict[str, object], started_at: str) -> boo
     """Tell whether a comment is newer than the loop's waterline.
 
     Unparseable or missing timestamps never count: an unverifiable
-    comment never stops a fresh run.
+    comment never retires a fresh issue.
     """
     created_at = comment.get("created_at")
     if not isinstance(created_at, str):
@@ -595,7 +624,7 @@ def scan_stop_command(
     authorized_logins: set[str],
     loop_started_at: str,
 ) -> str | None:
-    """The login whose post-waterline ``stop`` ends the loop, if any.
+    """The login whose post-waterline ``stop`` retires the polled issue, if any.
 
     The running session finishes first: the loop checks between
     sessions, never inside one.
@@ -1186,15 +1215,19 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Run the attended day loop: poll the day-control issue (ADR-0015).",
         description=(
             "Attended day loop: creates the"
-            f" `{DAY_CONTROL_LABEL}` label and the permanent control issue"
-            " when the repository has none, then polls the control issue"
-            f" every {DAY_POLL_SECONDS_VARIABLE} seconds and runs one"
-            " headless session per authorized item reference, posting"
-            " every verdict back on the control issue (ADR-0015). Several"
-            " control issues fail closed. `stop` alone on one line, in an"
-            " authorized comment, ends the loop. No option: the control"
-            " issue is the directive, the session budgets come from the"
-            " shared NIGHT_* settings. Setting"
+            f" `{DAY_CONTROL_LABEL}` label and the day's control issue"
+            " when the repository has none, re-resolves the control issue"
+            " on every pass - recycling a stale-dated issue (ADR-0023)"
+            f" - then polls it every {DAY_POLL_SECONDS_VARIABLE} seconds"
+            " and runs one headless session per authorized item"
+            " reference, posting every verdict back on the control"
+            " issue (ADR-0015). Several control issues park the pass,"
+            " fail closed. `stop` alone on one line, in an authorized"
+            " comment, retires the polled control issue - the loop"
+            " keeps running and opens a fresh issue on the next pass"
+            " (ADR-0024). No option: the control issue is the"
+            " directive, the session budgets come from the shared"
+            " NIGHT_* settings. Setting"
             f" {DAY_ONCE_VARIABLE} runs one pass then exits (0: one"
             " reference worked, 1: nothing worked, 2: protocol failure) -"
             " the seam the instance pool composes on (gabarit/pool.py),"
@@ -1232,19 +1265,20 @@ def build_day_loop_context(
     )
 
 
-def announce_loop_start(
-    *, repository_slug: str, control_issue_number: int, journal: NightJournal
-) -> int:
+def announce_loop_start(*, repository_slug: str, journal: NightJournal) -> int:
     """Read the poll interval, print and log the loop start; returns the interval."""
     poll_seconds = read_integer_setting(
         variable_name=DAY_POLL_SECONDS_VARIABLE,
         default_value=DEFAULT_DAY_POLL_SECONDS,
     )
-    print(f"Control issue: {control_issue_number} - polling every {poll_seconds} seconds.")
+    print(
+        f"Day loop started - polling every {poll_seconds} seconds;"
+        " the control issue is re-resolved on every pass."
+    )
     journal.log(
         text=(
-            f"day loop started: control issue {control_issue_number},"
-            f" repository={repository_slug}, poll={poll_seconds}s"
+            f"day loop started: repository={repository_slug}, poll={poll_seconds}s"
+            " (the control issue is re-resolved on every pass, ADR-0024)"
         ),
     )
     return poll_seconds
@@ -1307,34 +1341,48 @@ def next_poll(
         time.sleep(poll_seconds)
 
 
-def handle_stop_command(
-    *,
-    context: DayLoopContext,
-    comments: list[dict[str, object]],
-    authorized_logins: set[str],
-    loop_started_at: str,
-    once_mode: bool,
-) -> bool:
-    """Post the stop verdict when an authorized ``stop`` lands; True ends the loop."""
-    stop_author = scan_stop_command(
-        comments=comments,
-        authorized_logins=authorized_logins,
-        loop_started_at=loop_started_at,
+def retire_control_issue(*, context: DayLoopContext, stop_author: str) -> None:
+    """Retire the polled control issue on an authorized ``stop`` (ADR-0024).
+
+    The loop does not end: the issue does. The closing comment
+    states the fresh-issue contract and never uses the ``#N``
+    syntax - a reference is a human act. A close that gh refuses
+    leaves the stop on the issue: the next pass sees the command
+    again and retries the retirement.
+    """
+    comment_text = (
+        f"{VERDICT_HEADER}\n\nThe stop command of @{stop_author} retires this control"
+        " issue (ADR-0024): the day loop keeps running and opens a fresh"
+        " control issue on the next pass - re-queue anything still pending"
+        " there."
     )
-    if stop_author is None:
-        return False
-    print(f"Stop command by @{stop_author} - the day loop ends.")
-    context.journal.record(
-        line=f"Stopped by @{stop_author}.",
-        text=f"stop command by @{stop_author}; the loop ends",
+    completed_process = try_gh(
+        arguments=[
+            "issue",
+            "close",
+            str(context.control_issue_number),
+            "--reason",
+            "completed",
+            "--comment",
+            comment_text,
+        ],
     )
-    if not once_mode:
-        post_control_comment(
-            repository_slug=context.repository_slug,
-            control_issue_number=context.control_issue_number,
-            comment_text=(f"{VERDICT_HEADER}\n\nThe day loop stopped (command by @{stop_author})."),
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(
+            f"Warning: could not retire the control issue"
+            f" {context.control_issue_number}: {completed_process.stderr.strip()}",
+            file=sys.stderr,
         )
-    return True
+        print("The stop stays on the issue - the next pass retries the retirement.")
+        return
+    print(f"Stop command by @{stop_author} - the control issue is retired, the loop keeps running.")
+    context.journal.record(
+        line=f"Control issue {context.control_issue_number} retired by @{stop_author}.",
+        text=(
+            f"stop command by @{stop_author}; the control issue is retired,"
+            " the loop keeps running (ADR-0024)"
+        ),
+    )
 
 
 def handle_pending_reference(
@@ -1363,6 +1411,43 @@ def handle_pending_reference(
     return worked
 
 
+def park_the_pass(*, once_mode: bool, poll_seconds: int) -> bool:
+    """Wait out a parked pass; True ends the run (once mode), False polls again.
+
+    A parked pass leaves nothing worked: the once mode ends the run
+    there, the persistent loop waits one interval and re-resolves the
+    control issue on the next pass (ADR-0024).
+    """
+    if once_mode:
+        print("Once mode: the pass ends here (DAY_ONCE).")
+        return True
+    time.sleep(poll_seconds)
+    return False
+
+
+def next_reference_or_retire(
+    *,
+    context: DayLoopContext,
+    comments: list[dict[str, object]],
+    authorized_logins: set[str],
+    loop_started_at: str,
+    consumed: set[tuple[int, int]],
+) -> ItemReference | None:
+    """The next pending reference; a stop retires the issue and parks the pass."""
+    stop_author = scan_stop_command(
+        comments=comments,
+        authorized_logins=authorized_logins,
+        loop_started_at=loop_started_at,
+    )
+    if stop_author is not None:
+        retire_control_issue(context=context, stop_author=stop_author)
+        return None
+    return next_pending_reference(
+        references=scan_references(comments=comments, authorized_logins=authorized_logins),
+        consumed=consumed,
+    )
+
+
 def run_poll_loop(
     *,
     context: DayLoopContext,
@@ -1374,29 +1459,29 @@ def run_poll_loop(
     poll_seconds: int,
     loop_started_at: str,
 ) -> int:
-    """Poll the control issue until ``stop``, a once-mode exit, or a kill."""
+    """Poll the control issue until a kill; every pass re-resolves it (ADR-0024)."""
     references_worked = 0
     while True:
+        refreshed = refresh_control_issue(context=context, poll_seconds=poll_seconds)
+        if refreshed is None:
+            if park_the_pass(once_mode=once_mode, poll_seconds=poll_seconds):
+                break
+            continue
+        context = refreshed
         poll = next_poll(context=context, once_mode=once_mode, poll_seconds=poll_seconds)
         if poll is None:
             break
         comments, authorized_logins = poll
-        if handle_stop_command(
+        reference = next_reference_or_retire(
             context=context,
             comments=comments,
             authorized_logins=authorized_logins,
             loop_started_at=loop_started_at,
-            once_mode=once_mode,
-        ):
-            break
-        reference = next_pending_reference(
-            references=scan_references(comments=comments, authorized_logins=authorized_logins),
             consumed=consumed,
         )
         if reference is None:
-            if once_mode:
+            if park_the_pass(once_mode=once_mode, poll_seconds=poll_seconds):
                 break
-            time.sleep(poll_seconds)
             continue
         worked = handle_pending_reference(
             context=context,
@@ -1407,8 +1492,7 @@ def run_poll_loop(
             state_path=state_path,
             retried_state_path=retried_state_path,
         )
-        if worked:
-            references_worked += 1
+        references_worked += int(worked)
         if once_mode:
             break
         if not worked:
@@ -1430,18 +1514,21 @@ def run(*, arguments: argparse.Namespace) -> int:
     repository_slug = resolve_repository_slug()
     journal = NightJournal(log_file=resolve_day_log_file_path())
     print(f"Verbose trace: {journal.log_file} (follow it with: tail -f {journal.log_file})")
-    control_issue_number = resolve_control_issue_number(repository_slug=repository_slug)
-    if control_issue_number is None:
-        return EXIT_CODE_PROTOCOL_FAILURE
     loop_started_at = read_waterline(fallback=datetime.now(UTC).isoformat())
-    poll_seconds = announce_loop_start(
-        repository_slug=repository_slug,
-        control_issue_number=control_issue_number,
-        journal=journal,
-    )
+    poll_seconds = announce_loop_start(repository_slug=repository_slug, journal=journal)
     if once_mode:
         print("Once mode: one pass, at most one reference, then exit (DAY_ONCE).")
         journal.log(text="once mode: one pass, at most one reference (DAY_ONCE)")
+    while True:
+        control_issue_number = resolve_open_control_issue(repository_slug=repository_slug)
+        if control_issue_number is not None:
+            break
+        if once_mode:
+            print("Once mode: the pass ends here (no control issue this pass).")
+            return EXIT_CODE_CRITERIA_UNMET
+        print("Warning: no control issue this pass - the loop parks and retries.")
+        time.sleep(poll_seconds)
+    print(f"Control issue: {control_issue_number} - polling every {poll_seconds} seconds.")
     context = build_day_loop_context(
         repository_slug=repository_slug,
         control_issue_number=control_issue_number,
