@@ -9,6 +9,13 @@ You never rebase or force-push `daily`: nothing rewrites it
 anymore - the branches never diverge (ADR-0005), and the merge
 driver is its only writer.
 
+A feature branch before its merge is yours to rewrite: when the
+per-commit review faults one of your commits, fix that commit
+itself - amend it, rebase the rest of the branch on it, force-push
+with `--force-with-lease` (ADR-0021). Never answer a per-commit
+finding with an additive commit on top: the review walks the same
+slot again and your fix cycles run out.
+
 Your session is bounded twice: a hard turn budget (the loop's
 `NIGHT_MAX_TURNS`, default 100) and a hard wall-clock budget
 (`NIGHT_TIME_LIMIT_SECONDS`, default 3600). The turn budget, not

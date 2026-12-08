@@ -223,6 +223,7 @@ def test_render_progress_comment_posts_findings_without_gating_lines() -> None:
     )
     assert "stopped at commit 3 of 5" in comment
     assert "Fix cycle 1 of at most 3" in comment
+    assert "push (force-with-lease)" in comment
     assert "A trailing blank line." in comment
     assert "## Reviewer agent report" not in comment
     assert "reviewed head:" not in comment

@@ -82,7 +82,8 @@ commits whose fate a first finding already decided.
   empty by construction, and the composition pass remains the
   closing judgment.
 
-## Protocol consequences (proposed, pending human acceptance)
+## Protocol consequences (first item accepted 2026-12-08, the rest
+proposed)
 
 - The fix cycle rewrites the feature branch (amend plus rebase),
   which today's protocol forbids outright ("no force-push
@@ -93,6 +94,12 @@ commits whose fate a first finding already decided.
   the unreviewed suffix invalidates nothing that a review
   established. The `docs/protocol.md` edit itself is a human act:
   this draft is the record, the acceptance is the ADR-0011 step.
+  Accepted by the human on 2026-12-08 (the repository owner, on
+  the record): the constitutional edit landed in the pull request
+  backed by this issue - `AGENTS.md`, `docs/protocol.md`,
+  `docs/rules.md` and the session prompts now carry the narrowed
+  rule, and the fix lands in the faulted commit itself, never in
+  an additive commit.
 - The session time budget (`NIGHT_TIME_LIMIT_SECONDS`) becomes a
   safety net rather than a work quota: a killed session loses only
   the un-checkpointed suffix, and the loop resumes from the

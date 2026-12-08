@@ -128,6 +128,16 @@ The reviewer session never merges: it writes the report; the merge
 driver reads it. If any criterion is unmet, the PR waits: stalled PRs
 are the honest state, silent rule-bending is not.
 
+When the incremental review walk (`GABARIT_INCREMENTAL_REVIEW`,
+ADR-0021) stops at a commit carrying findings, the fix lands in
+that commit itself: amend it, rebase the descendants on it,
+force-push the branch (`--force-with-lease`), wait for CI, then
+re-run `make review PR=N`. An additive fix commit on top of a
+faulted slot does not close its findings: the walk stops at the
+same commit again, and the slot's fix cycles run out. The feature
+branch is rewritable for exactly this contract; `daily` and
+`main` never are.
+
 ## The developer contract
 
 ### Before writing code
@@ -253,7 +263,10 @@ decides, in the open, on the record.
   and a denied call is the allowlist working.
 - Rewrite `daily` at all: `main` moves only through `daily`, so
   `daily` never diverges and only ever moves forward; no force-push
-  anywhere, and `main` is never rewritten either.
+  on the protected branches (`main`, `daily`), and neither is
+  ever rewritten; a feature branch before its merge may be
+  rewritten (amend, rebase) and force-pushed under the
+  incremental fix contract (ADR-0021).
 - Work an item you have not claimed first (auto-discovered night
   sessions): `gh issue edit N --add-label night-claimed` (or
   `gh pr edit N --add-label night-claimed`) is what keeps two sessions
@@ -277,6 +290,11 @@ diverge:
 
 - `daily` is never rewritten and never force-pushed: with nothing
   writing `main` behind its back, it only ever moves forward.
+- A feature branch before its merge is rewritable: the incremental
+  fix cycle (ADR-0021) amends the commit the per-commit review
+  faulted and rebases the descendants on it; the fix lands in the
+  commit itself, never in an additive commit on top of a faulted
+  slot.
 - The evening sync (`make sync-main PR=N`) proves the `main..daily`
   range from the posted coverage records - every commit covered by
   a merged pull request's review walk, or carrying its worklog card

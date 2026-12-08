@@ -381,7 +381,11 @@ composition pass.
 
 The reviewer re-reviews after fixes on the same budget terms: the
 issue's 3-attempt budget applies across the whole cycle, not per review
-round. `REVIEWER_MODEL` selects the reviewing session's model - point
-it at a **different model family** than the developer agent. To debug
+round. In the incremental mode (ADR-0021) the fix is judged where the
+finding lives: the faulted commit is amended and its descendants
+rebased - an additive fix commit leaves the slot faulted, and the walk
+stops at the same commit again. `REVIEWER_MODEL` selects the reviewing
+session's model - point it at a **different model family** than the
+developer agent. To debug
 locally, the per-commit bundles are kept under `.review/` - exactly
 what each reviewer session saw.

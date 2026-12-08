@@ -932,10 +932,10 @@ def render_progress_comment(
                 "",
                 f"Fix cycle {fix_cycle} of at most {maximum_fix_cycles} for"
                 " this commit slot. Fix the commit itself (amend it, rebase"
-                " the rest of the branch on it), push, wait for CI, then"
-                " re-run `make review PR=...`. While ADR-0021 stays a draft,"
-                " rewriting this feature branch before its merge is the"
-                " incremental contract; `daily` and `main` stay unwritable"
+                " the rest of the branch on it), push (force-with-lease),"
+                " wait for CI, then re-run `make review PR=...`. Rewriting"
+                " this feature branch before its merge is the incremental"
+                " contract (ADR-0021); `daily` and `main` stay unwritable"
                 " as ever.",
             ]
         )

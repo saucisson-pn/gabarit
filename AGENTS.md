@@ -78,8 +78,10 @@ If you are unsure which role this session assigns you, stop and ask.
 - Nothing writes `main` outside `daily`: template syncs and hotfixes
   land as pull requests into `daily` like any change, the human merges
   `daily` into `main` by rebase pull request, the branches never
-  diverge, `daily` is never rewritten, and no session force-pushes
-  anything.
+  diverge, the protected branches (`main`, `daily`) are never
+  rewritten and never force-pushed, and a feature branch before
+  its merge may be rewritten (amend, rebase) and force-pushed
+  under the incremental fix contract (ADR-0021).
 - The morning directive (issue list) is set by the human and is **never
   edited by agents**.
 - End of day: freeze merges, `make smoke-test`; the human tests,
@@ -95,7 +97,12 @@ A session ends in one of these states, each on the record:
 2. **Iterating** - findings are being addressed within the 3-attempt
    budget; the pull request stays open and the next session resumes
    it. This is continuation, not a verdict: nothing here satisfies
-   the merge criteria.
+   the merge criteria. When the incremental review walk (ADR-0021)
+   has faulted a commit, the fix lands in that commit itself -
+   amend it, rebase the descendants on it, force-push the branch with
+   `--force-with-lease` -
+   never in an additive commit on top: the walk stops at the same
+   slot again and the fix cycles run out.
 3. **Blocked** - the structured `needs-human` comment is posted, the
    label applied, `make notify` sent.
 4. **Out of budget** - the attempt or time budget is spent; the state
