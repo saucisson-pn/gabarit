@@ -68,8 +68,11 @@ If you are unsure which role this session assigns you, stop and ask.
   denied call is a stop-and-escalate signal, never an obstacle to route
   around.
 - Attended day loop: `make day` creates the `day-control` label and
-  the permanent control issue when the repository has none, then
-  polls the control issue (ADR-0015) - an authorized author
+  the day's control issue (dated title) when the repository has
+  none, closes a previous day's control issue at startup -
+  references do not carry over, re-queue them on the day's issue
+  (ADR-0023) - then polls the control issue (ADR-0015) - an
+  authorized author
   references an item with `#N`, one session per reference, `stop`
   alone on one line ends the loop. The night machinery applies
   unchanged (claim first, triage gate, recovery, verdicts back on the
