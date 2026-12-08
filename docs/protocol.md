@@ -377,9 +377,13 @@ at 3 a.m. costs one issue, not the night.
 `make day` runs the protocol's day loop while the human is online but
 away from the keyboard - on a phone, over GitHub, against a machine
 the human cannot reach. The control channel is the repository itself
-(ADR-0015): one permanent open issue labeled `day-control` - the loop
-creates the missing label and the control issue at startup, and fails
-closed when several exist - whose comments are the directive file.
+(ADR-0015): one open issue labeled `day-control`, titled with the
+launch date - the loop creates the missing label and the day's
+control issue at startup, closes an open control issue whose title
+carries another date (references do not carry over - the closing
+comment says so, and re-queueing stays a human act; ADR-0023), and
+fails closed when several exist. The comments of the day's control
+issue are the directive file.
 
 - **References**: an authorized author references an item with `#N`
   (an issue or a pull request - the payload decides, not the
@@ -399,6 +403,12 @@ closed when several exist - whose comments are the directive file.
 - **`stop`** alone on one line, in an authorized comment posted
   after the loop started, ends the loop once the running session
   finishes; an older `stop` never kills a fresh run.
+- **Recycling** (ADR-0023): the loop closes the control issue at
+  startup when its title carries another date and creates the day's
+  issue; a same-day restart keeps the running issue. References
+  never carry over to the successor - the closing comment of the
+  recycled issue states it, and the human re-queues anything still
+  pending.
 - The loop reuses the night machinery (ADR-0007): the claim
   (`night-claimed`) before the session - the loop claims, not the
   session - the triage gate, the recovery contract for referenced
