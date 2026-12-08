@@ -51,7 +51,18 @@ jobs:
         run: uv run gabarit adr-sequence
 
       - name: Ruff lint
-        run: uv run ruff check .
+        run: |
+          set +e
+          output=$(uv run ruff check . 2>&1)
+          status=$?
+          set -e
+          echo "$output"
+          if [ "$status" -ne 0 ]; then
+            printf '%s\n' "$output" | while IFS= read -r line; do
+              if [ -n "$line" ]; then echo "::error title=ruff::$line"; fi
+            done
+            exit 1
+          fi
 
       - name: Ruff format check
         run: uv run ruff format --check .
