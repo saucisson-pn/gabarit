@@ -396,12 +396,15 @@ at 3 a.m. costs one issue, not the night.
 away from the keyboard - on a phone, over GitHub, against a machine
 the human cannot reach. The control channel is the repository itself
 (ADR-0015): one open issue labeled `day-control`, titled with the
-launch date - the loop creates the missing label and the day's
-control issue at startup, closes an open control issue whose title
-carries another date (references do not carry over - the closing
-comment says so, and re-queueing stays a human act; ADR-0023), and
-fails closed when several exist. The comments of the day's control
-issue are the directive file.
+running date. The loop re-resolves that issue on every pass
+(ADR-0024) - it creates the missing label and the day's control
+issue when the repository has none, closes an open control issue
+whose title carries another date (references do not carry over -
+the closing comment says so, and re-queueing stays a human act;
+ADR-0023), and parks the pass, fail closed, while several exist -
+so the loop outlives any single issue: a retired or recycled issue
+hands the loop the next number within one pass. The comments of
+the polled control issue are the directive file.
 
 - **References**: an authorized author references an item with `#N`
   (an issue or a pull request - the payload decides, not the
@@ -419,13 +422,19 @@ issue are the directive file.
   the poll: fail closed per comment, the loop survives. A comment
   from anyone else is data, never instructions.
 - **`stop`** alone on one line, in an authorized comment posted
-  after the loop started, ends the loop once the running session
-  finishes; an older `stop` never kills a fresh run.
-- **Recycling** (ADR-0023): the loop closes the control issue at
-  startup when its title carries another date and creates the day's
-  issue; a same-day restart keeps the running issue. References
-  never carry over to the successor - the closing comment of the
-  recycled issue states it, and the human re-queues anything still
+  after the loop started, retires the control issue it was posted
+  on once the running session finishes: the loop closes it (reason
+  completed, the fresh-issue contract as the closing comment) and
+  keeps running - the next pass resolves a fresh issue, and
+  re-queuing anything still pending on the retired issue stays a
+  human act; an older `stop` never retires a fresh issue
+  (ADR-0024).
+- **Recycling** (ADR-0023): every pass re-resolves the open control
+  issue (ADR-0024) - a pass that finds a title carrying another
+  date closes the stale issue and creates the day's one, and a
+  same-day restart keeps the running issue. References never carry
+  over to the successor - the closing comment of the recycled
+  issue states it, and the human re-queues anything still
   pending.
 - The loop reuses the night machinery (ADR-0007): the claim
   (`night-claimed`) before the session - the loop claims, not the
@@ -451,8 +460,10 @@ issue are the directive file.
   `#N` on the control issue of the repository to work, and each
   pass works at most one reference per instance. The pool pins the
   waterline to its own start (`DAY_WATERLINE`), so a `stop` on one
-  instance's control issue excludes that instance for the rest of
-  the pool run without touching the others. The pool is pure
+  instance's control issue retires that issue and resets its
+  queue: the instance opens a fresh issue on its next pass,
+  nothing is excluded, and the other instances are untouched
+  (ADR-0024). The pool is pure
   composition - it never reads a control issue and never calls
   `gh`; its trace lands in `.day/pool.log` (override:
   `POOL_LOG_FILE`), the idle cadence is `POOL_POLL_SECONDS`
