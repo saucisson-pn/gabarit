@@ -7,6 +7,7 @@ import dataclasses
 import json
 import re
 import shutil
+import time
 from typing import TYPE_CHECKING
 
 import pytest
@@ -343,6 +344,7 @@ def test_refresh_control_issue_replaces_the_context_on_rotation(
     assert day.refresh_control_issue(context=context, poll_seconds=5) is context
     monkeypatch.setattr(day, "resolve_open_control_issue", lambda *, repository_slug: 101)
     refreshed = day.refresh_control_issue(context=context, poll_seconds=5)
+    assert refreshed is not None
     assert refreshed is not context
     assert refreshed.control_issue_number == 101
     assert refreshed.journal is context.journal
@@ -893,7 +895,7 @@ def test_run_retires_the_control_issue_on_stop_and_keeps_polling(
     def fake_scan_stop(**_kwargs: object) -> str | None:
         return "owner" if len(passes) == 1 else None
 
-    sleeps: list[int] = []
+    sleeps: list[float] = []
 
     def fake_sleep(seconds: float) -> None:
         sleeps.append(seconds)
@@ -923,7 +925,7 @@ def test_run_retires_the_control_issue_on_stop_and_keeps_polling(
     monkeypatch.setattr(day, "scan_stop_command", fake_scan_stop)
     monkeypatch.setattr(day, "scan_references", lambda *, comments, authorized_logins: [])
     monkeypatch.setattr(day, "next_pending_reference", lambda *, references, consumed: None)
-    monkeypatch.setattr(day.time, "sleep", fake_sleep)
+    monkeypatch.setattr(time, "sleep", fake_sleep)
     monkeypatch.setattr(day, "try_gh", record_close)
     with pytest.raises(_PollSentinelError):
         day.run(arguments=argparse.Namespace())
