@@ -885,9 +885,7 @@ def test_run_retires_the_control_issue_on_stop_and_keeps_polling(
 
     def fake_refresh(*, context: day.DayLoopContext, poll_seconds: int) -> day.DayLoopContext:
         refreshed = (
-            context
-            if len(passes) == 0
-            else dataclasses.replace(context, control_issue_number=101)
+            context if len(passes) == 0 else dataclasses.replace(context, control_issue_number=101)
         )
         passes.append(refreshed)
         return refreshed
