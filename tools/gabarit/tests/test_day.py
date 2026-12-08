@@ -49,7 +49,7 @@ def fake_comment(
     }
 
 
-class _PollSentinel(Exception):
+class _PollSentinelError(Exception):
     """Raised by a fake sleep to prove a persistent loop kept polling."""
 
 
@@ -900,7 +900,7 @@ def test_run_retires_the_control_issue_on_stop_and_keeps_polling(
     def fake_sleep(seconds: float) -> None:
         sleeps.append(seconds)
         if len(sleeps) >= 3:
-            raise _PollSentinel
+            raise _PollSentinelError
 
     def record_close(*, arguments: list[str]) -> argparse.Namespace:
         closes.append(arguments)
@@ -927,7 +927,7 @@ def test_run_retires_the_control_issue_on_stop_and_keeps_polling(
     monkeypatch.setattr(day, "next_pending_reference", lambda *, references, consumed: None)
     monkeypatch.setattr(day.time, "sleep", fake_sleep)
     monkeypatch.setattr(day, "try_gh", record_close)
-    with pytest.raises(_PollSentinel):
+    with pytest.raises(_PollSentinelError):
         day.run(arguments=argparse.Namespace())
     assert len(closes) == 1
     assert closes[0][:3] == ["issue", "close", "100"]
