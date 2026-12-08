@@ -1,11 +1,14 @@
 """Tests for the rebase-first guard gabarit/rebase_first.py (ADR-0022 draft)."""
 
 import argparse
-from collections.abc import Sequence
-
-import pytest
+from typing import TYPE_CHECKING
 
 from gabarit import rebase_first, review
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    import pytest
 
 
 class _QueueGit:
@@ -81,9 +84,7 @@ def test_the_guard_refuses_the_review_before_any_session(
     monkeypatch.setattr(
         review,
         "fetch_check_runs",
-        lambda **kwargs: [
-            {"name": "quality gate", "status": "completed", "conclusion": "success"}
-        ],
+        lambda **kwargs: [{"name": "quality gate", "status": "completed", "conclusion": "success"}],
     )
     monkeypatch.setattr(rebase_first, "rebase_first_enabled", lambda: True)
     monkeypatch.setattr(

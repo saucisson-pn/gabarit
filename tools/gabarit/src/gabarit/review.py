@@ -243,6 +243,7 @@ def review_preconditions_refusal(
     local_head: str,
     pending_changes: str,
     check_runs: Sequence[dict[str, object]],
+    base_ref: str,
 ) -> str | None:
     """Return the reason the review cannot start; None means: proceed.
 
@@ -250,6 +251,9 @@ def review_preconditions_refusal(
     unfinished local gate (ADR-0006). Every refusal exits with code 3
     (preconditions unmet): not a review verdict, not an attempt - the
     developer agent waits (or pushes), then re-runs ``make review``.
+    The rebase-first guard (``GABARIT_REBASE_FIRST``, draft ADR-0022) is
+    one of these preconditions: a stale base is refused before any
+    reviewer session is paid.
     """
     if head_sha != local_head:
         return (
@@ -268,7 +272,18 @@ def review_preconditions_refusal(
             return f"CI check {name} is still running - wait for CI, then re-run `make review`"
         if check_run.get("conclusion") != "success":
             return f"CI check {name} did not succeed - fix CI first, then re-run `make review`"
-    return None
+    return rebase_first_refusal(base_ref=base_ref)
+
+
+def rebase_first_refusal(*, base_ref: str) -> str | None:
+    """The stale-base refusal behind ``GABARIT_REBASE_FIRST``; None when current.
+
+    The guard is flag-gated and default off (draft ADR-0022): a branch
+    whose base has moved is refused before any reviewer session is paid.
+    """
+    if not rebase_first.rebase_first_enabled():
+        return None
+    return rebase_first.stale_base_refusal(base_ref=base_ref)
 
 
 def load_pr_goal(*, pull_request: dict[str, object]) -> str:
@@ -1599,6 +1614,10 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         pull_request_number=arguments.pr_number,
     )
     head_sha = extract_head_sha(pull_request=pull_request)
+    base_ref_container = pull_request.get("base")
+    base_ref = (
+        base_ref_container.get("ref", "daily") if isinstance(base_ref_container, dict) else "daily"
+    )
     refusal_reason = review_preconditions_refusal(
         head_sha=head_sha,
         local_head=run_git(arguments=["rev-parse", "HEAD"]).strip(),
@@ -1607,14 +1626,11 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             repository_slug=repository_slug,
             head_sha=head_sha,
         ),
+        base_ref=base_ref,
     )
     if refusal_reason is not None:
         print(f"Review refused: {refusal_reason}.", file=sys.stderr)
         return EXIT_CODE_PRECONDITIONS_UNMET
-    base_ref_container = pull_request.get("base")
-    base_ref = (
-        base_ref_container.get("ref", "daily") if isinstance(base_ref_container, dict) else "daily"
-    )
     commit_shas = list_commit_shas(base_ref=base_ref)
     if not commit_shas:
         print(
@@ -1623,11 +1639,6 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_CODE_CRITERIA_UNMET
-    if rebase_first.rebase_first_enabled():
-        stale_base_reason = rebase_first.stale_base_refusal(base_ref=base_ref)
-        if stale_base_reason is not None:
-            print(f"Review refused: {stale_base_reason}.", file=sys.stderr)
-            return EXIT_CODE_PRECONDITIONS_UNMET
     walk_base_sha = run_git(arguments=["rev-parse", f"origin/{base_ref}"]).strip()
     goal_text = load_pr_goal(pull_request=pull_request)
     write_pr_goal(goal_text=goal_text, review_directory=REVIEW_DIRECTORY)
