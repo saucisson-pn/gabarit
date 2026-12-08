@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
+import re
 import shutil
 from typing import TYPE_CHECKING
 
@@ -45,6 +47,10 @@ def fake_comment(
         "body": body,
         "created_at": created_at,
     }
+
+
+class _PollSentinel(Exception):
+    """Raised by a fake sleep to prove a persistent loop kept polling."""
 
 
 def test_scan_references_collects_authorized_references_oldest_first() -> None:
@@ -184,7 +190,7 @@ def test_fetch_control_issues_fails_closed_on_a_refused_call(
     assert day.fetch_control_issues(repository_slug="owner/repository") is None
 
 
-def test_resolve_control_issue_number_uses_the_existing_issue(
+def test_resolve_open_control_issue_uses_the_running_day_issue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The issue of the running day is the directive; nothing is created."""
@@ -201,10 +207,10 @@ def test_resolve_control_issue_number_uses_the_existing_issue(
         raise AssertionError("the control issue already exists - nothing to create")
 
     monkeypatch.setattr(day, "create_control_issue", refuse_to_create)
-    assert day.resolve_control_issue_number(repository_slug="owner/repository") == 11
+    assert day.resolve_open_control_issue(repository_slug="owner/repository") == 11
 
 
-def test_resolve_control_issue_number_bootstraps_label_and_issue(
+def test_resolve_open_control_issue_bootstraps_label_and_issue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Zero control issues: the loop creates the label, then the day's issue."""
@@ -222,26 +228,26 @@ def test_resolve_control_issue_number_bootstraps_label_and_issue(
 
     monkeypatch.setattr(day, "ensure_control_label", _record_label)
     monkeypatch.setattr(day, "create_control_issue", _record_issue)
-    assert day.resolve_control_issue_number(repository_slug="owner/repository") == 43
+    assert day.resolve_open_control_issue(repository_slug="owner/repository") == 43
     assert calls == ["label", "issue:2026-12-08"]
 
 
-def test_resolve_control_issue_number_fails_closed_on_several(
+def test_resolve_open_control_issue_parks_on_several(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Several control issues are an ambiguity the loop refuses to guess through."""
+    """Several control issues are an ambiguity the loop parks on, fail closed."""
     monkeypatch.setattr(
         day,
         "fetch_control_issues",
         lambda **_kwargs: [{"number": 11}, {"number": 12}],
     )
-    assert day.resolve_control_issue_number(repository_slug="owner/repository") is None
+    assert day.resolve_open_control_issue(repository_slug="owner/repository") is None
 
 
-def test_resolve_control_issue_number_aborts_when_the_label_refuses(
+def test_resolve_open_control_issue_parks_when_the_label_refuses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No label, no control issue: the bootstrap aborts honestly."""
+    """No label, no control issue: the pass parks honestly."""
     monkeypatch.setattr(day, "current_issue_date_text", lambda: "2026-12-08")
     monkeypatch.setattr(day, "fetch_control_issues", lambda **_kwargs: [])
     monkeypatch.setattr(day, "ensure_control_label", lambda **_kwargs: False)
@@ -250,10 +256,10 @@ def test_resolve_control_issue_number_aborts_when_the_label_refuses(
         raise AssertionError("the control issue is never created without the label")
 
     monkeypatch.setattr(day, "create_control_issue", refuse_to_create)
-    assert day.resolve_control_issue_number(repository_slug="owner/repository") is None
+    assert day.resolve_open_control_issue(repository_slug="owner/repository") is None
 
 
-def test_resolve_control_issue_number_recycles_a_stale_control_issue(
+def test_resolve_open_control_issue_recycles_a_stale_control_issue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A title without the launch date closes the old issue and creates the day's one."""
@@ -280,11 +286,11 @@ def test_resolve_control_issue_number_recycles_a_stale_control_issue(
     monkeypatch.setattr(day, "close_superseded_control_issue", _record_close)
     monkeypatch.setattr(day, "ensure_control_label", _record_label)
     monkeypatch.setattr(day, "create_control_issue", _record_issue)
-    assert day.resolve_control_issue_number(repository_slug="owner/repository") == 108
+    assert day.resolve_open_control_issue(repository_slug="owner/repository") == 108
     assert calls == ["close", "label", "issue:2026-12-08"]
 
 
-def test_resolve_control_issue_number_keeps_the_stale_issue_when_the_close_refuses(
+def test_resolve_open_control_issue_keeps_the_stale_issue_when_the_close_refuses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A refused close never orphans the directive: the stale issue runs the day."""
@@ -300,13 +306,13 @@ def test_resolve_control_issue_number_keeps_the_stale_issue_when_the_close_refus
         raise AssertionError("a refused close keeps the stale issue - nothing to create")
 
     monkeypatch.setattr(day, "create_control_issue", refuse_to_create)
-    assert day.resolve_control_issue_number(repository_slug="owner/repository") == 104
+    assert day.resolve_open_control_issue(repository_slug="owner/repository") == 104
 
 
-def test_resolve_control_issue_number_aborts_when_the_recycled_successor_refuses(
+def test_resolve_open_control_issue_parks_when_the_recycled_successor_refuses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The old issue is closed but the successor never comes: the run aborts."""
+    """The old issue is closed but the successor never comes: the pass parks."""
     monkeypatch.setattr(day, "current_issue_date_text", lambda: "2026-12-08")
     monkeypatch.setattr(
         day,
@@ -316,7 +322,73 @@ def test_resolve_control_issue_number_aborts_when_the_recycled_successor_refuses
     monkeypatch.setattr(day, "close_superseded_control_issue", lambda **_kwargs: True)
     monkeypatch.setattr(day, "ensure_control_label", lambda **_kwargs: True)
     monkeypatch.setattr(day, "create_control_issue", lambda **_kwargs: None)
-    assert day.resolve_control_issue_number(repository_slug="owner/repository") is None
+    assert day.resolve_open_control_issue(repository_slug="owner/repository") is None
+
+
+def test_resolve_open_control_issue_parks_on_an_unknown_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused listing parks the pass; the loop never guesses an issue number."""
+    monkeypatch.setattr(day, "fetch_control_issues", lambda **_kwargs: None)
+    assert day.resolve_open_control_issue(repository_slug="owner/repository") is None
+
+
+def test_refresh_control_issue_replaces_the_context_on_rotation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A fresh issue number replaces the context; the journal and budgets stay."""
+    context = _retry_test_context(tmp_path)
+    monkeypatch.setattr(day, "resolve_open_control_issue", lambda *, repository_slug: 100)
+    assert day.refresh_control_issue(context=context, poll_seconds=5) is context
+    monkeypatch.setattr(day, "resolve_open_control_issue", lambda *, repository_slug: 101)
+    refreshed = day.refresh_control_issue(context=context, poll_seconds=5)
+    assert refreshed is not context
+    assert refreshed.control_issue_number == 101
+    assert refreshed.journal is context.journal
+    assert refreshed.repository_slug == context.repository_slug
+    assert "control issue: 101" in (tmp_path / "day-loop.log").read_text(encoding="utf-8")
+
+
+def test_retire_control_issue_closes_with_the_fresh_issue_comment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The closing comment is the fresh-issue contract, never a `#N` reference."""
+    context = _retry_test_context(tmp_path)
+    closes: list[list[str]] = []
+
+    def record_close(*, arguments: list[str]) -> argparse.Namespace:
+        closes.append(arguments)
+        return argparse.Namespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(day, "try_gh", record_close)
+    day.retire_control_issue(context=context, stop_author="owner")
+    assert len(closes) == 1
+    call = closes[0]
+    assert call[:3] == ["issue", "close", "100"]
+    assert call[call.index("--reason") + 1] == "completed"
+    comment = call[call.index("--comment") + 1]
+    assert day.VERDICT_HEADER in comment
+    assert "keeps running" in comment
+    assert not re.search(r"#\d", comment)
+    assert "the control issue is retired" in (tmp_path / "day-loop.log").read_text(encoding="utf-8")
+
+
+def test_retire_control_issue_survives_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A refused close never crashes the loop; the next pass retries the retirement."""
+    context = _retry_test_context(tmp_path)
+    context.journal.log(text="day loop started")
+    monkeypatch.setattr(
+        day,
+        "try_gh",
+        lambda *, arguments: argparse.Namespace(returncode=1, stdout="", stderr="refused"),
+    )
+    day.retire_control_issue(context=context, stop_author="owner")
+    assert "retired" not in (tmp_path / "day-loop.log").read_text(encoding="utf-8")
 
 
 def test_ensure_control_label_creates_only_when_missing(
@@ -763,11 +835,9 @@ def test_announce_loop_start_reads_the_poll_interval_and_logs_the_start(
         "read_integer_setting",
         lambda *, variable_name, default_value: 42,
     )
-    interval = day.announce_loop_start(
-        repository_slug="owner/repository", control_issue_number=100, journal=journal
-    )
+    interval = day.announce_loop_start(repository_slug="owner/repository", journal=journal)
     assert interval == 42
-    assert "day loop started: control issue 100" in log_file.read_text(encoding="utf-8")
+    assert "day loop started" in log_file.read_text(encoding="utf-8")
 
 
 def test_build_day_loop_context_assembles_prompts_and_shared_budgets(
@@ -805,33 +875,91 @@ def test_register_wires_the_day_subcommand_to_the_runner() -> None:
     assert arguments.runner is day.run
 
 
-def test_run_stops_on_the_authorized_stop_command_and_posts_the_verdict(
+def test_run_retires_the_control_issue_on_stop_and_keeps_polling(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """The loop exits cleanly when an authorized stop lands on the first poll."""
+    """A stop retires the polled issue; the next pass opens a fresh one (ADR-0024)."""
+    context = _retry_test_context(tmp_path)
+    passes: list[day.DayLoopContext] = []
+
+    def fake_refresh(*, context: day.DayLoopContext, poll_seconds: int) -> day.DayLoopContext:
+        refreshed = (
+            context
+            if len(passes) == 0
+            else dataclasses.replace(context, control_issue_number=101)
+        )
+        passes.append(refreshed)
+        return refreshed
+
+    def fake_scan_stop(**_kwargs: object) -> str | None:
+        return "owner" if len(passes) == 1 else None
+
+    sleeps: list[int] = []
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) >= 3:
+            raise _PollSentinel
+
+    def record_close(*, arguments: list[str]) -> argparse.Namespace:
+        closes.append(arguments)
+        return argparse.Namespace(returncode=0, stdout="", stderr="")
+
+    closes: list[list[str]] = []
     monkeypatch.setattr("shutil.which", lambda _command: "/usr/bin/vibe")
     monkeypatch.setattr(day, "resolve_repository_slug", lambda: "owner/repository")
     monkeypatch.setattr(day, "resolve_day_log_file_path", lambda: tmp_path / "day-loop.log")
-    monkeypatch.setattr(day, "resolve_control_issue_number", lambda *, repository_slug: 100)
     monkeypatch.setattr(day, "read_integer_setting", lambda *, variable_name, default_value: 1)
-    context = day.DayLoopContext(
-        repository_slug="owner/repository",
-        control_issue_number=100,
-        prompt_directory=tmp_path / "prompts",
-        prompt_template="template",
-        journal=NightJournal(log_file=tmp_path / "day-loop.log"),
-        routing_table=None,
-        maximum_session_turns=10,
-        session_time_limit_seconds=60,
-        heartbeat_seconds=5,
-    )
+    monkeypatch.setattr(day, "resolve_open_control_issue", lambda *, repository_slug: 100)
     monkeypatch.setattr(day, "build_day_loop_context", lambda **_kwargs: context)
+    monkeypatch.setattr(day, "refresh_control_issue", fake_refresh)
+    monkeypatch.setattr(day, "load_consumed_references", lambda *, state_path: set())
+    monkeypatch.setattr(day, "load_retried_references", lambda *, state_path: {})
+    monkeypatch.setattr(
+        day,
+        "fetch_item_comments",
+        lambda *, repository_slug, item_number: [{"id": 1}] if item_number == 100 else [],
+    )
+    monkeypatch.setattr(day, "resolve_authorized_logins", lambda *, repository_slug: {"owner"})
+    monkeypatch.setattr(day, "scan_stop_command", fake_scan_stop)
+    monkeypatch.setattr(day, "scan_references", lambda *, comments, authorized_logins: [])
+    monkeypatch.setattr(day, "next_pending_reference", lambda *, references, consumed: None)
+    monkeypatch.setattr(day.time, "sleep", fake_sleep)
+    monkeypatch.setattr(day, "try_gh", record_close)
+    with pytest.raises(_PollSentinel):
+        day.run(arguments=argparse.Namespace())
+    assert len(closes) == 1
+    assert closes[0][:3] == ["issue", "close", "100"]
+    comment = closes[0][closes[0].index("--comment") + 1]
+    assert "keeps running" in comment
+    assert not re.search(r"#\d", comment)
+    assert [polled.control_issue_number for polled in passes] == [100, 101, 101]
+    assert len(sleeps) == 3
 
-    def no_consumed_state(*, state_path: Path) -> set[tuple[int, int]]:
-        return set()
 
-    monkeypatch.setattr(day, "load_consumed_references", no_consumed_state)
+def test_run_once_mode_stop_retires_and_ends_the_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Once mode: a stop retires the issue; nothing is worked; the exit is criteria unmet."""
+    context = _retry_test_context(tmp_path)
+    monkeypatch.setenv(day.DAY_ONCE_VARIABLE, "1")
+    closes: list[list[str]] = []
+
+    def record_close(*, arguments: list[str]) -> argparse.Namespace:
+        closes.append(arguments)
+        return argparse.Namespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("shutil.which", lambda _command: "/usr/bin/vibe")
+    monkeypatch.setattr(day, "resolve_repository_slug", lambda: "owner/repository")
+    monkeypatch.setattr(day, "resolve_day_log_file_path", lambda: tmp_path / "day-loop.log")
+    monkeypatch.setattr(day, "read_integer_setting", lambda *, variable_name, default_value: 1)
+    monkeypatch.setattr(day, "resolve_open_control_issue", lambda *, repository_slug: 100)
+    monkeypatch.setattr(day, "build_day_loop_context", lambda **_kwargs: context)
+    monkeypatch.setattr(day, "refresh_control_issue", lambda *, context, poll_seconds: context)
+    monkeypatch.setattr(day, "load_consumed_references", lambda *, state_path: set())
+    monkeypatch.setattr(day, "load_retried_references", lambda *, state_path: {})
     monkeypatch.setattr(
         day,
         "fetch_item_comments",
@@ -841,17 +969,10 @@ def test_run_stops_on_the_authorized_stop_command_and_posts_the_verdict(
     )
     monkeypatch.setattr(day, "resolve_authorized_logins", lambda *, repository_slug: {"owner"})
     monkeypatch.setattr(day, "scan_stop_command", lambda **_kwargs: "owner")
-    control_comments: list[str] = []
-    monkeypatch.setattr(
-        day,
-        "post_control_comment",
-        lambda *, repository_slug, control_issue_number, comment_text: control_comments.append(
-            comment_text
-        ),
-    )
-    assert day.run(arguments=argparse.Namespace()) == EXIT_CODE_SUCCESS
-    assert len(control_comments) == 1
-    assert "stopped" in control_comments[0]
+    monkeypatch.setattr(day, "try_gh", record_close)
+    assert day.run(arguments=argparse.Namespace()) == EXIT_CODE_CRITERIA_UNMET
+    assert len(closes) == 1
+    assert closes[0][:3] == ["issue", "close", "100"]
 
 
 def test_session_verdict_names_every_attempt_when_retried() -> None:
@@ -1086,6 +1207,7 @@ def test_run_poll_loop_once_mode_works_one_reference_then_exits(
     """Once mode: one worked reference ends the pass with count 1 (exit contract anchor)."""
     reference = day.ItemReference(comment_id=9, item_number=12)
     context = _retry_test_context(tmp_path)
+    monkeypatch.setattr(day, "refresh_control_issue", lambda *, context, poll_seconds: context)
     monkeypatch.setattr(
         day,
         "fetch_item_comments",
@@ -1121,7 +1243,7 @@ def test_run_once_mode_idle_returns_criteria_unmet(
     monkeypatch.setattr(shutil, "which", lambda _command: "/usr/bin/vibe")
     monkeypatch.setattr(day, "resolve_repository_slug", lambda: "owner/repository")
     monkeypatch.setattr(day, "resolve_day_log_file_path", lambda: tmp_path / "day.log")
-    monkeypatch.setattr(day, "resolve_control_issue_number", lambda *, repository_slug: 100)
+    monkeypatch.setattr(day, "resolve_open_control_issue", lambda *, repository_slug: 100)
 
     def fake_announce(**_kwargs: object) -> int:
         return 0
