@@ -769,7 +769,7 @@ wheels = [
 
 [[package]]
 name = "saucisson-gabarit"
-version = "0.7.0"
+version = "0.8.0"
 source = { editable = "tools/gabarit" }
 
 [[package]]
