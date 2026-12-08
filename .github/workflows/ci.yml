@@ -72,7 +72,7 @@ jobs:
           set -e
           echo "$output"
           if [ "$status" -ne 0 ]; then
-            printf '%s\n' "$output" | grep -E 'Would reformat|reformatted' | while IFS= read -r line; do
+            printf '%s\n' "$output" | grep -E 'unformatted: |Would reformat' | while IFS= read -r line; do
               echo "::error title=ruff-format::$line"
             done
             exit 1
