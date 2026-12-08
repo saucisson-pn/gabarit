@@ -39,8 +39,9 @@ every clean commit is checkpointed by full SHA after its session, a
 resumed run re-uses the checkpointed prefix and pays only the
 unreviewed suffix, the walk stops at the first commit carrying ANY
 finding - a progress comment posts that commit's findings at once,
-never a verdict - and a commit slot is capped at three fix cycles
-before the escalation goes to the human. The stop comment
+never a verdict - and a commit slot is capped at a number of fix
+cycles read from ``GABARIT_FIX_CYCLE_CAP`` (three by default) before
+the escalation goes to the human. The stop comment
 deliberately carries none of the merge gate's parsing lines: the
 aggregated report of the completed walk stays the only gate record.
 
@@ -107,7 +108,7 @@ from gabarit._shared import (
     section_string_list,
     try_gh,
 )
-from gabarit.night import read_flag_setting
+from gabarit.night import read_flag_setting, read_integer_setting
 
 if TYPE_CHECKING:
     import argparse
@@ -134,7 +135,8 @@ EXIT_CODE_PRECONDITIONS_UNMET = 3  # the review never started: not a verdict, no
 INCREMENTAL_REVIEW_VARIABLE = "GABARIT_INCREMENTAL_REVIEW"
 CHECKPOINT_DIRECTORY_NAME = "checkpoints"
 CHECKPOINT_FILE_TEMPLATE = "pr-{pull_request_number}.json"
-MAXIMUM_FIX_CYCLES = 3  # per commit slot, then the human decides (issue #139)
+FIX_CYCLE_CAP_VARIABLE = "GABARIT_FIX_CYCLE_CAP"
+DEFAULT_MAXIMUM_FIX_CYCLES = 3  # per slot, then the human decides (issues #139, #154)
 PROGRESS_COMMENT_HEADER = "## Review driver progress (incremental walk, ADR-0021 draft)"
 PROGRESS_CAP_HEADER = "## Review driver progress - fix-cycle cap reached (ADR-0021 draft)"
 
@@ -638,6 +640,24 @@ def incremental_review_enabled() -> bool:
     return read_flag_setting(variable_name=INCREMENTAL_REVIEW_VARIABLE)
 
 
+def resolve_maximum_fix_cycles() -> int:
+    """Read ``GABARIT_FIX_CYCLE_CAP``: the per-slot fix-cycle cap (issue #154).
+
+    The default is three: three recorded stops mean three corrections
+    were tried, and a stop past the cap goes to the human (issue #139).
+    The cap is read per run while the recorded stops persist in the
+    checkpoint store - change the variable between runs and the counts
+    carry over. An invalid value fails closed through the shared
+    integer reader (exit 2, never a silent default), and a value below
+    1 parks every finding-bearing slot at once: the owner's explicit
+    choice, not a clamp.
+    """
+    return read_integer_setting(
+        variable_name=FIX_CYCLE_CAP_VARIABLE,
+        default_value=DEFAULT_MAXIMUM_FIX_CYCLES,
+    )
+
+
 def resolve_checkpoint_path(*, pull_request_number: int) -> Path:
     """The per-pull-request checkpoint store, under the review directory."""
     return (
@@ -845,8 +865,8 @@ def resolve_fix_cycle(
 
     A slot is the child of one parent SHA: an amend keeps the parent,
     so the count follows the commit position, not the changing SHAs.
-    Three recorded stops mean three corrections were tried; a fourth
-    stop at the same slot is the human's call (issue #139).
+    Recorded stops mean corrections were tried; a stop past the cap
+    at the same slot is the human's call (issues #139, #154).
     """
     recorded = fix_cycles.get(parent_sha, 0)
     return recorded + 1, recorded >= maximum_fix_cycles
@@ -951,10 +971,10 @@ def render_fix_cycle_cap_comment(
 ) -> str:
     """The cap comment: no further session on this slot, the human decides.
 
-    Three corrections were tried and the commit still carries findings:
-    the finding is either contested (a false positive to argue in the
-    open) or beyond the session. Either way the next act is human
-    (issue #139).
+    Corrections were tried up to the cap and the commit still carries
+    findings: the finding is either contested (a false positive to
+    argue in the open) or beyond the session. Either way the next
+    act is human (issues #139, #154).
     """
     return (
         "\n".join(
@@ -965,11 +985,11 @@ def render_fix_cycle_cap_comment(
                 f" `{commit_review.sha[:SHORT_SHA_LENGTH]}`"
                 f" ({commit_review.subject}) still carries findings after"
                 f" {maximum_fix_cycles} fix cycles - the per-slot cap"
-                " (issue #139). The incremental walk parks here: no further"
+                " (issues #139, #154). The incremental walk parks here: no further"
                 " reviewer session runs on this commit slot.",
                 "",
                 "Escalate: label the backing issue `needs-human`, quote the"
-                " findings below, and name what the three fixes tried. The"
+                " findings below, and name what the fixes tried. The"
                 " human decides in the open, on the record.",
                 "",
                 session.render_commit_section(
@@ -1484,13 +1504,14 @@ def handle_stopped_walk(
     """
     if outcome.stopped_review is None or outcome.stopped_index is None:
         return None
+    maximum_fix_cycles = resolve_maximum_fix_cycles()
     parent_sha = (
         outcome.walk[outcome.stopped_index - 1].sha if outcome.stopped_index > 0 else walk_base_sha
     )
     fix_cycle, cap_exceeded = resolve_fix_cycle(
         fix_cycles=fix_cycles,
         parent_sha=parent_sha,
-        maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
+        maximum_fix_cycles=maximum_fix_cycles,
     )
     if checkpoint_path is not None:
         save_checkpoint_store(
@@ -1506,12 +1527,12 @@ def handle_stopped_walk(
             comment_text=render_fix_cycle_cap_comment(
                 pull_request_number=pull_request_number,
                 commit_review=outcome.stopped_review,
-                maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
+                maximum_fix_cycles=maximum_fix_cycles,
             ),
         )
         print(
             "Fix-cycle cap exceeded on this commit slot -"
-            " the escalation goes to the human (issue #139).",
+            " the escalation goes to the human (issues #139, #154).",
             file=sys.stderr,
         )
         return EXIT_CODE_CRITERIA_UNMET
@@ -1532,7 +1553,7 @@ def handle_stopped_walk(
             commit_position=outcome.stopped_index,
             total_commits=total_commits,
             fix_cycle=fix_cycle,
-            maximum_fix_cycles=MAXIMUM_FIX_CYCLES,
+            maximum_fix_cycles=maximum_fix_cycles,
         ),
     )
     return EXIT_CODE_CRITERIA_UNMET

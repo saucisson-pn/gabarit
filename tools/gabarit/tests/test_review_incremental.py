@@ -9,13 +9,13 @@ where the two modes meet.
 
 from typing import TYPE_CHECKING
 
+import pytest
+
 from gabarit import review, session
-from gabarit._shared import EXIT_CODE_CRITERIA_UNMET
+from gabarit._shared import EXIT_CODE_CRITERIA_UNMET, EXIT_CODE_PROTOCOL_FAILURE
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 WALK_BASE_SHA = "b" * 40
 PULL_REQUEST_NUMBER = 41
@@ -430,3 +430,38 @@ def test_incremental_walk_resumes_the_checkpointed_prefix(
     assert calls == ["03"]
     assert [entry.sha for entry in outcome.commit_reviews] == shas
     assert all(not entry.findings for entry in outcome.commit_reviews)
+
+
+def test_the_fix_cycle_cap_keeps_three_without_the_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No variable: the cap stays the default three (issue #154)."""
+    monkeypatch.delenv(review.FIX_CYCLE_CAP_VARIABLE, raising=False)
+    resolved = review.resolve_maximum_fix_cycles()
+    assert resolved == review.DEFAULT_MAXIMUM_FIX_CYCLES == 3
+
+
+def test_the_fix_cycle_cap_treats_an_empty_value_as_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty variable keeps the default three, like an absent one (issue #154)."""
+    monkeypatch.setenv(review.FIX_CYCLE_CAP_VARIABLE, "")
+    assert review.resolve_maximum_fix_cycles() == review.DEFAULT_MAXIMUM_FIX_CYCLES == 3
+
+
+def test_the_fix_cycle_cap_reads_an_explicit_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit integer overrides the default for this run (issue #154)."""
+    monkeypatch.setenv(review.FIX_CYCLE_CAP_VARIABLE, "7")
+    assert review.resolve_maximum_fix_cycles() == 7
+
+
+def test_the_fix_cycle_cap_fails_closed_on_an_invalid_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Junk in the variable fails closed: exit 2, never a silent clamp (issue #154)."""
+    monkeypatch.setenv(review.FIX_CYCLE_CAP_VARIABLE, "many")
+    with pytest.raises(SystemExit) as excinfo:
+        review.resolve_maximum_fix_cycles()
+    assert excinfo.value.code == EXIT_CODE_PROTOCOL_FAILURE
