@@ -540,8 +540,8 @@ PR; the merge into `daily` is allowed with the ADR in `draft` status
 and the feature behind a flag, default off. Human validation (a
 morning action, minutes) enables the flag on usage; ADR acceptance
 follows the G2 admission rule (ADR-0011): the seven-day draft
-window and the respected-in-code reviewer verdict. Constitutional files are still never edited by agents; drafts
-add no such risk.
+window and the respected-in-code reviewer verdict. Constitutional
+files are still never edited by agents; drafts add no such risk.
 
 **N2 - Dependency admission by argued evidence, not by list.** No
 pre-populated package allowlist: a maintained list silently delegates
