@@ -1,6 +1,7 @@
 # ADR-0020: The instance pool - one day agent across the sibling instances
 
-- Status: draft (draft window per ADR-0011; opened 2026-12-05)
+- Status: draft (draft window per ADR-0011; opened 2026-12-05);
+  amended 2026-12-09 for the unified loop (issue #183)
 - Reversal cost: low - the pool is pure composition over the day loop
   (it runs `make day` per instance, never calls `gh` itself); disabling
   the flag restores the exact current behavior, and removing the module
@@ -47,6 +48,14 @@ runs at any time and a `stop` comment stays fresh pass after pass.
   draft after the ADR-0011 window.
 - The protocol documentation of the pool lives in `docs/protocol.md`
   (the constitutional file this draft accompanies).
+- **Amendment 2026-12-09 - the unified loop** (issue #183): the pool
+  composes the loop of ADR-0007 as amended - `make loop-pool`
+  replaces `day-pool` and `night-pool`, discovery looks for the
+  `loop:` target, and a pass runs `make loop` with `LOOP_ONCE=1` and
+  a shared `LOOP_WATERLINE`. The night pool's auto-discovery pass is
+  gone with the night loop's auto-discovery. The composition-only
+  rule is unchanged: the pool never reads a control issue, never
+  posts a verdict, never calls `gh`.
 
 ## Consequences
 

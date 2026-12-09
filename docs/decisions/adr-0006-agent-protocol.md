@@ -55,6 +55,13 @@ never resumes.
   pending), following the CURRENT head on re-push. Ending a session
   "waiting for CI" is forbidden; the watch stays inside the session's
   time budget (`NIGHT_TIME_LIMIT_SECONDS`).
+- **Contact channel, superseded 2026-12-09** (owner directive of
+  2026-12-09, chat, issues #181 and #183): the `notify send` clause
+  above is retired with the tool (PR #182). GitHub is the whole
+  channel: a structured comment on the item plus the `needs-human`
+  label is both the durable record and the doorbell; the urgency is
+  declared in the comment itself, and a declared urgency stops the
+  merges until answered.
 
 ## Consequences
 

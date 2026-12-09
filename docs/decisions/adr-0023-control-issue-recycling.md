@@ -3,7 +3,8 @@
 - Status: proposed (draft window per ADR-0011; opened 2026-12-08;
   amended the same day by the second owner directive - the
   per-pass resolution and the stop retirement are recorded in
-  ADR-0024)
+  ADR-0024);
+  amended 2026-12-09 for the unified loop (issue #183)
 - Reversal cost: low - the recycling is one resolution path of the
   control-issue resolver (the keep-or-recycle helper and its
   close and bootstrap partners), its tests, this record, and a
@@ -69,6 +70,14 @@ readable while the directive file restarts empty.
   go.
 - Zero open control issues bootstraps exactly as before; several
   park the pass, fail closed (ADR-0015, ADR-0024).
+- **Amendment 2026-12-09 - the unified loop** (issue #183): the
+  recycling governs the unified loop's control issue - label
+  `loop-control`, title `Unattended loop control issue (YYYY-MM-DD)`,
+  launched by `make loop` (ADR-0007 as amended). The per-pass
+  resolution, the dated freshness marker, the no-carry-over closing
+  comment and the fail-closed ambiguity handling are exactly the ones
+  this record defines. The parenthetical ADR-0015 citation above
+  reads, after the supersession, as ADR-0007.
 
 ## Consequences
 
