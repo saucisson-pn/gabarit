@@ -20,5 +20,5 @@ human who reviews the day before merging `daily` into `main`.
   template (at pull request opening, or in the direct commit).
 - Never modify an existing entry, never purge one: the git history is
   the tamper-evident backstop.
-- The evening audit reads the cards here and their pull requests;
+- The end-of-day audit reads the cards here and their pull requests;
   the day's commits are the rest of the record.

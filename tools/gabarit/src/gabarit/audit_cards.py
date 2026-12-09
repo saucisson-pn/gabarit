@@ -12,7 +12,7 @@ the most recent ``daily-YYYY-MM-DD`` morning restore point) and
 reports every commit that is neither covered by a merged pull request
 (its subject matches a commit of a pull request merged over the
 window - rebase merges preserve subjects, ADR-0005) nor carrying its
-card in its own diff. It reports, never blocks: the morning audit owns
+card in its own diff. It reports, never blocks: the end-of-day audit owns
 the consequence. A refused fetch is a protocol failure, never a pass
 - fail closed.
 """
@@ -163,7 +163,7 @@ def classify_commits(
 
 
 def render_finding(*, commit_sha: str, subject: str) -> str:
-    """Render one unaccounted commit for the morning audit."""
+    """Render one unaccounted commit for the end-of-day audit."""
     return (
         f"audit-cards: {commit_sha[:SHORT_SHA_LENGTH]} {subject} - neither a"
         " merged pull request commit nor carrying its worklog card"
@@ -216,7 +216,7 @@ def run(*, arguments: argparse.Namespace) -> int:
     if unaccounted:
         print(
             f"audit-cards: {len(unaccounted)} change(s) without a card or a"
-            " pull request - the morning audit arbitrates."
+            " pull request - the end-of-day audit arbitrates."
         )
         return EXIT_CODE_CRITERIA_UNMET
     print(
