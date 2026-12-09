@@ -43,10 +43,10 @@ every clean commit is checkpointed by full SHA after its session, a
 resumed run re-uses the checkpointed prefix and pays only the
 unreviewed suffix, the walk stops at the first commit carrying ANY
 finding - a progress comment posts that commit's findings at once,
-never a verdict - and a commit slot is capped at a number of fix
-cycles read from ``GABARIT_FIX_CYCLE_CAP`` (three by default) - a
-stop past the cap demands a different rewrite strategy, never a
-human (ADR-0026). The stop comment
+never a verdict - and a commit slot's fix cycles are counted in the
+checkpoint store for the record only: a faulted slot is reworked
+until it passes, no count ever parks it (owner directive of
+2026-12-09, issue #185). The stop comment
 deliberately carries none of the merge gate's parsing lines: the
 aggregated report of the completed walk stays the only gate record.
 
@@ -139,7 +139,7 @@ from gabarit._shared import (
     section_string_list,
     try_gh,
 )
-from gabarit.sessions import read_flag_setting, read_integer_setting
+from gabarit.sessions import read_flag_setting
 
 if TYPE_CHECKING:
     import argparse
@@ -167,9 +167,9 @@ INCREMENTAL_REVIEW_VARIABLE = "GABARIT_INCREMENTAL_REVIEW"
 ASSEMBLY_REVIEW_VARIABLE = "GABARIT_ASSEMBLY_REVIEW"
 CHECKPOINT_DIRECTORY_NAME = "checkpoints"
 CHECKPOINT_FILE_TEMPLATE = "pr-{pull_request_number}.json"
-FIX_CYCLE_CAP_VARIABLE = "GABARIT_FIX_CYCLE_CAP"
-DEFAULT_MAXIMUM_FIX_CYCLES = 3  # per slot, then the human decides (issues #139, #154)
 PROGRESS_COMMENT_HEADER = "## Review driver progress (incremental walk, ADR-0021 draft)"
+# Historical: cap comments posted before the no-cap directive
+# (issue #185) stay readable registry memory; the writer is gone.
 PROGRESS_CAP_HEADER = "## Review driver progress - fix-cycle cap reached (ADR-0021 draft)"
 COMMENT_REGISTRY_PAGE_SIZE = 100  # one page of stop comments is a long fix history
 MEMORY_SECTION_TITLE = "PREVIOUS REVIEWS OF THIS SLOT (FROZEN BY THE DRIVER)"
@@ -755,24 +755,6 @@ def incremental_review_enabled() -> bool:
     return read_flag_setting(variable_name=INCREMENTAL_REVIEW_VARIABLE)
 
 
-def resolve_maximum_fix_cycles() -> int:
-    """Read ``GABARIT_FIX_CYCLE_CAP``: the per-slot fix-cycle cap (issue #154).
-
-    The default is three: three recorded stops mean three corrections
-    were tried, and a stop past the cap goes to the human (issue #139).
-    The cap is read per run while the recorded stops persist in the
-    checkpoint store - change the variable between runs and the counts
-    carry over. An invalid value fails closed through the shared
-    integer reader (exit 2, never a silent default), and a value below
-    1 parks every finding-bearing slot at once: the owner's explicit
-    choice, not a clamp.
-    """
-    return read_integer_setting(
-        variable_name=FIX_CYCLE_CAP_VARIABLE,
-        default_value=DEFAULT_MAXIMUM_FIX_CYCLES,
-    )
-
-
 def resolve_checkpoint_path(*, pull_request_number: int) -> Path:
     """The per-pull-request checkpoint store, under the review directory."""
     return (
@@ -1015,22 +997,21 @@ def save_checkpoint_store(
     )
 
 
-def resolve_fix_cycle(
+def next_fix_cycle(
     *,
     fix_cycles: dict[str, int],
     parent_sha: str,
-    maximum_fix_cycles: int,
-) -> tuple[int, bool]:
-    """The slot's next fix-cycle number, and whether the cap is exceeded.
+) -> int:
+    """The slot's next fix-cycle number, kept for the record only.
 
     A slot is the child of one parent SHA: an amend keeps the parent,
     so the count follows the commit position, not the changing SHAs.
-    Recorded stops mean corrections were tried; a stop past the cap
-    at the same slot demands a different rewrite strategy, never a
-    human (issues #139, #154, ADR-0026).
+    Recorded stops mean corrections were tried; the count never
+    parks anything - a faulted slot is reworked until it passes
+    (owner directive of 2026-12-09, issue #185; issues #139, #154,
+    ADR-0026).
     """
-    recorded = fix_cycles.get(parent_sha, 0)
-    return recorded + 1, recorded >= maximum_fix_cycles
+    return fix_cycles.get(parent_sha, 0) + 1
 
 
 def render_goal_progress_comment(
@@ -1075,7 +1056,6 @@ def render_progress_comment(
     commit_position: int,
     total_commits: int,
     fix_cycle: int,
-    maximum_fix_cycles: int,
 ) -> str:
     """The fail-fast stop comment: the findings now, never a merge ticket.
 
@@ -1109,63 +1089,13 @@ def render_progress_comment(
                 " are reviewed clean and checkpointed by SHA - a re-run pays"
                 " only the suffix, never the prefix.",
                 "",
-                f"Fix cycle {fix_cycle} of at most {maximum_fix_cycles} for"
-                " this commit slot. Fix the commit itself (amend it, rebase"
-                " the rest of the branch on it), push (force-with-lease),"
-                " wait for CI, then re-run `make review PR=...`. Rewriting"
+                f"Fix cycle {fix_cycle} for this commit slot. Fix the"
+                " commit itself (amend it, rebase the rest of the branch"
+                " on it), push (force-with-lease), wait for CI, then"
+                " re-run `make review PR=...`. Rewriting"
                 " this feature branch before its merge is the incremental"
                 " contract (ADR-0021); `daily` and `main` stay unwritable"
                 " as ever.",
-            ]
-        )
-        + "\n"
-    )
-
-
-def render_fix_cycle_cap_comment(
-    *,
-    pull_request_number: int,
-    commit_review: CommitReview,
-    commit_position: int,
-    fix_cycle: int,
-    maximum_fix_cycles: int,
-) -> str:
-    """The cap comment: no further session on this slot, the strategy changes.
-
-    Corrections were tried up to the cap and the commit still carries
-    findings: another amend of the same shape would re-run the same
-    attempt. The next act is a different rewrite strategy - never a
-    human (issues #139, #154, ADR-0026). The comment names the slot
-    and the cycle so the registry parse can carve it back out of the
-    pull request's memory (ADR-0026).
-    """
-    return (
-        "\n".join(
-            [
-                PROGRESS_CAP_HEADER,
-                "",
-                f"Pull request #{pull_request_number}: commit"
-                f" `{commit_review.sha[:SHORT_SHA_LENGTH]}`"
-                f" ({commit_review.subject}), commit slot {commit_position + 1}"
-                f" (fix cycle {fix_cycle}), still carries findings after"
-                f" {maximum_fix_cycles} fix cycles - the per-slot cap"
-                " (issues #139, #154). The incremental walk parks here: no further"
-                " reviewer session runs on this commit slot.",
-                "",
-                "Change strategy: another amend of the same shape will hit"
-                " the same findings. Rewrite the commit differently - a"
-                " different decomposition, a different approach - then push"
-                " (force-with-lease), wait for CI, and re-run `make review"
-                " PR=...`. No human in the loop (ADR-0026): the loop"
-                " continues until a pass emits zero findings.",
-                "",
-                session.render_commit_section(
-                    commit_label=(
-                        f"Findings of commit {commit_review.sha[:SHORT_SHA_LENGTH]}"
-                        f" ({commit_review.subject}), last review"
-                    ),
-                    findings=commit_review.findings,
-                ),
             ]
         )
         + "\n"
@@ -1275,7 +1205,9 @@ def parse_slot_stop_comment(
     cap_slot = re.search(r"commit slot (\d+) \(fix cycle (\d+)\)", comment_body)
     if progress_slot is not None and cap_slot is None:
         slot_position_found = int(progress_slot.group(1)) - 1
-        cycle_match = re.search(r"Fix cycle (\d+) of at most \d+", comment_body)
+        cycle_match = re.search(
+            r"Fix cycle (\d+) for this commit slot", comment_body
+        ) or re.search(r"Fix cycle (\d+) of at most \d+", comment_body)
         fix_cycle = int(cycle_match.group(1)) if cycle_match is not None else 0
     elif cap_slot is not None and progress_slot is None:
         slot_position_found = int(cap_slot.group(1)) - 1
@@ -1995,40 +1927,10 @@ def handle_stopped_walk(
     """
     if outcome.stopped_review is None or outcome.stopped_index is None:
         return None
-    maximum_fix_cycles = resolve_maximum_fix_cycles()
     parent_sha = (
         outcome.walk[outcome.stopped_index - 1].sha if outcome.stopped_index > 0 else walk_base_sha
     )
-    fix_cycle, cap_exceeded = resolve_fix_cycle(
-        fix_cycles=fix_cycles,
-        parent_sha=parent_sha,
-        maximum_fix_cycles=maximum_fix_cycles,
-    )
-    if checkpoint_path is not None:
-        save_checkpoint_store(
-            path=checkpoint_path,
-            pull_request_number=pull_request_number,
-            walk_base_sha=walk_base_sha,
-            commit_reviews=outcome.commit_reviews,
-            fix_cycles=fix_cycles,
-        )
-    if cap_exceeded:
-        post_comment_body(
-            pull_request_number=pull_request_number,
-            comment_text=render_fix_cycle_cap_comment(
-                pull_request_number=pull_request_number,
-                commit_review=outcome.stopped_review,
-                commit_position=outcome.stopped_index,
-                fix_cycle=fix_cycle,
-                maximum_fix_cycles=maximum_fix_cycles,
-            ),
-        )
-        print(
-            "Fix-cycle cap exceeded on this commit slot -"
-            " the rewrite strategy must change (issues #139, #154, ADR-0026).",
-            file=sys.stderr,
-        )
-        return EXIT_CODE_CRITERIA_UNMET
+    fix_cycle = next_fix_cycle(fix_cycles=fix_cycles, parent_sha=parent_sha)
     fix_cycles[parent_sha] = fix_cycle
     if checkpoint_path is not None:
         save_checkpoint_store(
@@ -2046,7 +1948,6 @@ def handle_stopped_walk(
             commit_position=outcome.stopped_index,
             total_commits=total_commits,
             fix_cycle=fix_cycle,
-            maximum_fix_cycles=maximum_fix_cycles,
         ),
     )
     return EXIT_CODE_CRITERIA_UNMET
