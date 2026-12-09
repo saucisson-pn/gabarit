@@ -62,10 +62,10 @@ re-queue its own verdicts.
 The session machinery is shared (gabarit/sessions.py): the claim
 (``night-claimed``) before the work, the cost export posted on the
 worked item, the escalation-evidence check, the label routing, the
-``GABARIT_INFRA_RETRY`` retry. The session budgets come from the
-shared settings (``LOOP_MAX_TURNS``, ``LOOP_TIME_LIMIT_SECONDS``,
-``LOOP_HEARTBEAT_SECONDS``; ``LOOP_MODEL`` keeps the last word), the
-deep session trace from ``LOOP_SESSION_VERBOSE`` (issue #134).
+``GABARIT_INFRA_RETRY`` retry. The session heartbeat comes from the
+shared ``LOOP_HEARTBEAT_SECONDS`` setting (``LOOP_MODEL`` keeps the
+last word), the deep session trace from ``LOOP_SESSION_VERBOSE``
+(issue #134).
 
 The verbose trace lands in ``.loop/loop.log`` (override:
 ``LOOP_LOG_FILE``), session prompts under ``.loop/sessions/<run>/``,
@@ -122,17 +122,13 @@ from gabarit.labels import (
     fetch_existing_label_names,
 )
 from gabarit.sessions import (
-    DEFAULT_MAXIMUM_SESSION_TURNS,
     DEFAULT_SESSION_HEARTBEAT_SECONDS,
-    DEFAULT_SESSION_TIME_LIMIT_SECONDS,
     DEVELOPER_CLI_COMMAND,
     HEARTBEAT_VARIABLE,
     INFRASTRUCTURE_RETRY_VARIABLE,
     MAXIMUM_INFRASTRUCTURE_RETRIES,
-    MAX_TURNS_VARIABLE,
     RUN_DIRECTORY_FORMAT,
     SESSION_EXPORT_FILE_NAME,
-    SESSION_TIME_LIMIT_VARIABLE,
     SessionJournal,
     build_prompt,
     format_duration,
@@ -253,8 +249,6 @@ class LoopContext:
     prompt_template: str
     journal: SessionJournal
     routing_table: dict[str, object] | None
-    maximum_session_turns: int
-    session_time_limit_seconds: int
     heartbeat_seconds: int
 
 
@@ -928,7 +922,7 @@ def extract_dependency_numbers(*, body: object) -> list[int]:
     A dependency is a body line of the exact shape ``Depends on: #12``
     (case-insensitive). The loop reads these lines and skips an issue
     whose dependency is still open, instead of letting a session
-    discover the dead end mid-budget. Prose mentions do not match:
+    discover the dead end mid-session. Prose mentions do not match:
     only a line that is nothing but the declaration counts.
     """
     if not isinstance(body, str):
@@ -1332,8 +1326,6 @@ def run_item_session(
     context.journal.log(text=f"item {item_number} prompt: {prompt_path}")
     exit_code, elapsed_seconds, export_payload = run_developer_session(
         prompt_path=prompt_path,
-        maximum_session_turns=context.maximum_session_turns,
-        session_time_limit_seconds=context.session_time_limit_seconds,
         session_label=f"item {item_number}",
         journal=context.journal,
         heartbeat_seconds=context.heartbeat_seconds,
@@ -1359,14 +1351,11 @@ def run_pipeline(
     """Run the review pipeline on one pull request; return its exit code.
 
     The pipeline owns admission, the review walk, the rework sessions
-    and the merge; the loop only supplies the budgets and, when a
+    and the merge; the loop only supplies the heartbeat and, when a
     control issue is in charge, the progress mirror.
     """
     arguments = argparse.Namespace(
         pr_number=pr_number,
-        max_rework_cycles=pipeline.read_maximum_rework_cycles(),
-        max_turns=context.maximum_session_turns,
-        time_limit=context.session_time_limit_seconds,
         heartbeat=context.heartbeat_seconds,
         on_stage=progress,
     )
@@ -1417,7 +1406,7 @@ def work_issue_reference(
     MAXIMUM_INFRASTRUCTURE_RETRIES per reference - and the verdict
     names every attempt. The pipeline runs only on a clean session
     whose item carries no escalation label: a parked session's head
-    is never spent review budget.
+    never reaches the review walk.
     """
     item_number = reference.item_number
     print(f"\n=== Session on item {item_number} ===")
@@ -1844,9 +1833,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
             " one line, in an authorized comment, retires the polled"
             " control issue - the loop keeps running and opens a fresh"
             " issue on the next pass (ADR-0024). No option: the control"
-            " issue is the directive, the session budgets come from the"
-            f" shared {MAX_TURNS_VARIABLE}, {SESSION_TIME_LIMIT_VARIABLE} and"
-            f" {HEARTBEAT_VARIABLE} settings. Setting {LOOP_ONCE_VARIABLE}"
+            " issue is the directive, the session heartbeat comes from the"
+            f" shared {HEARTBEAT_VARIABLE} setting. Setting {LOOP_ONCE_VARIABLE}"
             " runs one pass then exits (0: one item worked, 1: nothing"
             " worked, 2: protocol failure) - the seam the instance pool"
             f" composes on (gabarit/pool.py), with {LOOP_WATERLINE_VARIABLE}"
@@ -1862,7 +1850,7 @@ def build_loop_context(
     control_issue_number: int,
     journal: SessionJournal,
 ) -> LoopContext:
-    """Assemble the loop context: prompt directory plus the shared budgets."""
+    """Assemble the loop context: prompt directory plus the heartbeat."""
     return LoopContext(
         repository_slug=repository_slug,
         control_issue_number=control_issue_number,
@@ -1872,14 +1860,6 @@ def build_loop_context(
         prompt_template=load_loop_prompt_template(),
         journal=journal,
         routing_table=load_routing_table(),
-        maximum_session_turns=read_integer_setting(
-            variable_name=MAX_TURNS_VARIABLE,
-            default_value=DEFAULT_MAXIMUM_SESSION_TURNS,
-        ),
-        session_time_limit_seconds=read_integer_setting(
-            variable_name=SESSION_TIME_LIMIT_VARIABLE,
-            default_value=DEFAULT_SESSION_TIME_LIMIT_SECONDS,
-        ),
         heartbeat_seconds=read_integer_setting(
             variable_name=HEARTBEAT_VARIABLE,
             default_value=DEFAULT_SESSION_HEARTBEAT_SECONDS,
