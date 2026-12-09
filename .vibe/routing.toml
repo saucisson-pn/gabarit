@@ -1,4 +1,4 @@
-# Night model routing (ADR-0014): label-driven, deterministic, data.
+# Session model routing (ADR-0014): label-driven, deterministic, data.
 #
 # Profiles refer to the [[models]] aliases of .vibe/config.toml; the
 # label lists are the instance's vocabulary: an instance adapts these
@@ -18,7 +18,7 @@ thinking = "medium"
 model = "small"
 thinking = "none"
 
-[night]
+[session]
 # Hard labels force the hard profile: a one-way floor, never downgraded.
 hard_profile = "core"
 hard_labels = [
