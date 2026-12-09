@@ -51,7 +51,7 @@ PROTOCOL_LABELS: tuple[ProtocolLabel, ...] = (
     ProtocolLabel(
         name="blocked",
         color="b60205",
-        description="Three attempts spent: the human must unblock (AGENTS.md).",
+        description="Parked with its reason on the record: the human must unblock (AGENTS.md).",
     ),
     ProtocolLabel(
         name="night-claimed",
@@ -61,7 +61,7 @@ PROTOCOL_LABELS: tuple[ProtocolLabel, ...] = (
     ProtocolLabel(
         name="loop-control",
         color="0e8a16",
-        description="The permanent unattended-loop control issue (ADR-0015).",
+        description="The permanent unattended-loop control issue (ADR-0007).",
     ),
 )
 
