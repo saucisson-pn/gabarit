@@ -33,7 +33,7 @@ def test_classify_commits_reports_only_the_unaccounted() -> None:
 
 
 def test_render_finding_names_sha_subject_and_rule() -> None:
-    """One line carries the what and the why for the morning audit."""
+    """One line carries the what and the why for the end-of-day audit."""
     finding = audit_cards.render_finding(
         commit_sha="abcdef1234567890",
         subject="feat(M1-1): instantiate CODEOWNERS",
