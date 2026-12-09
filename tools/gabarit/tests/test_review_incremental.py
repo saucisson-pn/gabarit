@@ -369,13 +369,17 @@ def test_handle_stopped_walk_names_the_full_walk_in_the_comment(
 
 
 def test_render_fix_cycle_cap_comment_demands_a_strategy_change() -> None:
-    """The cap comment names the strategy change and quotes the findings."""
+    """The cap comment names the slot, the cycle, the strategy change."""
     comment = review.render_fix_cycle_cap_comment(
         pull_request_number=PULL_REQUEST_NUMBER,
         commit_review=_faulty_review("2" * 40),
+        commit_position=1,
+        fix_cycle=4,
         maximum_fix_cycles=3,
     )
     assert "after 3 fix cycles" in comment
+    assert "commit slot 2" in comment
+    assert "(fix cycle 4)" in comment
     assert "Rewrite the commit differently" in comment
     assert "needs-human" not in comment
     assert "A trailing blank line." in comment
@@ -601,6 +605,135 @@ def test_the_fix_cycle_cap_fails_closed_on_an_invalid_value(
     with pytest.raises(SystemExit) as excinfo:
         review.resolve_maximum_fix_cycles()
     assert excinfo.value.code == EXIT_CODE_PROTOCOL_FAILURE
+
+
+def test_the_registry_round_trips_progress_and_cap_comments() -> None:
+    """The driver parses back exactly what it renders: its own registry."""
+    faulty = _faulty_review("2" * 40)
+    comments = [
+        {"body": "## Reviewer agent report\n\nNot a stop comment."},
+        {
+            "body": review.render_progress_comment(
+                pull_request_number=PULL_REQUEST_NUMBER,
+                commit_review=faulty,
+                commit_position=2,
+                total_commits=5,
+                fix_cycle=1,
+                maximum_fix_cycles=3,
+            )
+        },
+        {
+            "body": review.render_fix_cycle_cap_comment(
+                pull_request_number=PULL_REQUEST_NUMBER,
+                commit_review=faulty,
+                commit_position=2,
+                fix_cycle=4,
+                maximum_fix_cycles=3,
+            )
+        },
+    ]
+    records = review.extract_slot_reviews(comments=comments, slot_position=2)
+    assert [record.fix_cycle for record in records] == [1, 4]
+    for record in records:
+        assert record.short_sha == faulty.sha[: review.SHORT_SHA_LENGTH]
+        assert len(record.findings) == 1
+        assert record.findings[0].file == "gabarit/review.py"
+        assert record.findings[0].line == 10
+        assert record.findings[0].rule == "D7"
+        assert record.findings[0].evidence == "A trailing blank line."
+    assert review.extract_slot_reviews(comments=comments, slot_position=0) == []
+    assert review.extract_slot_reviews(comments=[], slot_position=2) == []
+
+
+def test_the_registry_unescapes_pipe_cells() -> None:
+    """A rendered pipe in a cell parses back as the pipe it escapes."""
+    commit_review = review.CommitReview(
+        sha="2" * 40,
+        subject="feat: one idea",
+        findings=[
+            session.ReviewFinding(
+                file="gabarit/review.py",
+                line=10,
+                rule="D7",
+                evidence="a | b.",
+            )
+        ],
+    )
+    comment = {
+        "body": review.render_progress_comment(
+            pull_request_number=PULL_REQUEST_NUMBER,
+            commit_review=commit_review,
+            commit_position=0,
+            total_commits=1,
+            fix_cycle=1,
+            maximum_fix_cycles=3,
+        )
+    }
+    records = review.extract_slot_reviews(comments=[comment], slot_position=0)
+    assert len(records) == 1
+    assert records[0].findings[0].evidence == "a | b."
+
+
+def test_render_slot_memory_freezes_the_records_verbatim() -> None:
+    """The memory section quotes the records and instructs the reviewer."""
+    faulty = _faulty_review("2" * 40)
+    record = review.parse_slot_stop_comment(
+        comment_body=review.render_progress_comment(
+            pull_request_number=PULL_REQUEST_NUMBER,
+            commit_review=faulty,
+            commit_position=0,
+            total_commits=1,
+            fix_cycle=1,
+            maximum_fix_cycles=3,
+        ),
+        slot_position=0,
+    )
+    assert record is not None
+    memory = review.render_slot_memory(slot_records=[record])
+    assert memory is not None
+    assert f"## {review.MEMORY_SECTION_TITLE}" in memory
+    assert "Fix cycle 1" in memory
+    assert "- `gabarit/review.py:10` - `D7` - A trailing blank line." in memory
+    assert "Judge the current attempt on the diff under review" in memory
+    assert review.render_slot_memory(slot_records=[]) is None
+
+
+def test_the_walk_feeds_the_slot_memory_into_the_bundle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A slot with registry history reviews with its memory in the bundle."""
+    _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    bundles: list[str] = []
+
+    def capture_session(
+        *, model_name: str, bundle_path: Path, session_directory: Path
+    ) -> str:
+        bundles.append(bundle_path.read_text(encoding="utf-8"))
+        return "answer-01"
+
+    monkeypatch.setattr(session, "run_reviewer_session", capture_session)
+    stop_comment = {
+        "body": review.render_progress_comment(
+            pull_request_number=PULL_REQUEST_NUMBER,
+            commit_review=_faulty_review("9" * 40),
+            commit_position=0,
+            total_commits=1,
+            fix_cycle=1,
+            maximum_fix_cycles=3,
+        )
+    }
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=["1" * 40],
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+        registry_comments=[stop_comment],
+    )
+    assert outcome.stopped_index is None
+    assert len(bundles) == 1
+    assert f"## {review.MEMORY_SECTION_TITLE}" in bundles[0]
+    assert "Fix cycle 1" in bundles[0]
 
 
 def test_the_walk_refuses_a_finding_that_cites_no_rule(
