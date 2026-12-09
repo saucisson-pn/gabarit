@@ -67,6 +67,21 @@ shaped.
   inversion - is named as a warning in the same comment, and the
   review proceeds on the head as it is: the pass warns, it never
   gates.
+- Amendment (owner directive of 2026-12-09, chat): the pass moved
+  from merge-validation time to a dedicated rework session
+  (`.vibe/prompts/night-rework.md`), the first act on a pull
+  request admitted to the loop - before any review. The session
+  soft-resets the branch to its merge-base with `daily` (the
+  squash) and re-carves the working state into the sets: one idea
+  each, Conventional Commits, light (a few hundred lines at
+  most), self-contained with their tests - tests that pin
+  behaviors rather than inflate counts. Each assembled commit is
+  reviewed at birth (`gabarit review-commit`, ADR-0021 draft): a
+  verdict with findings is fixed in the commit itself before the
+  next is assembled, under the same fix-cycle cap and
+  strategy-change rule. The session ends at the push; the walk
+  and the merge stay the next session's acts (the assembly mode
+  consumes the birth verdicts, ADR-0021 draft).
 - The consolidation runs before the FIRST review: the coverage
   record is SHA-bound (ADR-0016) and a rewritten SHA is unreviewed
   history, so the review of the consolidated head re-pays the
