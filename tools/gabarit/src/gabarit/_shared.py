@@ -57,9 +57,8 @@ EXIT_CODE_PROTOCOL_FAILURE = 2
 def load_environment_file() -> None:
     """Read KEY=VALUE pairs from .env into the environment if unset.
 
-    The notify tool already loads .env through its settings; these
-    commands read it for the same settings. Existing environment
-    variables always win.
+    The local Vibe Code sessions read the same settings from the
+    environment. Existing environment variables always win.
     """
     environment_path = REPOSITORY_ROOT / ENVIRONMENT_FILE_NAME
     if not environment_path.is_file():

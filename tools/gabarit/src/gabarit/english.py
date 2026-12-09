@@ -180,8 +180,7 @@ _FRENCH_LEXICON = """
 FRENCH_IDENTIFIERS = frozenset(_FRENCH_LEXICON.split())
 
 # The scan scope of the convention: root Markdown, docs in full, the
-# driver package and its tests, the notify tool sources and tests,
-# .github Markdown and .gitignore.
+# driver package and its tests, .github Markdown and .gitignore.
 SCOPE_GLOBS = (
     "*.md",
     ".gitignore",
