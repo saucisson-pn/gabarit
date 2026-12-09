@@ -62,3 +62,6 @@ gates:
   - id: root-inventory
     flavor: agnostic
     enabled: true
+  - id: conflict-markers
+    flavor: agnostic
+    enabled: true
