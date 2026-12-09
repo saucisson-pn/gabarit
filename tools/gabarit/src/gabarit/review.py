@@ -785,6 +785,45 @@ def match_fix_cycles(
     return fix_cycles
 
 
+def drop_stale_checkpoint_store(*, path: Path, reason: str) -> None:
+    """Name and remove a checkpoint store that cannot bind to this walk (issue #159)."""
+    print(
+        f"Warning: the checkpoint store {path.name} is stale ({reason}) -"
+        " removing it, the walk starts over."
+    )
+    path.unlink(missing_ok=True)
+
+
+def inspect_checkpoint_payload(
+    *,
+    payload: dict[str, object] | None,
+    pull_request_number: int,
+    walk_base_sha: str,
+) -> tuple[str | None, list[object] | None, dict[object, object] | None]:
+    """Validate a raw store: the drop reason, else its commits and fix_cycles."""
+    if payload is None:
+        return "unreadable or not a JSON object", None, None
+    if payload.get("pr_number") != pull_request_number:
+        return (
+            f"it belongs to pull request {payload.get('pr_number')!r}, not #{pull_request_number}",
+            None,
+            None,
+        )
+    stored_base = payload.get("walk_base_sha")
+    if stored_base != walk_base_sha:
+        return (
+            f"its walk base {str(stored_base)[:SHORT_SHA_LENGTH]} is not"
+            f" the current base {walk_base_sha[:SHORT_SHA_LENGTH]}",
+            None,
+            None,
+        )
+    raw_entries = payload.get("commits")
+    raw_cycles = payload.get("fix_cycles")
+    if not isinstance(raw_entries, list) or not isinstance(raw_cycles, dict):
+        return "its commits or fix_cycles section is malformed", None, None
+    return None, raw_entries, raw_cycles
+
+
 def load_checkpoint_store(
     *,
     path: Path,
@@ -797,23 +836,36 @@ def load_checkpoint_store(
     A stored entry counts only when its SHA sits at the same position of
     the current walk: the longest matching prefix is kept, everything
     after the first mismatch is stale (a rewritten commit) and dropped.
-    Another pull request, a moved base or an unreadable file drops the
-    store whole, and the fix-cycle counts survive only with the exact
-    prefix they were recorded against - fail closed, never a benefit
-    of the doubt (issue #139).
+    Another pull request, a moved base, an unreadable file or a commit
+    list that no longer matches at all drops the store whole - and the
+    stale file is named in a warning and removed, so it can never
+    confuse a later run (issue #159). The fix-cycle counts survive only
+    with the exact prefix they were recorded against - fail closed,
+    never a benefit of the doubt (issue #139).
     """
-    payload = read_checkpoint_payload(path=path)
-    if payload is None:
+    if not path.is_file():
         return [], {}
-    if payload.get("pr_number") != pull_request_number:
-        return [], {}
-    if payload.get("walk_base_sha") != walk_base_sha:
-        return [], {}
-    raw_entries = payload.get("commits")
-    raw_cycles = payload.get("fix_cycles")
-    if not isinstance(raw_entries, list) or not isinstance(raw_cycles, dict):
+    reason, raw_entries, raw_cycles = inspect_checkpoint_payload(
+        payload=read_checkpoint_payload(path=path),
+        pull_request_number=pull_request_number,
+        walk_base_sha=walk_base_sha,
+    )
+    if reason is not None or raw_entries is None or raw_cycles is None:
+        drop_stale_checkpoint_store(path=path, reason=reason or "malformed")
         return [], {}
     prefix = match_checkpoint_prefix(raw_entries=raw_entries, commit_shas=commit_shas)
+    if raw_entries and not prefix:
+        first_entry = raw_entries[0]
+        stored_sha = first_entry.get("sha") if isinstance(first_entry, dict) else None
+        walked_sha = commit_shas[0] if commit_shas else ""
+        drop_stale_checkpoint_store(
+            path=path,
+            reason=(
+                f"its first commit {str(stored_sha)[:SHORT_SHA_LENGTH]} is not"
+                f" the walk's first commit {walked_sha[:SHORT_SHA_LENGTH]}"
+            ),
+        )
+        return [], {}
     fix_cycles = match_fix_cycles(
         raw_cycles=raw_cycles,
         prefix_complete=len(prefix) == len(raw_entries),
@@ -1307,12 +1359,21 @@ def run_commit_walk(
             )
         )
         if commit_position < len(state.resume_reviews):
-            commit_reviews.append(state.resume_reviews[commit_position])
-            print(
-                f"Commit {commit_sha[:SHORT_SHA_LENGTH]}:"
-                " re-used from the checkpoint - no session re-paid."
-            )
-            continue
+            resumed_review = state.resume_reviews[commit_position]
+            if resumed_review.sha != commit_sha:
+                print(
+                    f"Warning: the checkpointed review at position {commit_position + 1}"
+                    f" names {resumed_review.sha[:SHORT_SHA_LENGTH]} but the walk carries"
+                    f" {commit_sha[:SHORT_SHA_LENGTH]} - the cache is stale for this slot,"
+                    " the session is re-paid (issue #159)."
+                )
+            else:
+                commit_reviews.append(resumed_review)
+                print(
+                    f"Commit {commit_sha[:SHORT_SHA_LENGTH]}:"
+                    " re-used from the checkpoint - no session re-paid."
+                )
+                continue
         bundle_text = build_commit_bundle(
             goal_text=goal_text,
             commit_sha=commit_sha,

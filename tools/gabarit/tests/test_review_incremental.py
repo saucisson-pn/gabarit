@@ -183,6 +183,116 @@ def test_checkpoint_store_ends_the_prefix_at_an_entry_with_findings(tmp_path: Pa
     assert [entry.sha for entry in prefix] == ["1" * 40]
 
 
+def test_checkpoint_store_names_and_removes_a_store_with_a_moved_base(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A moved base: the stale store is named in a warning and removed (issue #159)."""
+    path = _store_path(tmp_path)
+    review.save_checkpoint_store(
+        path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_reviews=[_clean_review("1" * 40)],
+        fix_cycles={},
+    )
+    prefix, fix_cycles = review.load_checkpoint_store(
+        path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha="c" * 40,
+        commit_shas=["1" * 40],
+    )
+    assert prefix == []
+    assert fix_cycles == {}
+    assert not path.exists()
+    assert "stale" in capsys.readouterr().out
+
+
+def test_checkpoint_store_names_and_removes_a_fully_rewritten_walk(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A force-push that rewrites every commit: the store is named and removed (issue #159)."""
+    path = _store_path(tmp_path)
+    review.save_checkpoint_store(
+        path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_reviews=[_clean_review("1" * 40), _clean_review("2" * 40)],
+        fix_cycles={},
+    )
+    prefix, _fix_cycles = review.load_checkpoint_store(
+        path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_shas=["9" * 40, "8" * 40],
+    )
+    assert prefix == []
+    assert not path.exists()
+    assert "stale" in capsys.readouterr().out
+
+
+def test_checkpoint_store_names_and_removes_a_store_of_another_pull_request(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A store from another pull request is named and removed (issue #159)."""
+    path = _store_path(tmp_path)
+    review.save_checkpoint_store(
+        path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_reviews=[_clean_review("1" * 40)],
+        fix_cycles={},
+    )
+    prefix, _fix_cycles = review.load_checkpoint_store(
+        path=path,
+        pull_request_number=42,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_shas=["1" * 40],
+    )
+    assert prefix == []
+    assert not path.exists()
+    assert "stale" in capsys.readouterr().out
+
+
+def test_checkpoint_store_names_and_removes_an_unreadable_store(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A damaged store is named and removed, never guessed through (issue #159)."""
+    path = _store_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not json at all", encoding="utf-8")
+    prefix, _fix_cycles = review.load_checkpoint_store(
+        path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_shas=["1" * 40],
+    )
+    assert prefix == []
+    assert not path.exists()
+    assert "stale" in capsys.readouterr().out
+
+
+def test_checkpoint_store_keeps_the_file_while_a_prefix_still_matches(
+    tmp_path: Path,
+) -> None:
+    """A rewritten suffix keeps the file: the matching prefix is still re-used (issue #159)."""
+    path = _store_path(tmp_path)
+    review.save_checkpoint_store(
+        path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_reviews=[_clean_review("1" * 40), _clean_review("2" * 40)],
+        fix_cycles={},
+    )
+    prefix, _fix_cycles = review.load_checkpoint_store(
+        path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_shas=["1" * 40, "9" * 40],
+    )
+    assert [entry.sha for entry in prefix] == ["1" * 40]
+    assert path.exists()
+
+
 def test_resolve_fix_cycle_counts_the_slot_and_flags_the_cap() -> None:
     """Three recorded stops cap the slot; the fourth stop is the human's call."""
     first_cycle, first_capped = review.resolve_fix_cycle(
@@ -430,6 +540,32 @@ def test_incremental_walk_resumes_the_checkpointed_prefix(
     assert calls == ["03"]
     assert [entry.sha for entry in outcome.commit_reviews] == shas
     assert all(not entry.findings for entry in outcome.commit_reviews)
+
+
+def test_incremental_walk_re_pays_a_slot_whose_cached_sha_does_not_match(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The resume is SHA-verified at the point of use: a stale cache re-pays (issue #159)."""
+    calls = _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    shas = ["1" * 40, "2" * 40]
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=shas,
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+        incremental=True,
+        incremental_state=review.IncrementalWalkState(
+            checkpoint_path=_store_path(tmp_path),
+            pull_request_number=PULL_REQUEST_NUMBER,
+            walk_base_sha=WALK_BASE_SHA,
+            fix_cycles={},
+            resume_reviews=[_clean_review("0" * 40)],
+        ),
+    )
+    assert calls == ["01", "02"]
+    assert [entry.sha for entry in outcome.commit_reviews] == shas
+    assert "stale" in capsys.readouterr().out
 
 
 def test_the_fix_cycle_cap_keeps_three_without_the_variable(
