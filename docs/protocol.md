@@ -243,9 +243,10 @@ missing (ADR-0025).
      one-idea Conventional Commits, each reviewed at birth
      (`make review-commit`). The session resumes from its own
      `## Rework session state` comment and writes the missing worklog
-     card itself. Then the walk re-runs - up to the rework-cycle cap
-     (`GABARIT_REWORK_CYCLES`, default 3), which parks the pull
-     request instead of looping.
+     card itself. Then the walk re-runs - with no rework-cycle cap
+     (owner directive of 2026-12-09, issue #183): the cycle runs
+     until the verdict is clean or a protocol failure parks the pull
+     request.
    - **Clean verdict**: the merge driver lands the branch
      (`make merge-pr`) - one fast-forward push, nothing rewritten.
    - **Preconditions unmet** (exit 3): the pipeline waits actively for
