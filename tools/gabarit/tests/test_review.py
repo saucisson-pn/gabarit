@@ -762,6 +762,7 @@ def test_render_birth_verdict_comment_carries_no_gate_lines() -> None:
     assert "## Reviewer agent report" not in comment
     assert "reviewed head:" not in comment
     assert "Reviewed walk:" not in comment
+    assert f"Reviewed commit: `{'2' * 40}`" in comment
 
 
 def _patch_birth_edges(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
@@ -875,3 +876,50 @@ def test_run_birth_review_refuses_a_dirty_tree(
         arguments=argparse.Namespace(pr_number=50),
     )
     assert exit_code == 3
+
+
+def test_parse_birth_verdict_comment_round_trips() -> None:
+    """The driver parses back the birth verdict, bound by full SHA."""
+    comment = review.render_birth_verdict_comment(
+        pull_request_number=50,
+        commit_review=review.CommitReview(
+            sha="2" * 40,
+            subject="feat: one idea",
+            findings=[
+                session.ReviewFinding(
+                    file="gabarit/probe.py",
+                    line=10,
+                    rule="D5",
+                    evidence="An oversized commit.",
+                )
+            ],
+        ),
+        refused_findings=[],
+    )
+    parsed = review.parse_birth_verdict_comment(comment_body=comment)
+    assert parsed is not None
+    sha, findings = parsed
+    assert sha == "2" * 40
+    assert len(findings) == 1
+    assert findings[0].file == "gabarit/probe.py"
+    assert findings[0].rule == "D5"
+    assert review.parse_birth_verdict_comment(comment_body="## Not a verdict") is None
+
+
+def test_extract_birth_verdicts_collects_by_sha() -> None:
+    """The registry's birth verdicts land in one dict keyed by full SHA."""
+    comment = {
+        "body": review.render_birth_verdict_comment(
+            pull_request_number=50,
+            commit_review=review.CommitReview(
+                sha="2" * 40,
+                subject="feat: one idea",
+                findings=[],
+            ),
+            refused_findings=[],
+        )
+    }
+    noise = {"body": "## Reviewer agent report\n\nNot a birth verdict."}
+    verdicts = review.extract_birth_verdicts(comments=[noise, comment])
+    assert list(verdicts) == ["2" * 40]
+    assert verdicts["2" * 40] == []

@@ -67,6 +67,15 @@ It is not a walk, not the aggregated report, and it carries none
 of the merge gate's lines: the full walk over the assembled
 branch stays the only gate record.
 
+Setting ``GABARIT_ASSEMBLY_REVIEW`` (default off, draft
+ADR-0021, engineering-rules N1) turns the incremental walk into
+the fallback of the assembly loop: the registry's birth verdicts
+are consumed by full SHA - a commit whose birth verdict is clean
+is never re-paid, a commit whose verdict carries findings stops
+the walk with those findings, and a rewritten commit (its SHA
+changed) loses its verdict and is reviewed fresh. The walk, not
+the verdicts, stays the only gate record.
+
 Setting ``GABARIT_REBASE_FIRST`` (default off, draft ADR-0022,
 engineering-rules N1) adds one precondition to the same entry: a head
 whose merge-base with the fetched base ref is not that ref's tip is
@@ -155,6 +164,7 @@ SHORT_SHA_LENGTH = 12
 EXIT_CODE_FAILURE = EXIT_CODE_CRITERIA_UNMET  # local alias: a bundle component is missing
 EXIT_CODE_PRECONDITIONS_UNMET = 3  # the review never started: not a verdict, not an attempt
 INCREMENTAL_REVIEW_VARIABLE = "GABARIT_INCREMENTAL_REVIEW"
+ASSEMBLY_REVIEW_VARIABLE = "GABARIT_ASSEMBLY_REVIEW"
 CHECKPOINT_DIRECTORY_NAME = "checkpoints"
 CHECKPOINT_FILE_TEMPLATE = "pr-{pull_request_number}.json"
 FIX_CYCLE_CAP_VARIABLE = "GABARIT_FIX_CYCLE_CAP"
@@ -722,6 +732,17 @@ def finding_payload(*, finding: session.ReviewFinding) -> dict[str, object]:
     if finding.superseded_evidence is not None:
         payload["superseded_evidence"] = finding.superseded_evidence
     return payload
+
+
+def assembly_review_enabled() -> bool:
+    """Whether the walk consumes the registry's birth verdicts.
+
+    Draft ADR-0021, engineering-rules N1: default off, and the
+    assembly mode implies the incremental walk - consuming birth
+    verdicts without checkpointing would lose them on the next
+    run.
+    """
+    return read_flag_setting(variable_name=ASSEMBLY_REVIEW_VARIABLE)
 
 
 def incremental_review_enabled() -> bool:
@@ -1298,6 +1319,42 @@ def extract_slot_reviews(
     return records
 
 
+def parse_birth_verdict_comment(
+    *,
+    comment_body: str,
+) -> tuple[str, list[session.ReviewFinding]] | None:
+    """Parse one birth verdict; None when the comment is not one.
+
+    The full SHA line binds the verdict to one commit: a rewritten
+    commit (its SHA changed) no longer matches, so its stale
+    verdict can never be re-used (ADR-0021 draft).
+    """
+    if not comment_body.startswith(BIRTH_VERDICT_HEADER):
+        return None
+    sha_match = re.search(r"Reviewed commit: `([0-9a-f]{40})`", comment_body)
+    if sha_match is None:
+        return None
+    return (
+        sha_match.group(1),
+        parse_findings_table(comment_body=comment_body),
+    )
+
+
+def extract_birth_verdicts(
+    *,
+    comments: Sequence[dict[str, object]],
+) -> dict[str, list[session.ReviewFinding]]:
+    """Collect the registry's birth verdicts by full commit SHA."""
+    verdicts: dict[str, list[session.ReviewFinding]] = {}
+    for comment in comments:
+        body = comment.get("body")
+        body_text = body if isinstance(body, str) else ""
+        parsed = parse_birth_verdict_comment(comment_body=body_text)
+        if parsed is not None:
+            verdicts[parsed[0]] = parsed[1]
+    return verdicts
+
+
 def render_slot_memory(
     *,
     slot_records: Sequence[SlotReviewRecord],
@@ -1353,6 +1410,8 @@ def render_birth_verdict_comment(
         f" ({commit_review.subject}) - assembled minutes ago, one"
         " isolated session over this commit's own bundle, before"
         " any walk (ADR-0026).",
+        "",
+        f"Reviewed commit: `{commit_review.sha}`",
         "",
         session.render_commit_section(
             commit_label=(
@@ -1633,6 +1692,7 @@ def run_commit_walk(
     incremental: bool = False,
     incremental_state: IncrementalWalkState | None = None,
     registry_comments: Sequence[dict[str, object]] | None = None,
+    birth_verdicts: dict[str, list[session.ReviewFinding]] | None = None,
 ) -> CommitWalkOutcome:
     """Run one isolated reviewer session per commit, oldest first.
 
@@ -1657,6 +1717,12 @@ def run_commit_walk(
     gains a frozen memory section - the slot's earlier stop comments
     carved out of the registry (ADR-0026) - so a rewritten slot is
     re-reviewed against its own past judgments, not blind.
+
+    In the assembly mode (draft ADR-0021), the birth verdicts the
+    driver extracted from the registry are consumed by full SHA: a
+    clean verdict checkpoints its commit without a session, a
+    verdict with findings stops the walk with those findings, and
+    a commit without a matching verdict is reviewed as usual.
     """
     state = incremental_state or IncrementalWalkState(
         checkpoint_path=None,
@@ -1694,44 +1760,65 @@ def run_commit_walk(
                     " re-used from the checkpoint - no session re-paid."
                 )
                 continue
-        slot_records = (
-            extract_slot_reviews(
-                comments=registry_comments,
-                slot_position=commit_position,
+        birth_findings = (
+            birth_verdicts.get(commit_sha)
+            if birth_verdicts is not None
+            else None
+        )
+        accepted_findings: list[session.ReviewFinding]
+        commit_refused: list[str] = []
+        if birth_findings is None:
+            slot_records = (
+                extract_slot_reviews(
+                    comments=registry_comments,
+                    slot_position=commit_position,
+                )
+                if registry_comments is not None
+                else []
             )
-            if registry_comments is not None
-            else []
-        )
-        bundle_text = build_commit_bundle(
-            goal_text=goal_text,
-            commit_sha=commit_sha,
-            commit_message_text=commit_message_text,
-            commit_diff_text=commit_diff(commit_sha=commit_sha),
-            decisions=decisions,
-            slot_memory_text=render_slot_memory(slot_records=slot_records),
-        )
-        bundle_path = REVIEW_DIRECTORY / f"commit-{commit_index:02d}.md"
-        REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
-        bundle_path.write_text(bundle_text, encoding="utf-8")
-        answer_text = session.run_reviewer_session(
-            model_name=reviewer_model,
-            bundle_path=bundle_path,
-            session_directory=sessions_root / f"commit-{commit_index:02d}",
-        )
-        try:
-            findings = session.evaluate_answer(answer_text=answer_text)
-        except session.ReviewProtocolError as protocol_error:
-            raise session.ReviewProtocolError(
-                f"the reviewer answer for commit {commit_sha}"
-                f" violated the contract: {protocol_error}"
-            ) from protocol_error
-        accepted_findings, commit_refused = enforce_finding_closure(
-            findings=findings,
-            diff_paths=commit_touched_paths(commit_sha=commit_sha),
-        )
-        refused_walk_findings.extend(commit_refused)
-        for refusal in commit_refused:
-            print(f"Warning: {refusal}.")
+            bundle_text = build_commit_bundle(
+                goal_text=goal_text,
+                commit_sha=commit_sha,
+                commit_message_text=commit_message_text,
+                commit_diff_text=commit_diff(commit_sha=commit_sha),
+                decisions=decisions,
+                slot_memory_text=render_slot_memory(slot_records=slot_records),
+            )
+            bundle_path = REVIEW_DIRECTORY / f"commit-{commit_index:02d}.md"
+            REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
+            bundle_path.write_text(bundle_text, encoding="utf-8")
+            answer_text = session.run_reviewer_session(
+                model_name=reviewer_model,
+                bundle_path=bundle_path,
+                session_directory=sessions_root / f"commit-{commit_index:02d}",
+            )
+            try:
+                findings = session.evaluate_answer(answer_text=answer_text)
+            except session.ReviewProtocolError as protocol_error:
+                raise session.ReviewProtocolError(
+                    f"the reviewer answer for commit {commit_sha}"
+                    f" violated the contract: {protocol_error}"
+                ) from protocol_error
+            accepted_findings, commit_refused = enforce_finding_closure(
+                findings=findings,
+                diff_paths=commit_touched_paths(commit_sha=commit_sha),
+            )
+            refused_walk_findings.extend(commit_refused)
+            for refusal in commit_refused:
+                print(f"Warning: {refusal}.")
+        else:
+            accepted_findings = list(birth_findings)
+            if birth_findings:
+                print(
+                    f"Commit {commit_sha[:SHORT_SHA_LENGTH]}: the birth verdict"
+                    f" on the registry carries {len(birth_findings)} finding(s)"
+                    " - the walk stops here (ADR-0021 draft)."
+                )
+            else:
+                print(
+                    f"Commit {commit_sha[:SHORT_SHA_LENGTH]}: clean birth verdict"
+                    " on the registry - no session re-paid."
+                )
         commit_review = CommitReview(
             sha=commit_sha,
             subject=commit_subject_text,
@@ -2088,13 +2175,19 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             f"Pull request goal: {len(goal_findings)} goal-evidence"
             " finding(s) - the merge driver will refuse."
         )
-    incremental = incremental_review_enabled()
+    assembly = assembly_review_enabled()
+    incremental = incremental_review_enabled() or assembly
     registry_comments = (
         fetch_registry_comments(
             repository_slug=repository_slug,
             pull_request_number=arguments.pr_number,
         )
         if incremental
+        else None
+    )
+    birth_verdicts = (
+        extract_birth_verdicts(comments=registry_comments)
+        if assembly and registry_comments is not None
         else None
     )
     checkpoint_path = (
@@ -2128,6 +2221,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             sessions_root=sessions_root,
             incremental=incremental,
             registry_comments=registry_comments,
+            birth_verdicts=birth_verdicts,
             incremental_state=IncrementalWalkState(
                 checkpoint_path=checkpoint_path,
                 pull_request_number=arguments.pr_number,

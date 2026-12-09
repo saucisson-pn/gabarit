@@ -736,6 +736,89 @@ def test_the_walk_feeds_the_slot_memory_into_the_bundle(
     assert "Fix cycle 1" in bundles[0]
 
 
+
+def test_assembly_review_reads_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GABARIT_ASSEMBLY_REVIEW gates the assembly mode, default off."""
+    monkeypatch.delenv(review.ASSEMBLY_REVIEW_VARIABLE, raising=False)
+    assert review.assembly_review_enabled() is False
+    monkeypatch.setenv(review.ASSEMBLY_REVIEW_VARIABLE, "1")
+    assert review.assembly_review_enabled() is True
+
+
+def test_the_assembly_walk_reuses_a_clean_birth_verdict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A clean birth verdict checkpoints its commit - no session re-paid."""
+    calls = _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=["1" * 40, "2" * 40],
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+        incremental=True,
+        incremental_state=review.IncrementalWalkState(
+            checkpoint_path=_store_path(tmp_path),
+            pull_request_number=PULL_REQUEST_NUMBER,
+            walk_base_sha=WALK_BASE_SHA,
+            fix_cycles={},
+        ),
+        birth_verdicts={"1" * 40: []},
+    )
+    assert calls == ["02"]
+    assert outcome.stopped_index is None
+    assert [entry.sha for entry in outcome.commit_reviews] == ["1" * 40, "2" * 40]
+    assert outcome.commit_reviews[0].findings == []
+
+
+def test_the_assembly_walk_stops_on_a_birth_verdict_with_findings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A birth verdict carrying findings stops the walk with them."""
+    calls = _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    finding = session.ReviewFinding(
+        file="gabarit/review.py",
+        line=10,
+        rule="D7",
+        evidence="A trailing blank line.",
+    )
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=["1" * 40, "2" * 40],
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+        incremental=True,
+        incremental_state=review.IncrementalWalkState(
+            checkpoint_path=_store_path(tmp_path),
+            pull_request_number=PULL_REQUEST_NUMBER,
+            walk_base_sha=WALK_BASE_SHA,
+            fix_cycles={},
+        ),
+        birth_verdicts={"2" * 40: [finding]},
+    )
+    assert calls == ["01"]
+    assert outcome.stopped_index == 1
+    assert outcome.stopped_review is not None
+    assert outcome.stopped_review.sha == "2" * 40
+    assert outcome.stopped_review.findings == [finding]
+
+
+def test_the_walk_ignores_birth_verdicts_without_the_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without verdicts passed down, every commit pays its session."""
+    calls = _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=["1" * 40],
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+    )
+    assert calls == ["01"]
+    assert outcome.stopped_index is None
+
 def test_the_walk_refuses_a_finding_that_cites_no_rule(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
