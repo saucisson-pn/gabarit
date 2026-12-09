@@ -26,6 +26,12 @@ The triage gate (day cycle, step 2) states that every `Depends on: #N`
 line of an issue body must name a closed item for the issue to enter
 the loop; otherwise the issue is labeled `blocked` with the reason.
 
+Amendment (2026-12-09, issue #186): the protocol's section vocabulary
+renamed with the unified loop - the triage gate is step 2 of the
+working day (`docs/protocol.md`); the rule itself is unchanged. The
+Context's `scripts/night.py` and night worklist references stay as
+historical context.
+
 ## Consequences
 
 - `docs/protocol.md` is a constitutional file; this draft records the

@@ -2,6 +2,8 @@
 
 - Status: accepted
 - Date: 2026-11-06
+- Amended 2026-12-09 (owner directive, chat, issue #183): the incident
+  protocol's 3-attempt budget is removed.
 
 ## Context
 
@@ -26,6 +28,10 @@ proposals) and an audit trail that does not tax every session.
   merge driver (`make merge-pr`): the scripted, criteria-gated action;
   there is no other agent path and no platform auto-merge. Incident
   protocol: revert first, debug second; 3 attempts per issue.
+- Amendment (owner directive of 2026-12-09, chat, issue #183): the
+  3-attempt budget above is removed - the incident protocol keeps
+  revert-first, and an unresolvable incident is labeled `blocked` and
+  escalated (`needs-human`), never counted.
 - The merge driver refuses unless ALL hold: the review report exists
   with zero BLOCKING findings, written for THIS pull request and its
   CURRENT head (PR number and head SHA both match, so a stale report

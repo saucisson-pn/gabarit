@@ -52,6 +52,10 @@ domain behind a react front).
    zero dependency); the python flavors keep running through the
    existing `scripts/` drivers; a rust flavor lands with the first
    rust instance.
+- Amendment (2026-12-09, issue #186): the `scripts/` drivers no
+   longer exist - the python flavors run through the published package
+   (`tools/gabarit`, ADR-0018); the sentence above stays for the
+   record.
 - CI checks the tracked top-level entries against
   `allowed-root.txt` (bare names, one per line, comments with `#`)
   and fails on anything unknown.

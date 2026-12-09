@@ -42,6 +42,10 @@ agents improvise verbs, error shapes and versioning.
   the logging clause keeps its doctrine for instances and drops its
   tool example here: the drivers speak stdout and exit codes, and
   hold no secret to log.
+- Amendment (owner directive of 2026-12-09, chat, issue #186): the
+  `WebhookUrl` primitive named above died with the notify tool (issue
+  #181, PR #182); the example list stays for the record, and an
+  instance's own boundary types follow the same doctrine.
 
 ## Consequences
 
