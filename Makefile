@@ -11,7 +11,7 @@ PARENT ?= ..
 .DEFAULT_GOAL := help
 .PHONY: help install lint format typecheck imports test check security build \
         english-only adr-sequence audit-cards labels day-start smoke-test mutate notify review review-commit pipeline merge-pr \
-        sync-main verify-protection probe-merge night day day-pool night-pool clean
+        sync-main verify-protection probe-merge loop loop-pool clean
 
 help: ## List available targets with their description.
 	@grep --extended-regexp '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -90,14 +90,10 @@ verify-protection: ## Verify the GitHub merge settings and branch protections (A
 
 probe-merge: ## Replay this branch onto BASE=origin/daily, probe each commit (ADR-0008 N5/H5).
 	$(GABARIT) probe-merge --base-ref "$(BASE)"
-night: ## Run the unattended loop: ISSUES="12,13,14", MILESTONES="3,4", or auto-discovery when empty (ADR-0007).
-	$(GABARIT) night --issues "$(ISSUES)" --milestones "$(MILESTONES)"
-day: ## Run the attended day loop: poll the day-control issue, one session per reference (ADR-0015).
-	$(GABARIT) day
-day-pool: ## Run ONE day agent across the sibling instances under PARENT (rotation, once mode).
-	$(GABARIT) day-pool --parent "$(PARENT)"
-night-pool: ## Run every sibling instance's night in sequence, auto-discovery only.
-	$(GABARIT) night-pool --parent "$(PARENT)"
+loop: ## Run the unattended loop: poll the loop-control issue (ADR-0015, ADR-0025).
+	$(GABARIT) loop
+loop-pool: ## Run ONE loop agent across the sibling instances under PARENT (rotation, once mode).
+	$(GABARIT) loop-pool --parent "$(PARENT)"
 clean: ## Remove caches, build outputs and mutation cache.
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .mutmut-cache htmlcov \
 		build dist .coverage coverage.xml .review

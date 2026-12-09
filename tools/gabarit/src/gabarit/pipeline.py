@@ -36,18 +36,23 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from gabarit import merge, night, review
+from gabarit import merge, review, sessions
 from gabarit._shared import (
     EXIT_CODE_CRITERIA_UNMET,
     EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
     REPOSITORY_ROOT,
     fetch_pull_request,
+    parse_backing_issue_number,
     resolve_repository_slug,
     try_gh,
 )
-from gabarit.night import NightJournal
+from gabarit.sessions import SessionJournal
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 PIPELINE_VERDICT_HEADER = "## Pipeline verdict"
 REWORK_PROMPT_TEMPLATE_PATH = ".vibe/prompts/rework-session.md"
@@ -60,6 +65,35 @@ DAILY_BRANCH_NAME = "daily"
 NEEDS_HUMAN_LABEL_NAME = "needs-human"
 DEFAULT_MAXIMUM_REWORK_CYCLES = 3
 REVIEW_PRECONDITIONS_UNMET = 3  # the review driver's own code, re-stated for the cycle logic
+
+
+def render_pull_request_section(
+    *,
+    pull_request: dict[str, object],
+    pr_number: int,
+) -> str:
+    """Render the pull request as the rework prompt's subject section.
+
+    The session owns the history surgery on this exact pull request:
+    the section names its head branch and its body verbatim, so the
+    rework session reads one document, not a summary.
+    """
+    title = pull_request.get("title", "")
+    title_text = title if isinstance(title, str) else ""
+    head = pull_request.get("head")
+    head_ref = head.get("ref") if isinstance(head, dict) else "unknown"
+    backing_issue_number = parse_backing_issue_number(head_ref=head_ref)
+    backing_clause = (
+        f", backing issue #{backing_issue_number}" if backing_issue_number is not None else ""
+    )
+    body = pull_request.get("body")
+    body_text = body if isinstance(body, str) else ""
+    return (
+        f"# Pull request #{pr_number}: {title_text}\n\n"
+        f"This pull request (branch `{head_ref}`{backing_clause}) carries"
+        " the work this session must address.\n\n"
+        f"{body_text}"
+    )
 
 
 @dataclass
@@ -82,7 +116,7 @@ def resolve_pipeline_log_path() -> Path:
 
 def read_maximum_rework_cycles() -> int:
     """Read ``GABARIT_REWORK_CYCLES``; an invalid value fails closed."""
-    return night.read_integer_setting(
+    return sessions.read_integer_setting(
         variable_name=REWORK_CYCLES_VARIABLE,
         default_value=DEFAULT_MAXIMUM_REWORK_CYCLES,
     )
@@ -163,10 +197,10 @@ def build_rework_prompt(
     pr_number: int,
 ) -> str:
     """Render the rework prompt: the template plus the pull request section."""
-    return night.build_prompt(
+    return sessions.build_prompt(
         template=template_text,
         placeholder=PULL_REQUEST_PLACEHOLDER,
-        replacement=night.render_pull_request_section(
+        replacement=render_pull_request_section(
             pull_request=pull_request,
             pr_number=pr_number,
         ),
@@ -178,7 +212,7 @@ def spawn_rework_session(
     pull_request: dict[str, object],
     pr_number: int,
     cycle_index: int,
-    journal: NightJournal,
+    journal: SessionJournal,
     maximum_session_turns: int,
     session_time_limit_seconds: int,
     heartbeat_seconds: int,
@@ -195,7 +229,7 @@ def spawn_rework_session(
     run_directory = (
         REPOSITORY_ROOT
         / SESSIONS_DIRECTORY_NAME
-        / time.strftime(night.RUN_DIRECTORY_FORMAT)
+        / time.strftime(sessions.RUN_DIRECTORY_FORMAT)
     )
     run_directory.mkdir(parents=True, exist_ok=True)
     prompt_path = run_directory / f"pr-{pr_number}-rework-{cycle_index}.md"
@@ -208,7 +242,7 @@ def spawn_rework_session(
         encoding="utf-8",
     )
     journal.log(text=f"pull request {pr_number}: rework prompt: {prompt_path}")
-    exit_code, _, _ = night.run_developer_session(
+    exit_code, _, _ = sessions.run_developer_session(
         prompt_path=prompt_path,
         maximum_session_turns=maximum_session_turns,
         session_time_limit_seconds=session_time_limit_seconds,
@@ -272,20 +306,29 @@ def process_pull_request(
     *,
     pr_number: int,
     pull_request: dict[str, object],
-    journal: NightJournal,
+    journal: SessionJournal,
     maximum_rework_cycles: int,
     maximum_session_turns: int,
     session_time_limit_seconds: int,
     heartbeat_seconds: int,
     template_path: Path | None = None,
+    on_stage: Callable[[str], None] | None = None,
 ) -> PipelineOutcome:
     """Run one pull request through the review-rework-merge cycle.
 
     The cycle is bounded by ``maximum_rework_cycles`` rework sessions;
     the walk itself runs at most once more than that. Every end state
     is a verdict, never an exception: a parked pull request with its
-    reason on the record is the honest state (ADR-0025).
+    reason on the record is the honest state (ADR-0025). ``on_stage``
+    is the caller's progress mirror - the loop posts each stage
+    transition on its control issue; None means no mirror.
     """
+
+    def stage(stage_text: str) -> None:
+        """Report one stage transition when a mirror is attached."""
+        if on_stage is not None:
+            on_stage(stage_text)
+
     refusal_reason = evaluate_admission(pull_request=pull_request)
     if refusal_reason is not None:
         journal.log(text=f"pull request {pr_number}: parked: {refusal_reason}")
@@ -294,11 +337,13 @@ def process_pull_request(
             verdict_lines=[f"Admission refused: {refusal_reason}."],
         )
     for cycle_index in range(maximum_rework_cycles + 1):
+        stage(f"review walk {cycle_index + 1}")
         review_exit = run_review_driver(pr_number=pr_number)
         journal.log(
             text=f"pull request {pr_number}: review exit {review_exit} (cycle {cycle_index + 1})",
         )
         if review_exit == EXIT_CODE_SUCCESS:
+            stage("merging the reviewed head")
             merge_exit = run_merge_driver(pr_number=pr_number)
             journal.log(text=f"pull request {pr_number}: merge exit {merge_exit}")
             if merge_exit == EXIT_CODE_SUCCESS:
@@ -323,6 +368,7 @@ def process_pull_request(
                         " rework cycle(s) - the pull request parks for a human.",
                     ],
                 )
+            stage(f"rework session {cycle_index + 1}")
             rework_exit = spawn_rework_session(
                 pull_request=pull_request,
                 pr_number=pr_number,
@@ -345,6 +391,7 @@ def process_pull_request(
                         " on a head nobody vouches for.",
                     ],
                 )
+            stage("waiting for the reworked head's checks")
             if wait_for_checks(pr_number=pr_number) != EXIT_CODE_SUCCESS:
                 return park(
                     exit_code=EXIT_CODE_CRITERIA_UNMET,
@@ -355,6 +402,7 @@ def process_pull_request(
                 )
             continue
         if review_exit == REVIEW_PRECONDITIONS_UNMET:
+            stage("waiting for the head's checks")
             if wait_for_checks(pr_number=pr_number) != EXIT_CODE_SUCCESS:
                 return park(
                     exit_code=EXIT_CODE_CRITERIA_UNMET,
@@ -453,27 +501,27 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     subparser.add_argument(
         "--max-turns",
         type=int,
-        default=night.read_integer_setting(
-            variable_name=night.NIGHT_MAX_TURNS_VARIABLE,
-            default_value=night.DEFAULT_MAXIMUM_SESSION_TURNS,
+        default=sessions.read_integer_setting(
+            variable_name=sessions.MAX_TURNS_VARIABLE,
+            default_value=sessions.DEFAULT_MAXIMUM_SESSION_TURNS,
         ),
         help="Maximum assistant turns per rework session.",
     )
     subparser.add_argument(
         "--time-limit",
         type=int,
-        default=night.read_integer_setting(
-            variable_name=night.SESSION_TIME_LIMIT_VARIABLE,
-            default_value=night.DEFAULT_SESSION_TIME_LIMIT_SECONDS,
+        default=sessions.read_integer_setting(
+            variable_name=sessions.SESSION_TIME_LIMIT_VARIABLE,
+            default_value=sessions.DEFAULT_SESSION_TIME_LIMIT_SECONDS,
         ),
         help="Time limit per rework session, in seconds.",
     )
     subparser.add_argument(
         "--heartbeat",
         type=int,
-        default=night.read_integer_setting(
-            variable_name=night.NIGHT_HEARTBEAT_VARIABLE,
-            default_value=night.DEFAULT_SESSION_HEARTBEAT_SECONDS,
+        default=sessions.read_integer_setting(
+            variable_name=sessions.HEARTBEAT_VARIABLE,
+            default_value=sessions.DEFAULT_SESSION_HEARTBEAT_SECONDS,
         ),
         help="Seconds between 'still running' trace entries per rework session (0 disables it).",
     )
@@ -487,7 +535,7 @@ def run(*, arguments: argparse.Namespace) -> int:
         repository_slug=repository_slug,
         pull_request_number=arguments.pr_number,
     )
-    journal = NightJournal(log_file=resolve_pipeline_log_path())
+    journal = SessionJournal(log_file=resolve_pipeline_log_path())
     outcome = process_pull_request(
         pr_number=arguments.pr_number,
         pull_request=pull_request,
@@ -496,6 +544,7 @@ def run(*, arguments: argparse.Namespace) -> int:
         maximum_session_turns=arguments.max_turns,
         session_time_limit_seconds=arguments.time_limit,
         heartbeat_seconds=arguments.heartbeat,
+        on_stage=getattr(arguments, "on_stage", None),
     )
     journal.log(
         text=f"pull request {arguments.pr_number}: pipeline exit {outcome.exit_code}",

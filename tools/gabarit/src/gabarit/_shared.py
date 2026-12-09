@@ -14,6 +14,7 @@ clients of their own.
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -164,6 +165,22 @@ def fetch_pull_request(
     if not isinstance(pull_request, dict):
         raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)
     return pull_request
+
+
+BACKING_BRANCH_PATTERN = re.compile(r"^(?:feat|fix)/(\d+)(?:-.*)?$")
+
+
+def parse_backing_issue_number(*, head_ref: object) -> int | None:
+    """Return the backing issue number of a ``feat/N`` or ``fix/N`` branch.
+
+    A descriptive suffix after the number (``feat/12-canonical-hash``)
+    is tolerated: agents name branches that way, and the number alone
+    decides the backing issue.
+    """
+    if not isinstance(head_ref, str):
+        return None
+    match = BACKING_BRANCH_PATTERN.match(head_ref)
+    return int(match.group(1)) if match else None
 
 
 def fetch_check_runs(

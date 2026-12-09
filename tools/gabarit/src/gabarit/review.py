@@ -139,7 +139,7 @@ from gabarit._shared import (
     section_string_list,
     try_gh,
 )
-from gabarit.night import read_flag_setting, read_integer_setting
+from gabarit.sessions import read_flag_setting, read_integer_setting
 
 if TYPE_CHECKING:
     import argparse
