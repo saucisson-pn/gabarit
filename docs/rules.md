@@ -378,9 +378,9 @@ finding stands), recomputes the standing counts locally, and gates on
 them; the posted comment carries one block per commit plus the
 composition pass.
 
-The reviewer re-reviews after fixes on the same budget terms: the
-issue's 3-attempt budget applies across the whole cycle, not per review
-round. In the incremental mode (ADR-0021) the fix is judged where the
+The reviewer re-reviews after fixes until the walk is clean: the work
+budgets are gone (owner directive of 2026-12-09, chat, issue #183) -
+no attempt count, no cycle cap, convergence. In the incremental mode (ADR-0021) the fix is judged where the
 finding lives: the faulted commit is amended and its descendants
 rebased - an additive fix commit leaves the slot faulted, and the walk
 stops at the same commit again. `REVIEWER_MODEL` selects the reviewing

@@ -95,12 +95,10 @@ A session ends in one of these states, each on the record:
    answers a finding on its own pull request and never merges it.
 2. **Blocked** - the structured comment is posted and the label
    applied (`needs-human` for a decision only a human can make,
-   `blocked` for a state another item or merge resolves); the loop
-   watches the item and a later authorized comment on it is the
+   `blocked` for a state another item or merge resolves); what ran,
+   what did not, and the exact resume point are on the record; the
+   loop watches the item and a later authorized comment on it is the
    answer.
-3. **Out of budget** - the attempt or time budget is spent; the state
-   is named honestly on the pull request or issue (what ran, what
-   did not, what the next session resumes).
 
 Any other ending is a protocol violation, not a state: "waiting for
 CI" is served by the active watch inside the session, and "left for
@@ -152,11 +150,13 @@ checklist - the full version is `docs/rules.md`. The short version:
   runs only where every step keeps its own detection point: a script
   with `set -euo pipefail` and explicit per-step exit checks.
 
-## Budgets and blocking
+## Blocking
 
-- **3 attempts** per issue across the whole develop-review loop. Third
-  failure: label `blocked` + `needs-human`, comment the structured
-  question, move to the next issue.
+- **No work budgets** (owner directive of 2026-12-09, chat, issue
+  #183): no attempt count, no time or turn limit, no rework or
+  fix-cycle cap - a session runs to its natural end, and an
+  unfinishable item is the honest `blocked` + `needs-human` ending,
+  never a spent budget.
 - **Answered `needs-human` issues take priority** over any new work.
 - **Urgent escalation = full stop of all merges** until the human
   answers. Full protocol: `docs/protocol.md`.

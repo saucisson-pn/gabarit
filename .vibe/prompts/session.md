@@ -19,21 +19,17 @@ commits are ordinary sequential commits, one idea each and green;
 a review finding on them is answered by the reviewing side of the
 loop, not by you.
 
-Your session is bounded twice: a hard turn budget (the loop's
-`LOOP_MAX_TURNS`, default 100) and a hard wall-clock budget
-(`LOOP_TIME_LIMIT_SECONDS`, default 3600). The turn budget, not
-the clock, ends most working sessions - and a session that dies
-mid-work at the limit leaves no record at all. Budget your turns
-accordingly: when the budget runs low, stop starting new work and
-spend your final turns writing the honest out-of-budget state on
-the item - the structured comment of the fourth ending state of
-`AGENTS.md`, naming what ran, what did not, and the exact point the
-next session resumes (branch, unpushed commits, unfinished
-verification). Nothing substitutes for that comment: the loop
-resumes nothing a session never wrote down.
+Your session carries no work budget (owner directive of 2026-12-09,
+chat, issue #183): no turn count, no wall-clock limit, no attempt
+count. Run the item to its natural end - and when the work
+genuinely cannot finish, write the honest blocked-state comment on
+the item, in the shape `AGENTS.md` defines, naming what ran, what
+did not, and the exact point the next session resumes (branch,
+unpushed commits, unfinished verification). Nothing substitutes for
+that comment: the loop resumes nothing a session never wrote down.
 
 Two rules of the approval policy, stated once because sessions
-lose whole budgets to learning them: run ONE shell command per
+keep tripping on them: run ONE shell command per
 invocation (engineering rule D5) - a compound command (`a && b`,
 `a; b`) matches no allowlist entry, falls to the approval
 classifier, and gets denied, while each piece alone was allowed.

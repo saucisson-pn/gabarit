@@ -86,10 +86,12 @@ ports-and-adapters ceremony.
   records (worklog, PRs, issues) are the continuity, not the context.
 - **A4.** The morning directive is human property. Agents never edit
   it.
-- **A5.** Budgets: 3 attempts per issue across the whole
-  develop-review loop; third failure labels `blocked` +
-  `needs-human` and moves on. Answered `needs-human` issues take
-  priority over new work. Urgent escalation is a full stop of merges.
+- **A5.** No work budgets (owner directive of 2026-12-09, chat,
+  issue #183): no attempt count, no time or turn limit, no rework or
+  fix-cycle cap - a session runs to its natural end, and an
+  unfinishable item is the honest `blocked` + `needs-human` ending.
+  Answered `needs-human` issues take priority over new work. Urgent
+  escalation is a full stop of merges.
 - **A6.** Honesty rules: report evidence actually run and say so when
   not; never weaken a test, rule, threshold or check to pass it;
   never guess an acceptance criterion (no criteria = blocked); full

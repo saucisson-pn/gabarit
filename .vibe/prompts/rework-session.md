@@ -19,18 +19,16 @@ them - the merge driver is `daily`'s only writer (ADR-0016). The pull
 request's own feature branch is yours to rewrite freely, pushed with
 `--force-with-lease` (issue #147).
 
-Your session is bounded twice: a hard turn budget (the loop's
-`NIGHT_MAX_TURNS`, default 100) and a hard wall-clock budget
-(`NIGHT_TIME_LIMIT_SECONDS`, default 3600). A session that dies
-mid-work at the limit leaves no record at all. Budget your turns
-accordingly: when the budget runs low, stop re-carving and spend your
-final turns writing the honest state comment of the fourth ending
-state of `AGENTS.md` on the pull request - what ran, what did not,
+Your session carries no work budget (owner directive of 2026-12-09,
+chat, issue #183): no turn count, no wall-clock limit, no cycle
+cap. Re-carve until every assembled commit's birth verdict is
+clean - and when the work genuinely cannot finish, write the
+honest state comment on the pull request: what ran, what did not,
 and the exact point the next session resumes. Nothing substitutes
 for that comment: nobody resumes a re-carve nobody wrote down.
 
 Two rules of the approval policy, stated once because sessions lose
-whole budgets to learning them: run ONE shell command per invocation
+runs to waste on them: run ONE shell command per invocation
 (engineering rule D5) - a compound command (`a && b`, `a; b`) matches
 no allowlist entry, falls to the approval classifier, and gets denied,
 while each piece alone was allowed. And keep every scratch path inside
@@ -69,11 +67,11 @@ Then rework THIS pull request and nothing else:
    ADR-0026). A verdict with findings is fixed in THAT commit, now:
    amend it, rebase the re-carved remainder on it, review it again.
    Never answer a finding with an additive commit on top.
-5. The fix-cycle cap applies per slot (`GABARIT_FIX_CYCLE_CAP`,
-   ADR-0021 draft): past the cap, change the rewrite strategy - a
-   different decomposition, a different approach. No human is in the
-   loop (ADR-0026): the re-carve continues until every assembled
-   commit's birth verdict is clean.
+5. A slot that fights back gets a different rewrite strategy - a
+   different decomposition, a different approach - never a count
+   (the fix-cycle cap is removed, owner directive of 2026-12-09,
+   issue #183). No human is in the loop (ADR-0026): the re-carve
+   continues until every assembled commit's birth verdict is clean.
 6. The worklog card: if the branch carries none, write it now from
    `docs/worklog/_template.md` with the pull request's REAL number
    (`docs/worklog/<date>-pr-<N>.md`) and commit it as its own commit

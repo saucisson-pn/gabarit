@@ -171,13 +171,13 @@ rework session's act alone (ADR-0025), never a loop session's;
 - Keep the pull request under ~500 changed lines; split earlier
   rather than larger. Commits are ordinary sequential commits, one
   idea each: your session produces content, not history surgery.
-- The session is bounded twice - a hard turn budget (`LOOP_MAX_TURNS`)
-  and a hard wall-clock budget (`LOOP_TIME_LIMIT_SECONDS`). When the
-  budget runs low, stop starting new work and spend the final turns
-  writing the honest out-of-budget state on the item: what ran, what
-  did not, the exact point the next session resumes. Nothing
-  substitutes for that comment: the loop resumes nothing a session
-  never wrote down.
+- A session carries no work budget (owner directive of 2026-12-09,
+  chat, issue #183): no turn count, no wall-clock limit, no attempt
+  count - run the item to its natural end. When the work genuinely
+  cannot finish, end in the blocked state with the honest record on
+  the item: what ran, what did not, the exact point the next session
+  resumes. Nothing substitutes for that comment: the loop resumes
+  nothing a session never wrote down.
 
 ### Reporting
 
@@ -261,13 +261,18 @@ missing (ADR-0025).
 
 ### Budgets
 
-- An issue gets **at most 3 attempts** across the whole
-  develop-review loop. If the third fails, stop: label the issue
-  `blocked` and `needs-human`, comment the structured question, then
-  let the loop move to the next reference.
-- The pipeline's iteration budget is the rework-cycle cap
-  (`GABARIT_REWORK_CYCLES`, default 3): cycles spent, the pull
-  request parks with its verdict comment.
+There are none (owner directive of 2026-12-09, chat, issue #183):
+no time limit, no turn count, no attempt budget, no rework or
+fix-cycle cap anywhere. A session runs to its natural end; the
+pipeline reworks a pull request until the walk is clean or a
+protocol failure parks it; a faulted commit slot is reworked
+until it passes. The single surviving bound is the reviewer
+session's reasoning-turn limit: a review is a bounded judgment
+task, and the bound keeps a lost review cheap. Convergence is the
+contract (ADR-0026): the loop continues to perfection, it never
+declares a budget spent. A session or a rework that genuinely
+cannot finish is the honest blocked state, never a count.
+
 - An item the loop parked with an escalation label is **watched**: a
   later authorized comment on the item itself is the answer, and the
   next pass works the item again, ahead of new references - answered
@@ -388,14 +393,15 @@ directive file:
   label routing. One flag-gated exception, default off: a session
   that dies of a provider-side failure is retried once
   (`GABARIT_INFRA_RETRY`, ADR-0019 draft).
-- Session budgets come from the shared settings (`LOOP_MAX_TURNS`,
-  `LOOP_TIME_LIMIT_SECONDS`, `LOOP_HEARTBEAT_SECONDS`; `LOOP_MODEL`
-  keeps the last word), the poll cadence is `LOOP_POLL_SECONDS`
-  (default 120), and the deep session trace rides `LOOP_SESSION_VERBOSE`.
+- The sessions carry no turn or time budget (owner directive of
+  2026-12-09, issue #183); `LOOP_HEARTBEAT_SECONDS` logs the
+  heartbeat, `LOOP_MODEL` keeps the last word, the poll cadence is
+  `LOOP_POLL_SECONDS` (default 120), and the deep session trace
+  rides `LOOP_SESSION_VERBOSE`.
 - Nobody answers approvals: allowlisted commands run, and a denied
   call is a stop-and-escalate signal, never an obstacle to route
   around. A session never ends on a wait: CI is waited for
-  **actively**, inside the session's time budget.
+  **actively**, to its conclusion.
 - A session never rewrites `daily`: the branch only ever moves
   forward, and rewriting the branch the loop derives its worklist
   from mid-flight, with nobody to answer a conflict, is out of the
@@ -513,8 +519,10 @@ When `daily` is red: **revert first, debug second**.
 
 1. Revert the offending merge commit (never pile a fix on a red branch).
 2. Reopen the original issue with the failure evidence.
-3. The issue keeps its attempt budget: after **3 failed attempts**, it
-   is labeled `blocked` and escalated (`needs-human`).
+3. The issue carries no attempt budget (owner directive of
+   2026-12-09, issue #183): each revert-and-fix round runs to its
+   natural end, and an unresolvable incident is labeled `blocked`
+   and escalated (`needs-human`).
 
 An incident that cannot be resolved by revert is an **urgent**
 escalation: all merges stop until the human answers.
