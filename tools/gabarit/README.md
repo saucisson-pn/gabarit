@@ -27,19 +27,22 @@ install is enough to try the command.
 `gabarit` is the only invocation surface, one subcommand per make
 target:
 
-| Subcommand     | Purpose                                                        |
-| -------------- | -------------------------------------------------------------- |
-| `review`       | Run the per-commit review of a pull request                      |
-| `merge-pr`     | Merge a reviewed pull request into `daily` (fast-forward push)   |
-| `probe-merge`  | Replay a branch onto `daily` and probe each commit green        |
-| `sync-main`    | Prove the daily-to-main range and post the record                |
-| `protection`   | Verify the GitHub merge settings and branch protections         |
-| `night`        | Run the unattended loop                                         |
-| `day`          | Run the attended day loop                                       |
-| `english-only` | Fail on French artifacts over the repository                    |
-| `adr-sequence` | Fail on a broken ADR series                                     |
-| `audit-cards`  | List the card-less changes since the morning restore point       |
-| `labels`       | Create the protocol labels on GitHub when missing               |
+| Subcommand      | Purpose                                                          |
+| --------------- | ---------------------------------------------------------------- |
+| `review`        | Run the per-commit review of a pull request                       |
+| `review-commit` | Post one commit's review as its birth verdict (ADR-0026)          |
+| `merge-pr`      | Merge a reviewed pull request into `daily` (fast-forward push)    |
+| `probe-merge`   | Replay a branch onto `daily` and probe each commit green         |
+| `pipeline`      | Run one pull request from green head to landed (ADR-0025)        |
+| `sync-main`     | Prove the daily-to-main range and post the record                |
+| `protection`    | Verify the GitHub merge settings and branch protections          |
+| `loop`          | Run the unattended loop                                           |
+| `loop-pool`     | Run one loop agent across the sibling instances                  |
+| `english-only`  | Fail on French artifacts over the repository                     |
+| `adr-sequence`  | Fail on a broken ADR series                                       |
+| `audit-cards`   | List the card-less changes since the morning restore point        |
+| `labels`        | Create the protocol labels on GitHub when missing                |
+| `license-gate`  | Fail on a dependency license the allowlist rejects (N2)          |
 
 Most subcommands need the repository context of an instance (its docs,
 gates and GitHub access): they drive an instance, they are not useful
