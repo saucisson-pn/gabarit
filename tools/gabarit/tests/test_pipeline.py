@@ -92,9 +92,6 @@ def test_a_clean_walk_lands_the_pull_request(
         pr_number=90,
         pull_request=_admitted_pull_request(),
         journal=_journal(tmp_path),
-        maximum_rework_cycles=3,
-        maximum_session_turns=10,
-        session_time_limit_seconds=10,
         heartbeat_seconds=0,
     )
     assert outcome.merged
@@ -132,22 +129,22 @@ def test_findings_spawn_one_rework_session_then_land(
         pr_number=90,
         pull_request=_admitted_pull_request(),
         journal=_journal(tmp_path),
-        maximum_rework_cycles=3,
-        maximum_session_turns=10,
-        session_time_limit_seconds=10,
         heartbeat_seconds=0,
     )
     assert outcome.merged
     assert calls == ["review", "rework", "checks", "review", "merge"]
 
 
-def test_the_rework_cycle_cap_parks_the_pull_request(
+def test_nothing_parks_on_a_count_the_rework_loop_runs_to_the_clean_walk(
     monkeypatch: pytest.MonkeyPatch, tmp_path: "Path"
 ) -> None:
-    """Findings that never clear park after the cap, never loop forever."""
+    """Five review rounds land: no count parks the pull request (issue #185)."""
 
-    def fake_review(*, arguments: object) -> int:
-        return EXIT_CODE_CRITERIA_UNMET
+    review_count: list[int] = []
+
+    def counted_review(*, arguments: object) -> int:
+        review_count.append(1)
+        return EXIT_CODE_CRITERIA_UNMET if len(review_count) < 5 else EXIT_CODE_SUCCESS
 
     rework_count = []
 
@@ -158,22 +155,18 @@ def test_the_rework_cycle_cap_parks_the_pull_request(
     def fake_checks(*, pr_number: int) -> int:
         return EXIT_CODE_SUCCESS
 
-    monkeypatch.setattr(pipeline.review, "run_review", fake_review)
+    monkeypatch.setattr(pipeline.review, "run_review", counted_review)
     monkeypatch.setattr(pipeline.sessions, "run_developer_session", fake_rework)
     monkeypatch.setattr(pipeline, "wait_for_checks", fake_checks)
     outcome = pipeline.process_pull_request(
         pr_number=90,
         pull_request=_admitted_pull_request(),
         journal=_journal(tmp_path),
-        maximum_rework_cycles=2,
-        maximum_session_turns=10,
-        session_time_limit_seconds=10,
         heartbeat_seconds=0,
     )
-    assert not outcome.merged
-    assert outcome.exit_code == EXIT_CODE_CRITERIA_UNMET
-    assert len(rework_count) == 2
-    assert any("rework cycle" in line for line in outcome.verdict_lines)
+    assert outcome.merged
+    assert len(rework_count) == 4
+    assert len(review_count) == 5
 
 
 def test_a_failed_rework_session_parks_without_re_review(
@@ -195,9 +188,6 @@ def test_a_failed_rework_session_parks_without_re_review(
         pr_number=90,
         pull_request=_admitted_pull_request(),
         journal=_journal(tmp_path),
-        maximum_rework_cycles=3,
-        maximum_session_turns=10,
-        session_time_limit_seconds=10,
         heartbeat_seconds=0,
     )
     assert not outcome.merged
@@ -227,9 +217,6 @@ def test_red_ci_after_rework_parks_the_pull_request(
         pr_number=90,
         pull_request=_admitted_pull_request(),
         journal=_journal(tmp_path),
-        maximum_rework_cycles=3,
-        maximum_session_turns=10,
-        session_time_limit_seconds=10,
         heartbeat_seconds=0,
     )
     assert not outcome.merged
@@ -261,9 +248,6 @@ def test_preconditions_wait_for_ci_then_land(
         pr_number=90,
         pull_request=_admitted_pull_request(),
         journal=_journal(tmp_path),
-        maximum_rework_cycles=3,
-        maximum_session_turns=10,
-        session_time_limit_seconds=10,
         heartbeat_seconds=0,
     )
     assert outcome.merged
@@ -289,9 +273,6 @@ def test_preconditions_with_failing_ci_park_the_pull_request(
         pr_number=90,
         pull_request=_admitted_pull_request(),
         journal=_journal(tmp_path),
-        maximum_rework_cycles=3,
-        maximum_session_turns=10,
-        session_time_limit_seconds=10,
         heartbeat_seconds=0,
     )
     assert not outcome.merged
@@ -312,9 +293,6 @@ def test_a_protocol_failure_parks_with_the_failure_named(
         pr_number=90,
         pull_request=_admitted_pull_request(),
         journal=_journal(tmp_path),
-        maximum_rework_cycles=3,
-        maximum_session_turns=10,
-        session_time_limit_seconds=10,
         heartbeat_seconds=0,
     )
     assert not outcome.merged
@@ -351,9 +329,6 @@ def test_a_merge_refusal_parks_the_pull_request(
         pr_number=90,
         pull_request=_admitted_pull_request(),
         journal=_journal(tmp_path),
-        maximum_rework_cycles=3,
-        maximum_session_turns=10,
-        session_time_limit_seconds=10,
         heartbeat_seconds=0,
     )
     assert not outcome.merged
@@ -433,13 +408,12 @@ def test_spawn_rework_session_writes_the_prompt_and_spends_the_session(
         pr_number=90,
         cycle_index=1,
         journal=_journal(tmp_path),
-        maximum_session_turns=10,
-        session_time_limit_seconds=10,
         heartbeat_seconds=0,
         template_path=template_path,
     )
     assert exit_code == EXIT_CODE_SUCCESS
-    assert spent["maximum_session_turns"] == 10
+    assert "maximum_session_turns" not in spent
+    assert "session_time_limit_seconds" not in spent
     assert "Contract text." in str(spent["prompt_text"])
     assert "One coherent change" in str(spent["prompt_text"])
 
@@ -462,9 +436,6 @@ def test_the_stage_mirror_reports_each_transition(
         pr_number=90,
         pull_request=_admitted_pull_request(),
         journal=_journal(tmp_path),
-        maximum_rework_cycles=3,
-        maximum_session_turns=10,
-        session_time_limit_seconds=10,
         heartbeat_seconds=0,
         on_stage=stages.append,
     )
@@ -490,9 +461,6 @@ def test_a_refused_admission_never_reaches_the_stage_mirror(
             "head": {"ref": "feat/90-demo", "repo": {"full_name": "saucisson-pn/gabarit"}},
         },
         journal=_journal(tmp_path),
-        maximum_rework_cycles=3,
-        maximum_session_turns=10,
-        session_time_limit_seconds=10,
         heartbeat_seconds=0,
         on_stage=stages.append,
     )

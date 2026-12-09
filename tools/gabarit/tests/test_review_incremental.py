@@ -2,7 +2,8 @@
 
 The incremental walk is the flag-gated mode of ADR-0021 (draft):
 checkpoint by SHA, resume the prefix, stop at the first commit with
-any finding, cap the fix cycles per slot. The default walk stays
+any finding, count the fix cycles per slot for the record. The
+default walk stays
 byte-for-byte the previous behavior - tested here only at the seam
 where the two modes meet.
 """
@@ -290,32 +291,11 @@ def test_checkpoint_store_keeps_the_file_while_a_prefix_still_matches(
     assert path.exists()
 
 
-def test_resolve_fix_cycle_counts_the_slot_and_flags_the_cap() -> None:
-    """Three recorded stops cap the slot; the fourth demands a strategy change."""
-    first_cycle, first_capped = review.resolve_fix_cycle(
-        fix_cycles={},
-        parent_sha=WALK_BASE_SHA,
-        maximum_fix_cycles=3,
-    )
-    second_cycle, second_capped = review.resolve_fix_cycle(
-        fix_cycles={WALK_BASE_SHA: 1},
-        parent_sha=WALK_BASE_SHA,
-        maximum_fix_cycles=3,
-    )
-    third_cycle, third_capped = review.resolve_fix_cycle(
-        fix_cycles={WALK_BASE_SHA: 2},
-        parent_sha=WALK_BASE_SHA,
-        maximum_fix_cycles=3,
-    )
-    fourth_cycle, fourth_capped = review.resolve_fix_cycle(
-        fix_cycles={WALK_BASE_SHA: 3},
-        parent_sha=WALK_BASE_SHA,
-        maximum_fix_cycles=3,
-    )
-    assert (first_cycle, first_capped) == (1, False)
-    assert (second_cycle, second_capped) == (2, False)
-    assert (third_cycle, third_capped) == (3, False)
-    assert (fourth_cycle, fourth_capped) == (4, True)
+def test_next_fix_cycle_counts_the_slot_and_never_caps() -> None:
+    """The count follows the slot position and parks nothing (issue #185)."""
+    assert review.next_fix_cycle(fix_cycles={}, parent_sha=WALK_BASE_SHA) == 1
+    assert review.next_fix_cycle(fix_cycles={WALK_BASE_SHA: 1}, parent_sha=WALK_BASE_SHA) == 2
+    assert review.next_fix_cycle(fix_cycles={WALK_BASE_SHA: 9}, parent_sha=WALK_BASE_SHA) == 10
 
 
 def test_render_progress_comment_posts_findings_without_gating_lines() -> None:
@@ -326,10 +306,10 @@ def test_render_progress_comment_posts_findings_without_gating_lines() -> None:
         commit_position=2,
         total_commits=5,
         fix_cycle=1,
-        maximum_fix_cycles=3,
     )
     assert "stopped at commit 3 of 5" in comment
-    assert "Fix cycle 1 of at most 3" in comment
+    assert "Fix cycle 1 for this commit slot" in comment
+    assert "of at most" not in comment
     assert "push (force-with-lease)" in comment
     assert "A trailing blank line." in comment
     assert "## Reviewer agent report" not in comment
@@ -368,22 +348,26 @@ def test_handle_stopped_walk_names_the_full_walk_in_the_comment(
     assert "stopped at commit 1 of 4" in posted[0]
 
 
-def test_render_fix_cycle_cap_comment_demands_a_strategy_change() -> None:
-    """The cap comment names the slot, the cycle, the strategy change."""
-    comment = review.render_fix_cycle_cap_comment(
-        pull_request_number=PULL_REQUEST_NUMBER,
-        commit_review=_faulty_review("2" * 40),
-        commit_position=1,
-        fix_cycle=4,
-        maximum_fix_cycles=3,
+def test_the_registry_still_reads_the_historical_cap_comments() -> None:
+    """A cap comment posted before issue #185 stays readable memory."""
+    faulty = _faulty_review("2" * 40)
+    comment = (
+        "## Review driver progress - fix-cycle cap reached (ADR-0021 draft)\n\n"
+        f"Pull request #90: commit `{faulty.sha[: review.SHORT_SHA_LENGTH]}`"
+        " (faulty subject), commit slot 3 (fix cycle 4), still carries"
+        " findings after 3 fix cycles - the per-slot cap (issues #139,"
+        " #154).\n\n"
+        "### Findings of a commit slot, last review\n\n"
+        "- **Findings**: 1\n\n"
+        "| Location | Rule | Evidence |\n"
+        "| --- | --- | --- |\n"
+        "| gabarit/review.py:10 | D7 | A trailing blank line. |\n"
     )
-    assert "after 3 fix cycles" in comment
-    assert "commit slot 2" in comment
-    assert "(fix cycle 4)" in comment
-    assert "Rewrite the commit differently" in comment
-    assert "needs-human" not in comment
-    assert "A trailing blank line." in comment
-    assert "## Reviewer agent report" not in comment
+    records = review.extract_slot_reviews(comments=[{"body": comment}], slot_position=2)
+    assert [record.fix_cycle for record in records] == [4]
+    assert records[0].short_sha == faulty.sha[: review.SHORT_SHA_LENGTH]
+    assert len(records[0].findings) == 1
+    assert records[0].findings[0].rule == "D7"
 
 
 def _patch_walk_edges(
@@ -572,42 +556,7 @@ def test_incremental_walk_re_pays_a_slot_whose_cached_sha_does_not_match(
     assert "stale" in capsys.readouterr().out
 
 
-def test_the_fix_cycle_cap_keeps_three_without_the_variable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """No variable: the cap stays the default three (issue #154)."""
-    monkeypatch.delenv(review.FIX_CYCLE_CAP_VARIABLE, raising=False)
-    resolved = review.resolve_maximum_fix_cycles()
-    assert resolved == review.DEFAULT_MAXIMUM_FIX_CYCLES == 3
-
-
-def test_the_fix_cycle_cap_treats_an_empty_value_as_absent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An empty variable keeps the default three, like an absent one (issue #154)."""
-    monkeypatch.setenv(review.FIX_CYCLE_CAP_VARIABLE, "")
-    assert review.resolve_maximum_fix_cycles() == review.DEFAULT_MAXIMUM_FIX_CYCLES == 3
-
-
-def test_the_fix_cycle_cap_reads_an_explicit_value(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An explicit integer overrides the default for this run (issue #154)."""
-    monkeypatch.setenv(review.FIX_CYCLE_CAP_VARIABLE, "7")
-    assert review.resolve_maximum_fix_cycles() == 7
-
-
-def test_the_fix_cycle_cap_fails_closed_on_an_invalid_value(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Junk in the variable fails closed: exit 2, never a silent clamp (issue #154)."""
-    monkeypatch.setenv(review.FIX_CYCLE_CAP_VARIABLE, "many")
-    with pytest.raises(SystemExit) as excinfo:
-        review.resolve_maximum_fix_cycles()
-    assert excinfo.value.code == EXIT_CODE_PROTOCOL_FAILURE
-
-
-def test_the_registry_round_trips_progress_and_cap_comments() -> None:
+def test_the_registry_round_trips_the_progress_comments() -> None:
     """The driver parses back exactly what it renders: its own registry."""
     faulty = _faulty_review("2" * 40)
     comments = [
@@ -619,21 +568,11 @@ def test_the_registry_round_trips_progress_and_cap_comments() -> None:
                 commit_position=2,
                 total_commits=5,
                 fix_cycle=1,
-                maximum_fix_cycles=3,
-            )
-        },
-        {
-            "body": review.render_fix_cycle_cap_comment(
-                pull_request_number=PULL_REQUEST_NUMBER,
-                commit_review=faulty,
-                commit_position=2,
-                fix_cycle=4,
-                maximum_fix_cycles=3,
             )
         },
     ]
     records = review.extract_slot_reviews(comments=comments, slot_position=2)
-    assert [record.fix_cycle for record in records] == [1, 4]
+    assert [record.fix_cycle for record in records] == [1]
     for record in records:
         assert record.short_sha == faulty.sha[: review.SHORT_SHA_LENGTH]
         assert len(record.findings) == 1
@@ -666,7 +605,6 @@ def test_the_registry_unescapes_pipe_cells() -> None:
             commit_position=0,
             total_commits=1,
             fix_cycle=1,
-            maximum_fix_cycles=3,
         )
     }
     records = review.extract_slot_reviews(comments=[comment], slot_position=0)
@@ -684,7 +622,6 @@ def test_render_slot_memory_freezes_the_records_verbatim() -> None:
             commit_position=0,
             total_commits=1,
             fix_cycle=1,
-            maximum_fix_cycles=3,
         ),
         slot_position=0,
     )
@@ -719,7 +656,6 @@ def test_the_walk_feeds_the_slot_memory_into_the_bundle(
             commit_position=0,
             total_commits=1,
             fix_cycle=1,
-            maximum_fix_cycles=3,
         )
     }
     outcome = review.run_commit_walk(

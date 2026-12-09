@@ -22,9 +22,7 @@ from gabarit._shared import (
     REPOSITORY_ROOT,
 )
 from gabarit.sessions import (
-    DEFAULT_MAXIMUM_SESSION_TURNS,
     DEFAULT_SESSION_HEARTBEAT_SECONDS,
-    DEFAULT_SESSION_TIME_LIMIT_SECONDS,
     INFRASTRUCTURE_RETRY_VARIABLE,
     MAXIMUM_INFRASTRUCTURE_RETRIES,
     SessionJournal,
@@ -63,8 +61,6 @@ def _loop_test_context(tmp_path: Path) -> loop.LoopContext:
         prompt_template="template",
         journal=SessionJournal(log_file=tmp_path / "loop.log"),
         routing_table=None,
-        maximum_session_turns=10,
-        session_time_limit_seconds=60,
         heartbeat_seconds=5,
     )
 
@@ -404,7 +400,7 @@ def test_refresh_control_issue_replaces_the_context_on_rotation(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """A fresh issue number replaces the context; the journal and budgets stay."""
+    """A fresh issue number replaces the context; the journal stays."""
     context = _loop_test_context(tmp_path)
     monkeypatch.setattr(loop, "resolve_open_control_issue", lambda *, repository_slug: 100)
     assert loop.refresh_control_issue(context=context, poll_seconds=5) is context
@@ -1238,11 +1234,11 @@ def test_announce_loop_start_reads_the_poll_interval_and_logs_the_start(
     assert "loop started" in log_file.read_text(encoding="utf-8")
 
 
-def test_build_loop_context_assembles_prompts_and_shared_budgets(
+def test_build_loop_context_assembles_prompts_and_the_heartbeat(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """The context wires the prompt directory, template and the shared budgets."""
+    """The context wires the prompt directory, the template and the heartbeat."""
     monkeypatch.setattr(loop, "REPOSITORY_ROOT", tmp_path)
     monkeypatch.setattr(loop, "load_loop_prompt_template", lambda: "template text")
     monkeypatch.setattr(loop, "load_routing_table", lambda: None)
@@ -1259,8 +1255,6 @@ def test_build_loop_context_assembles_prompts_and_shared_budgets(
     assert context.control_issue_number == 100
     assert context.prompt_template == "template text"
     assert context.prompt_directory.parent == tmp_path / ".loop" / "sessions"
-    assert context.maximum_session_turns == DEFAULT_MAXIMUM_SESSION_TURNS + 1
-    assert context.session_time_limit_seconds == DEFAULT_SESSION_TIME_LIMIT_SECONDS + 1
     assert context.heartbeat_seconds == DEFAULT_SESSION_HEARTBEAT_SECONDS + 1
 
 

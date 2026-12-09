@@ -311,15 +311,47 @@ def test_prompts_carry_the_turn_budget_bound_to_the_constant() -> None:
         assert "Reserve your final turn for the answer itself" in prompt_text
 
 
-def test_default_session_time_limit_clears_a_large_model_walk() -> None:
-    """The default wall-clock budget stays wide enough for a large model.
+def test_the_reviewer_command_keeps_the_turn_bound_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The reasoning-turn bound survives; the wall clock is gone (issue #185).
 
-    A mistral-large session died on the old 600 s default mid-walk (the
-    review of PR #44, 2026-12-02), wasting the whole run: lowering the
-    default must be a visible decision that changes this anchor too
-    (issue #54).
+    A mistral-large session died mid-walk on a 600 s wall clock (the
+    review of PR #44, 2026-12-02): the fix back then was a wider
+    default, the fix now is no wall clock at all - the reasoning-turn
+    bound alone decides when the session stops answering.
     """
-    assert session.DEFAULT_SESSION_TIME_LIMIT_SECONDS == 1800
+    bundle_path = tmp_path / "bundle.md"
+    bundle_path.write_text("the bundle", encoding="utf-8")
+    commands: list[Sequence[str]] = []
+
+    def fake_run(
+        command: Sequence[str],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        capture_output: bool,
+        text: bool,
+        check: bool,
+    ) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout='[{"role": "assistant", "content": "{\\"findings\\": []}"}]',
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    session.run_headless_session(
+        model_name="",
+        bundle_path=bundle_path,
+        system_prompt_text="system prompt",
+        prompt_text="prompt",
+        session_directory=tmp_path / "pr-1" / "commit-01",
+    )
+    assert "--max-turns" in commands[0]
+    assert "--time-limit" not in commands[0]
 
 
 def test_run_headless_session_keeps_its_scratch_inside_the_workdir(

@@ -63,8 +63,6 @@ def test_session_command_uses_text_output_and_an_export_directory() -> None:
     command = build_session_command(
         prompt_path=Path("session-1.md"),
         export_directory=Path("session-1-export"),
-        maximum_session_turns=100,
-        session_time_limit_seconds=3600,
     )
     assert SESSION_OUTPUT_FORMAT == "text"
     output_index = command.index("--output")
@@ -79,11 +77,19 @@ def test_session_command_trusts_the_project() -> None:
     command = build_session_command(
         prompt_path=Path("session-1.md"),
         export_directory=Path("exports"),
-        maximum_session_turns=100,
-        session_time_limit_seconds=3600,
     )
     assert SESSION_TRUST_FLAG == "--trust"
     assert SESSION_TRUST_FLAG in command
+
+
+def test_the_session_command_carries_no_limit_flags() -> None:
+    """No turn count, no wall clock: a session runs to its natural end."""
+    command = build_session_command(
+        prompt_path=Path("session-1.md"),
+        export_directory=Path("session-1-export"),
+    )
+    assert "--max-turns" not in command
+    assert "--time-limit" not in command
 
 
 def test_resolve_export_directory_sits_beside_the_prompt() -> None:
@@ -225,9 +231,9 @@ def test_the_heartbeat_beats_on_stdout_and_in_the_trace(
 ) -> None:
     """A live heartbeat line reaches the terminal and the verbose trace."""
     journal = SessionJournal(log_file=tmp_path / "loop.log")
-    journal.beat(line="item 7: still running, 60s elapsed (budget 600s)", text="item 7: beat")
+    journal.beat(line="item 7: still running, 60s elapsed", text="item 7: beat")
     captured = capsys.readouterr()
-    assert captured.out == "item 7: still running, 60s elapsed (budget 600s)\n"
+    assert captured.out == "item 7: still running, 60s elapsed\n"
     assert journal.summary_lines == []
     assert "item 7: beat" in (tmp_path / "loop.log").read_text(encoding="utf-8")
 
@@ -310,8 +316,6 @@ def test_session_command_carries_the_deep_trace_output_format() -> None:
     command = build_session_command(
         prompt_path=Path("session-1.md"),
         export_directory=Path("session-1-export"),
-        maximum_session_turns=100,
-        session_time_limit_seconds=3600,
         output_format=SESSION_VERBOSE_OUTPUT_FORMAT,
     )
     assert SESSION_VERBOSE_OUTPUT_FORMAT == "json"
@@ -435,8 +439,6 @@ def test_verbose_session_traces_prompt_output_and_export(
     journal = SessionJournal(log_file=tmp_path / "trace.log")
     exit_code, _elapsed, export_payload = sessions.run_developer_session(
         prompt_path=prompt_path,
-        maximum_session_turns=10,
-        session_time_limit_seconds=60,
         session_label="issue 7",
         journal=journal,
         heartbeat_seconds=0,
@@ -473,8 +475,6 @@ def test_default_session_keeps_the_ordinary_trace(
     journal = SessionJournal(log_file=tmp_path / "trace.log")
     exit_code, _elapsed, export_payload = sessions.run_developer_session(
         prompt_path=prompt_path,
-        maximum_session_turns=10,
-        session_time_limit_seconds=60,
         session_label="issue 7",
         journal=journal,
         heartbeat_seconds=0,
