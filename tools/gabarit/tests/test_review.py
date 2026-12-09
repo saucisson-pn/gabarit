@@ -1,5 +1,6 @@
 """Tests for the review bundle gabarit/review.py (ADR-0008 H1)."""
 
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -647,3 +648,64 @@ def test_render_review_comment_annotates_superseded_findings() -> None:
     assert "Superseded at head: Resolved at head. Original: An oversized commit." in comment
     assert "1 finding(s) superseded at head." in comment
     assert "**BLOCKING** 0" in comment
+
+
+def test_render_bundle_carries_the_gate_record_between_goal_and_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The gate record renders between the goal and the commit when present."""
+    rules_path = _write_component(tmp_path, name="rules.md", content="RULES")
+    engineering_path = _write_component(
+        tmp_path, name="engineering-rules.md", content="ENGINEERING"
+    )
+    monkeypatch.setattr(review, "RULES_DOCUMENT_PATH", rules_path)
+    monkeypatch.setattr(review, "ENGINEERING_RULES_DOCUMENT_PATH", engineering_path)
+    bundle = review.render_bundle(
+        diff_text="DIFF",
+        description_text="SPECIFICATION",
+        decisions=[],
+        commit_section="COMMIT",
+        gate_record_text="RECORD",
+    )
+    assert bundle == "\n\n---\n\n".join(
+        [
+            "## RULES AND CHECKLIST\n\nRULES",
+            "## ENGINEERING RULES AND CHECKLIST\n\nENGINEERING",
+            "## PULL REQUEST GOAL\n\nSPECIFICATION",
+            "## GATE RECORD\n\nRECORD",
+            "## COMMIT UNDER REVIEW\n\nCOMMIT",
+            "## DIFF UNDER REVIEW\n\nDIFF",
+        ]
+    )
+
+
+def test_the_gate_record_enters_only_when_it_attests_the_head(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stale, broken or missing record stays out of the bundle."""
+    record_path = tmp_path / "last-run.json"
+    monkeypatch.setattr(review, "GATE_RECORD_PATH", record_path)
+    record = {
+        "tier": "full",
+        "head": "abc123",
+        "gates": [
+            {
+                "gate_id": "english-only",
+                "tier": "fast",
+                "flavor": "agnostic",
+                "status": "green",
+                "duration_seconds": 0.2,
+                "detail": "",
+            }
+        ],
+    }
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    gate_record_text = review.read_gate_record_for_head(head_sha="abc123")
+    assert gate_record_text is not None
+    assert "Local machine gate run (tier full), attesting this head:" in gate_record_text
+    assert "- english-only [green] tier fast" in gate_record_text
+    assert review.read_gate_record_for_head(head_sha="stale") is None
+    record_path.write_text("{broken", encoding="utf-8")
+    assert review.read_gate_record_for_head(head_sha="abc123") is None
+    record_path.unlink()
+    assert review.read_gate_record_for_head(head_sha="abc123") is None

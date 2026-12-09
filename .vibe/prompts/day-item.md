@@ -66,8 +66,12 @@ contract exactly:
    resume it - never open a second pull request for the same branch.
 2. Implement with tests the runner collects, as commits one idea
    each: every commit message explains what the commit does.
-3. Every commit green (`make probe-merge` passes), full `make check`
-   green on the final state.
+3. Every commit green (`make probe-merge` passes), the fast tier of
+   the local machine gate green before every push
+   (`make check-fast`, issue #191), full `make check` green on the
+   final state - and every gate the runner reports `unavailable` is
+   named with its reason in the worklog card: a waiver the review
+   judges, never silence.
 4. Open the pull request via
    `gh pr create --base daily --title "..." --body-file ...` FIRST -
    the card needs its number: the pull request number does not exist

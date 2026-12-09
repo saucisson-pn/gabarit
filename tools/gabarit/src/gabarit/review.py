@@ -12,8 +12,10 @@ request goal, that commit's own message, and that commit's diff - and
 runs one isolated reviewer session over it (the session machinery
 lives in ``gabarit/session.py``): the commit message states what the
 commit does, and the reviewer judges the diff against that stated
-intent. Nothing else enters the prompt: context isolation is
-enforced by construction, not by prompt discipline.
+intent. Nothing else enters the prompt - apart from the local
+machine gate's run record when it attests the head under review
+(issue #191): context isolation is enforced by construction,
+not by prompt discipline.
 
 Before the per-commit sessions run, the driver verifies the pull
 request goal's own mechanical claims: every backticked path-like
@@ -118,6 +120,7 @@ if TYPE_CHECKING:
 REVIEW_DIRECTORY = REPOSITORY_ROOT / ".review"
 RULES_DOCUMENT_PATH = REPOSITORY_ROOT / "docs/rules.md"
 ENGINEERING_RULES_DOCUMENT_PATH = REPOSITORY_ROOT / "docs/engineering-rules.md"
+GATE_RECORD_PATH = REPOSITORY_ROOT / ".gates" / "last-run.json"
 DECISIONS_DIRECTORY_PATH = REPOSITORY_ROOT / "docs/decisions"
 SECTION_SEPARATOR = "\n\n---\n\n"
 NO_DESCRIPTION_TEXT = "No pull request description was provided."
@@ -222,6 +225,7 @@ def render_bundle(
     decisions: Sequence[tuple[str, str]],
     commit_section: str | None = None,
     commit_section_title: str = "COMMIT UNDER REVIEW",
+    gate_record_text: str | None = None,
 ) -> str:
     """Assemble the bundle sections in a fixed, deterministic order."""
     sections: list[str] = []
@@ -233,6 +237,8 @@ def render_bundle(
     for decision_title, decision_content in decisions:
         sections.append(f"## DECISION - {decision_title}\n\n{decision_content}")
     sections.append(f"## PULL REQUEST GOAL\n\n{description_text}")
+    if gate_record_text is not None:
+        sections.append("## GATE RECORD\n\n" + gate_record_text)
     if commit_section is not None:
         sections.append(f"## {commit_section_title}\n\n{commit_section}")
     sections.append(f"## DIFF UNDER REVIEW\n\n{diff_text}")
@@ -486,6 +492,7 @@ def build_commit_bundle(
     commit_message_text: str,
     commit_diff_text: str,
     decisions: Sequence[tuple[str, str]],
+    gate_record_text: str | None = None,
 ) -> str:
     """Build one commit's bundle: the PR goal, the commit's message, its diff."""
     commit_section = f"Commit {commit_sha}\n\n{commit_message_text}"
@@ -494,6 +501,52 @@ def build_commit_bundle(
         description_text=goal_text,
         decisions=decisions,
         commit_section=commit_section,
+        gate_record_text=gate_record_text,
+    )
+
+
+def read_gate_record_for_head(*, head_sha: str) -> str | None:
+    """The local machine gate's run record when it attests this head (issue #191).
+
+    A record that attests another head is not testimony for this
+    one: it stays out of the bundle, like every unreadable record.
+    """
+    try:
+        record_text = GATE_RECORD_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        record: object = json.loads(record_text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(record, dict):
+        return None
+    head: object = record.get("head")
+    if not isinstance(head, str) or head != head_sha:
+        return None
+    entries: object = record.get("gates")
+    if not isinstance(entries, list):
+        return None
+    lines: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        gate_id: object = entry.get("gate_id")
+        tier: object = entry.get("tier")
+        status: object = entry.get("status")
+        if not (isinstance(gate_id, str) and isinstance(tier, str) and isinstance(status, str)):
+            continue
+        line = f"- {gate_id} [{status}] tier {tier}"
+        detail: object = entry.get("detail")
+        if isinstance(detail, str) and detail:
+            line += f" - {detail}"
+        lines.append(line)
+    if not lines:
+        return None
+    tier_entry: object = record.get("tier")
+    tier_text = tier_entry if isinstance(tier_entry, str) else "unknown"
+    return "\n".join(
+        [f"Local machine gate run (tier {tier_text}), attesting this head:", *lines]
     )
 
 
@@ -1380,6 +1433,7 @@ def run_commit_walk(
             commit_message_text=commit_message_text,
             commit_diff_text=commit_diff(commit_sha=commit_sha),
             decisions=decisions,
+            gate_record_text=read_gate_record_for_head(head_sha=commit_sha),
         )
         bundle_path = REVIEW_DIRECTORY / f"commit-{commit_index:02d}.md"
         REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
