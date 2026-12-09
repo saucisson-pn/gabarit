@@ -56,7 +56,7 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 | [0005](adr-0005-branch-model-and-worklog.md) | Branch model main/daily/work; criteria-checked merge and body-update paths, branches never diverge; per-record worklog |
 | [0006](adr-0006-agent-protocol.md) | Two-agent protocol with isolated per-commit local review, budgets, GitHub-only contact channel (amended 2026-12-09), runtime permissions, active CI wait |
 | [0007](adr-0007-unattended-loop.md) | The unified unattended loop: one fresh headless session per item, control-issue directives, the pipeline on every reference, claims first, recovery, anti-spin (amended 2026-12-09) |
-| [0008](adr-0008-agent-era-engineering-rules.md) | Agent-era engineering rules: token economics, typing/abstraction and test doctrine, durable-data doctrine, review allocation, night-acceptance loop |
+| [0008](adr-0008-agent-era-engineering-rules.md) | Agent-era engineering rules: token economics, typing/abstraction and test doctrine, durable-data doctrine, review allocation, the unattended loop (amended 2026-12-09) |
 | [0009](adr-0009-no-releases.md) | No release machinery: builds are commit SHAs, external milestones are plain git tags (superseded by 0018 on the template clause) |
 | [0010](adr-0010-platform-freeze-and-pin.md) | Platform registry, shared-domain freeze and the pin-sync auto-merge class |
 | [0011](adr-0011-adr-admission-and-draft-week.md) | ADR admission test and the seven-day draft window with reviewer usage verdict |
