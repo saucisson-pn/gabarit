@@ -51,6 +51,12 @@ runtime permission profile allowlists precisely because they are code.
   it), and the Python chain here is uv, Ruff, mypy, pytest,
   import-linter, with hatchling building the `saucisson-gabarit`
   member alone (ADR-0018).
+- Amendment (owner directive of 2026-12-09, chat, issue #183; recorded
+  by the second residue sweep, issue #189): the third driver is the
+  unified unattended loop of ADR-0007 - the "night loop" name died
+  with the convergence - and the drivers' invocation is the `gabarit`
+  CLI (ADR-0018); `python -m scripts` and the `scripts/` package are
+  retired names.
 
 ## Consequences
 

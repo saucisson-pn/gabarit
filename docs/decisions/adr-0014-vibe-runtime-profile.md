@@ -44,6 +44,11 @@ needs both prices (to be meaningful) and aliases (to be portable).
   their exact TOML shape must be confirmed against the CLI configuration
   reference on the machine first; they land as a follow-up change, not as
   a guess in this one.
+- Amendment (2026-12-09, second residue sweep, issues #183 and #185):
+  the loop runs unattended overnight and over the day (ADR-0007), so
+  the organization's budget is consumed by the loop's sessions, not
+  only "every night"; and the price refresh duty belongs to the
+  end-of-day audit - the audit's name follows the protocol's step 4.
 
 ## Consequences
 
