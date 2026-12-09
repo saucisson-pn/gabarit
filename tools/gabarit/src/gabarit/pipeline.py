@@ -351,8 +351,6 @@ def process_pull_request(
                 pr_number=pr_number,
                 cycle_index=cycle_index + 1,
                 journal=journal,
-                maximum_session_turns=maximum_session_turns,
-                session_time_limit_seconds=session_time_limit_seconds,
                 heartbeat_seconds=heartbeat_seconds,
                 template_path=template_path,
             )
