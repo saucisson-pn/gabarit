@@ -380,8 +380,9 @@ composition pass.
 
 The reviewer re-reviews after fixes until the walk is clean: the work
 budgets are gone (owner directive of 2026-12-09, chat, issue #183) -
-no attempt count, no cycle cap, convergence. In the incremental mode (ADR-0021) the fix is judged where the
-finding lives: the faulted commit is amended and its descendants
+no attempt count, no cycle cap, convergence. In the
+incremental mode (ADR-0021) the fix is judged where the finding
+lives: the faulted commit is amended and its descendants
 rebased - an additive fix commit leaves the slot faulted, and the walk
 stops at the same commit again. `REVIEWER_MODEL` selects the reviewing
 session's model - point it at a **different model family** than the
