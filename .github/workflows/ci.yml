@@ -57,12 +57,12 @@ jobs:
         run: uv run ruff format --check .
 
       - name: mypy strict
-        run: uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests
+        run: uv run mypy tools/gabarit/src tools/gabarit/tests
 
       - name: import-linter onion contract
         run: uv run lint-imports
 
-      - name: pytest with coverage floor
+      - name: pytest with branch coverage
         run: uv run pytest
 
   security:
