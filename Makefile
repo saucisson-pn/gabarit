@@ -10,7 +10,7 @@ PARENT ?= ..
 
 .DEFAULT_GOAL := help
 .PHONY: help install lint format typecheck imports test check security build \
-        english-only adr-sequence audit-cards labels day-start smoke-test mutate notify review review-commit merge-pr \
+        english-only adr-sequence audit-cards labels day-start smoke-test mutate notify review review-commit pipeline merge-pr \
         sync-main verify-protection probe-merge night day day-pool night-pool clean
 
 help: ## List available targets with their description.
@@ -75,6 +75,9 @@ review: ## Run the per-commit review of pull request PR=N (ADR-0006).
 
 review-commit: ## Post the birth verdict of the local HEAD commit on pull request PR=N (ADR-0026).
 	$(GABARIT) review-commit --pr-number $(PR)
+
+pipeline: ## Run pull request PR=N to landed: review, rework on findings, merge (ADR-0025).
+	$(GABARIT) pipeline --pr-number $(PR)
 
 merge-pr: ## Merge pull request PR=N into daily after review and CI (ADR-0005).
 	$(GABARIT) merge-pr --pr-number $(PR)
