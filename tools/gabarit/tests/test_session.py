@@ -7,8 +7,6 @@ import pytest
 
 from gabarit import session
 from gabarit.session import (
-    UNKNOWN_SEVERITY_NOTE,
-    FindingSeverity,
     ReviewFinding,
     ReviewProtocolError,
     Supersession,
@@ -53,40 +51,49 @@ def test_parse_finding_valid() -> None:
     """A well-formed finding narrows to a typed ReviewFinding."""
     finding = session.parse_finding(
         finding_container={
-            "severity": "TO-FIX",
             "file": "a.py",
             "line": 7,
             "rule": "r",
             "evidence": "e",
         }
     )
-    assert finding.severity is FindingSeverity.TO_FIX
     assert finding.file == "a.py"
     assert finding.line == 7
     assert finding.rule == "r"
     assert finding.evidence == "e"
 
 
-def test_parse_finding_unknown_severity_fails_closed() -> None:
-    """An unreadable severity is BLOCKING, with the raw value as the rule."""
+def test_parse_finding_ignores_a_severity_field() -> None:
+    """An answer still carrying severity parses; the extra key is ignored (ADR-0026)."""
     finding = session.parse_finding(
         finding_container={
-            "severity": "SEVERE-BEYOND",
+            "severity": "BLOCKING",
             "file": "a.py",
             "line": 7,
             "rule": "r",
             "evidence": "e",
         }
     )
-    assert finding.severity is FindingSeverity.BLOCKING
-    assert finding.rule == "SEVERE-BEYOND"
-    assert finding.evidence == UNKNOWN_SEVERITY_NOTE
+    assert finding.rule == "r"
+
+
+def test_parse_finding_accepts_a_blank_rule() -> None:
+    """A blank rule parses; the driver-side closure owns its refusal (ADR-0026)."""
+    finding = session.parse_finding(
+        finding_container={
+            "file": "a.py",
+            "line": 7,
+            "rule": "   ",
+            "evidence": "e",
+        }
+    )
+    assert finding.rule == "   "
 
 
 def test_parse_finding_refuses_a_missing_field() -> None:
     """A finding without a field is a protocol error."""
     with pytest.raises(ReviewProtocolError):
-        session.parse_finding(finding_container={"severity": "TO-FIX"})
+        session.parse_finding(finding_container={"file": "a.py"})
 
 
 def test_parse_finding_refuses_a_non_integer_line() -> None:
@@ -94,7 +101,6 @@ def test_parse_finding_refuses_a_non_integer_line() -> None:
     with pytest.raises(ReviewProtocolError):
         session.parse_finding(
             finding_container={
-                "severity": "TO-FIX",
                 "file": "a.py",
                 "line": "7",
                 "rule": "r",
@@ -126,47 +132,33 @@ def test_parse_report_returns_the_validated_findings() -> None:
     findings = session.parse_report(
         answer_text=(
             '{"findings": ['
-            '{"severity": "BLOCKING", "file": "a.py", "line": 7, "rule": "r", "evidence": "e"},'
-            '{"severity": "SUGGESTION", "file": "b.py", "line": 9, "rule": "s", "evidence": "f"}'
+            '{"file": "a.py", "line": 7, "rule": "r", "evidence": "e"},'
+            '{"file": "b.py", "line": 9, "rule": "s", "evidence": "f"}'
             "]}"
         )
     )
     assert len(findings) == 2
-    assert findings[0].severity is FindingSeverity.BLOCKING
-    assert findings[1].severity is FindingSeverity.SUGGESTION
+    assert findings[0].file == "a.py"
+    assert findings[1].rule == "s"
 
 
-def test_count_by_severity_recomputes_locally() -> None:
-    """The counts are recomputed from the findings, never trusted."""
-    findings = [
-        ReviewFinding(
-            severity=FindingSeverity.BLOCKING,
-            file="a.py",
-            line=1,
-            rule="r1",
-            evidence="e1",
-        ),
-        ReviewFinding(
-            severity=FindingSeverity.TO_FIX,
-            file="a.py",
-            line=2,
-            rule="r2",
-            evidence="e2",
-        ),
-        ReviewFinding(
-            severity=FindingSeverity.TO_FIX,
-            file="a.py",
-            line=3,
-            rule="r3",
-            evidence="e3",
-        ),
-    ]
-    counts = session.count_by_severity(findings=findings)
-    assert counts == {
-        FindingSeverity.BLOCKING: 1,
-        FindingSeverity.TO_FIX: 2,
-        FindingSeverity.SUGGESTION: 0,
-    }
+def test_count_standing_findings_recomputes_locally() -> None:
+    """The standing count is recomputed from the findings, never trusted."""
+    standing = ReviewFinding(
+        file="a.py",
+        line=1,
+        rule="r1",
+        evidence="e1",
+    )
+    superseded = ReviewFinding(
+        file="a.py",
+        line=2,
+        rule="r2",
+        evidence="e2",
+        superseded_evidence="dissolved at head",
+    )
+    assert session.count_standing_findings(findings=[standing, superseded]) == 1
+    assert session.count_standing_findings(findings=[]) == 0
 
 
 def test_extract_answer_text_returns_the_last_assistant_message() -> None:
@@ -198,9 +190,8 @@ def test_extract_answer_text_refuses_output_without_answer() -> None:
 
 def test_render_commit_section_zero_findings() -> None:
     """Zero findings render as the explicit empty report."""
-    counts = session.count_by_severity(findings=[])
     section = session.render_commit_section(
-        commit_label="Commit abc123: lift the gate", findings=[], counts=counts
+        commit_label="Commit abc123: lift the gate", findings=[]
     )
     assert section.startswith("### Commit abc123: lift the gate")
     assert "Zero findings." in section
@@ -210,16 +201,14 @@ def test_render_commit_section_escapes_table_cells() -> None:
     """Pipes and newlines in evidence and rule never break the table."""
     findings = [
         ReviewFinding(
-            severity=FindingSeverity.TO_FIX,
             file="a.py",
             line=7,
             rule="r1\nr2",
             evidence="a|b\nc",
         )
     ]
-    counts = session.count_by_severity(findings=findings)
     section = session.render_commit_section(
-        commit_label="Commit abc123: one idea", findings=findings, counts=counts
+        commit_label="Commit abc123: one idea", findings=findings
     )
     assert "a\\|b c" in section
     assert "r1 r2" in section
@@ -263,14 +252,14 @@ def test_evaluate_composition_answer_returns_findings_and_supersessions() -> Non
     """A valid composition answer parses into typed findings and supersessions."""
     findings, supersessions = session.evaluate_composition_answer(
         answer_text=(
-            '```json\n{"findings": [{"severity": "TO-FIX", "file": "a.py",'
+            '```json\n{"findings": [{"file": "a.py",'
             ' "line": 7, "rule": "r", "evidence": "e"}], "supersessions":'
             ' [{"commit": "' + "b" * 40 + '", "finding_index": 0,'
             ' "evidence": "dissolved at head"}]}\n```'
         )
     )
     assert len(findings) == 1
-    assert findings[0].severity is FindingSeverity.TO_FIX
+    assert findings[0].rule == "r"
     assert len(supersessions) == 1
     assert supersessions[0].commit == "b" * 40
     assert supersessions[0].evidence == "dissolved at head"
@@ -282,46 +271,18 @@ def test_evaluate_composition_answer_requires_a_supersessions_list() -> None:
         session.evaluate_composition_answer(answer_text='{"findings": []}')
 
 
-def test_evaluate_composition_answer_fails_closed_on_an_unknown_severity() -> None:
-    """An unknown severity in a composition finding is BLOCKING, never a pass."""
-    findings, supersessions = session.evaluate_composition_answer(
-        answer_text=(
-            '{"findings": [{"severity": "SEVERE-BEYOND", "file": "a.py",'
-            ' "line": 7, "rule": "r", "evidence": "e"}], "supersessions": []}'
-        )
-    )
-    assert findings[0].severity is FindingSeverity.BLOCKING
-    assert findings[0].evidence == UNKNOWN_SEVERITY_NOTE
-    assert supersessions == []
-
-
-def test_count_standing_by_severity_excludes_superseded_findings() -> None:
-    """A superseded finding stays on the record but stops counting."""
-    standing = ReviewFinding(
-        severity=FindingSeverity.BLOCKING,
-        file="a.py",
-        line=1,
-        rule="r1",
-        evidence="e1",
-    )
-    superseded = ReviewFinding(
-        severity=FindingSeverity.BLOCKING,
-        file="a.py",
-        line=2,
-        rule="r2",
-        evidence="e2",
-        superseded_evidence="dissolved at head",
-    )
-    counts = session.count_standing_by_severity(findings=[standing, superseded])
-    assert counts[FindingSeverity.BLOCKING] == 1
-    assert session.count_by_severity(findings=[standing, superseded])[FindingSeverity.BLOCKING] == 2
+def test_the_session_prompts_state_the_finding_contract() -> None:
+    """Both role contracts carry the one-level finding contract (ADR-0026)."""
+    for prompt_text in (session.SYSTEM_PROMPT_TEXT, session.COMPOSITION_SYSTEM_PROMPT_TEXT):
+        assert "a finding is an error" in prompt_text
+        assert "severity" not in prompt_text
+        assert "must cite a rule" in prompt_text
 
 
 def test_render_commit_section_lists_superseded_findings_with_their_evidence() -> None:
     """A superseded finding renders with its head evidence and never counts."""
     findings = [
         ReviewFinding(
-            severity=FindingSeverity.BLOCKING,
             file="a.py",
             line=2,
             rule="r2",
@@ -329,11 +290,10 @@ def test_render_commit_section_lists_superseded_findings_with_their_evidence() -
             superseded_evidence="commit c rewrites the design at head",
         )
     ]
-    counts = session.count_standing_by_severity(findings=findings)
     section = session.render_commit_section(
-        commit_label="Commit abc123: one idea", findings=findings, counts=counts
+        commit_label="Commit abc123: one idea", findings=findings
     )
-    assert "**BLOCKING**: 0" in section
+    assert "**Findings**: 0" in section
     assert "1 finding(s) superseded at head" in section
     assert "Superseded at head: commit c rewrites the design at head" in section
     assert "Original: the recorded design" in section

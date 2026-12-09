@@ -8,7 +8,8 @@ exists, carries its own binding to THIS pull request and its CURRENT
 head - a binding written with the counts, at aggregation time
 (issue #41) - is POSTED on the pull request and covers the current
 head (a merge on local files alone is never an option), contains
-zero BLOCKING findings, the pull request is open and mergeable, and
+zero findings (ADR-0026: a finding is an error), the pull request
+is open and mergeable, and
 every check run on its head has concluded "success". Then it lands
 the branch by ONE fast-forward push of the reviewed head onto
 ``daily`` (ADR-0016): the branch's own one-idea commits land with
@@ -153,7 +154,7 @@ def check_report_binding(
     """Verify the binding the report carries inside itself (issue #41).
 
     The binding lives in ``review-report.json``, written in the same
-    payload as the blocking counts, at aggregation time: it exists
+    payload as the finding count, at aggregation time: it exists
     exactly when the verdict does, and a review run that dies
     mid-loop can never leave a fresh binding beside a stale report.
     A report without a binding predates this fix; a report with
@@ -355,13 +356,13 @@ def evaluate_merge_criteria(  # noqa: PLR0911 - one return per codified criterio
             f", not `{BASE_BRANCH_NAME}` - agent tooling merges into"
             " `daily` only (A1: no agent ever merges `main`)"
         )
-    blocking_count = report.get("blocking_count")
-    if blocking_count is None:
-        return False, "the review report has no blocking_count - rerun the review"
-    if blocking_count != 0:
+    finding_count = report.get("finding_count")
+    if finding_count is None:
+        return False, "the review report has no finding_count - rerun the review"
+    if finding_count != 0:
         return False, (
-            f"the review report still has {blocking_count} BLOCKING"
-            " findings - iterate until the review is clean"
+            f"the review report still has {finding_count} finding(s)"
+            " - iterate until the review is clean (ADR-0026)"
         )
     if pull_request.get("state") != "open":
         return False, "the pull request is not open"
