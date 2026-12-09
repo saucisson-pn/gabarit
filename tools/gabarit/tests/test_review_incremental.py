@@ -7,6 +7,8 @@ byte-for-byte the previous behavior - tested here only at the seam
 where the two modes meet.
 """
 
+import argparse
+import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
@@ -369,13 +371,17 @@ def test_handle_stopped_walk_names_the_full_walk_in_the_comment(
 
 
 def test_render_fix_cycle_cap_comment_demands_a_strategy_change() -> None:
-    """The cap comment names the strategy change and quotes the findings."""
+    """The cap comment names the slot, the cycle, the strategy change."""
     comment = review.render_fix_cycle_cap_comment(
         pull_request_number=PULL_REQUEST_NUMBER,
         commit_review=_faulty_review("2" * 40),
+        commit_position=1,
+        fix_cycle=4,
         maximum_fix_cycles=3,
     )
     assert "after 3 fix cycles" in comment
+    assert "commit slot 2" in comment
+    assert "(fix cycle 4)" in comment
     assert "Rewrite the commit differently" in comment
     assert "needs-human" not in comment
     assert "A trailing blank line." in comment
@@ -601,6 +607,133 @@ def test_the_fix_cycle_cap_fails_closed_on_an_invalid_value(
     assert excinfo.value.code == EXIT_CODE_PROTOCOL_FAILURE
 
 
+def test_the_registry_round_trips_progress_and_cap_comments() -> None:
+    """The driver parses back exactly what it renders: its own registry."""
+    faulty = _faulty_review("2" * 40)
+    comments: list[dict[str, object]] = [
+        {"body": "## Reviewer agent report\n\nNot a stop comment."},
+        {
+            "body": review.render_progress_comment(
+                pull_request_number=PULL_REQUEST_NUMBER,
+                commit_review=faulty,
+                commit_position=2,
+                total_commits=5,
+                fix_cycle=1,
+                maximum_fix_cycles=3,
+            )
+        },
+        {
+            "body": review.render_fix_cycle_cap_comment(
+                pull_request_number=PULL_REQUEST_NUMBER,
+                commit_review=faulty,
+                commit_position=2,
+                fix_cycle=4,
+                maximum_fix_cycles=3,
+            )
+        },
+    ]
+    records = review.extract_slot_reviews(comments=comments, slot_position=2)
+    assert [record.fix_cycle for record in records] == [1, 4]
+    for record in records:
+        assert record.short_sha == faulty.sha[: review.SHORT_SHA_LENGTH]
+        assert len(record.findings) == 1
+        assert record.findings[0].file == "gabarit/review.py"
+        assert record.findings[0].line == 10
+        assert record.findings[0].rule == "D7"
+        assert record.findings[0].evidence == "A trailing blank line."
+    assert review.extract_slot_reviews(comments=comments, slot_position=0) == []
+    assert review.extract_slot_reviews(comments=[], slot_position=2) == []
+
+
+def test_the_registry_unescapes_pipe_cells() -> None:
+    """A rendered pipe in a cell parses back as the pipe it escapes."""
+    commit_review = review.CommitReview(
+        sha="2" * 40,
+        subject="feat: one idea",
+        findings=[
+            session.ReviewFinding(
+                file="gabarit/review.py",
+                line=10,
+                rule="D7",
+                evidence="a | b.",
+            )
+        ],
+    )
+    comment: dict[str, object] = {
+        "body": review.render_progress_comment(
+            pull_request_number=PULL_REQUEST_NUMBER,
+            commit_review=commit_review,
+            commit_position=0,
+            total_commits=1,
+            fix_cycle=1,
+            maximum_fix_cycles=3,
+        )
+    }
+    records = review.extract_slot_reviews(comments=[comment], slot_position=0)
+    assert len(records) == 1
+    assert records[0].findings[0].evidence == "a | b."
+
+
+def test_render_slot_memory_freezes_the_records_verbatim() -> None:
+    """The memory section quotes the records and instructs the reviewer."""
+    faulty = _faulty_review("2" * 40)
+    record = review.parse_slot_stop_comment(
+        comment_body=review.render_progress_comment(
+            pull_request_number=PULL_REQUEST_NUMBER,
+            commit_review=faulty,
+            commit_position=0,
+            total_commits=1,
+            fix_cycle=1,
+            maximum_fix_cycles=3,
+        ),
+        slot_position=0,
+    )
+    assert record is not None
+    memory = review.render_slot_memory(slot_records=[record])
+    assert memory is not None
+    assert f"## {review.MEMORY_SECTION_TITLE}" in memory
+    assert "Fix cycle 1" in memory
+    assert "- `gabarit/review.py:10` - `D7` - A trailing blank line." in memory
+    assert "Judge the current attempt on the diff under review" in memory
+    assert review.render_slot_memory(slot_records=[]) is None
+
+
+def test_the_walk_feeds_the_slot_memory_into_the_bundle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A slot with registry history reviews with its memory in the bundle."""
+    _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    bundles: list[str] = []
+
+    def capture_session(*, model_name: str, bundle_path: Path, session_directory: Path) -> str:
+        bundles.append(bundle_path.read_text(encoding="utf-8"))
+        return "answer-01"
+
+    monkeypatch.setattr(session, "run_reviewer_session", capture_session)
+    stop_comment: dict[str, object] = {
+        "body": review.render_progress_comment(
+            pull_request_number=PULL_REQUEST_NUMBER,
+            commit_review=_faulty_review("9" * 40),
+            commit_position=0,
+            total_commits=1,
+            fix_cycle=1,
+            maximum_fix_cycles=3,
+        )
+    }
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=["1" * 40],
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+        registry_comments=[stop_comment],
+    )
+    assert outcome.stopped_index is None
+    assert len(bundles) == 1
+    assert f"## {review.MEMORY_SECTION_TITLE}" in bundles[0]
+    assert "Fix cycle 1" in bundles[0]
+
+
 def test_the_walk_refuses_a_finding_that_cites_no_rule(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -628,3 +761,136 @@ def test_the_walk_refuses_a_finding_that_cites_no_rule(
     assert outcome.stopped_index is None
     assert all(not entry.findings for entry in outcome.commit_reviews)
     assert len(outcome.refused_findings) == 2
+
+
+def test_fetch_registry_comments_fails_open_on_a_gh_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A gh failure warns and returns an empty registry - never aborts (issue #167)."""
+
+    def failing_gh(*, arguments: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args=["gh"], returncode=1, stdout="", stderr="boom")
+
+    monkeypatch.setattr(review, "try_gh", failing_gh)
+    registry = review.fetch_registry_comments(
+        repository_slug="saucisson-pn/gabarit", pull_request_number=41
+    )
+    assert registry == []
+    assert "proceeds without slot memory" in capsys.readouterr().err
+
+
+def test_fetch_registry_comments_parses_the_registry_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A JSON list of comment objects loads as-is; junk loads as empty."""
+
+    def ok_gh(*, arguments: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=["gh"], returncode=0, stdout='[{"body": "stop"}]', stderr=""
+        )
+
+    monkeypatch.setattr(review, "try_gh", ok_gh)
+    registry = review.fetch_registry_comments(
+        repository_slug="saucisson-pn/gabarit", pull_request_number=41
+    )
+    assert registry == [{"body": "stop"}]
+
+    def junk_gh(*, arguments: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=["gh"], returncode=0, stdout='{"not": "a list"}', stderr=""
+        )
+
+    monkeypatch.setattr(review, "try_gh", junk_gh)
+    assert (
+        review.fetch_registry_comments(
+            repository_slug="saucisson-pn/gabarit", pull_request_number=41
+        )
+        == []
+    )
+
+
+def test_fetch_registry_comments_fails_open_on_malformed_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Malformed registry JSON warns and returns empty - never aborts (issue #167)."""
+
+    def malformed_gh(*, arguments: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=["gh"], returncode=0, stdout='{"broken": ', stderr=""
+        )
+
+    monkeypatch.setattr(review, "try_gh", malformed_gh)
+    registry = review.fetch_registry_comments(
+        repository_slug="saucisson-pn/gabarit", pull_request_number=41
+    )
+    assert registry == []
+    assert "proceeds without slot memory" in capsys.readouterr().err
+
+
+def test_run_review_fetches_the_registry_only_in_incremental_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The registry fetch is gated on the incremental flag (issue #167)."""
+
+    fetches: list[int] = []
+    head = "a" * 40
+    monkeypatch.setattr(review, "resolve_repository_slug", lambda: "saucisson-pn/gabarit")
+    monkeypatch.setattr(
+        review,
+        "fetch_pull_request",
+        lambda *, repository_slug, pull_request_number: {
+            "head": {"sha": head},
+            "base": {"ref": "daily"},
+            "title": "GOAL",
+            "body": "cites `missing-file.py` so the goal blocks early",
+        },
+    )
+    monkeypatch.setattr(
+        review,
+        "fetch_check_runs",
+        lambda **kw: [{"name": "gate", "status": "completed", "conclusion": "success"}],
+    )
+    monkeypatch.setattr(
+        review,
+        "run_git",
+        lambda *, arguments: (
+            head
+            if arguments[:2] == ["rev-parse", "HEAD"]
+            else ""
+            if arguments[:2] == ["status", "--porcelain"]
+            else "docs/rules.md\n"
+            if arguments[:1] == ["ls-files"]
+            else f"{head}\n"
+            if arguments[:1] == ["rev-list"]
+            else "b" * 40
+        ),
+    )
+    monkeypatch.setattr(review, "REVIEW_DIRECTORY", tmp_path / "review")
+    monkeypatch.setattr(review, "resolve_reviewer_model", lambda **kw: ("large", "core"))
+
+    def _fake_fetch(**kw: object) -> list[object]:
+        fetches.append(1)
+        return []
+
+    monkeypatch.setattr(review, "fetch_registry_comments", _fake_fetch)
+    monkeypatch.setattr(review, "post_comment_body", lambda **kw: None)
+    monkeypatch.setattr(review, "collect_decisions", lambda: [])
+    monkeypatch.setattr(
+        session,
+        "run_reviewer_session",
+        lambda **kw: '{"findings": []}',
+    )
+    monkeypatch.setattr(
+        session,
+        "run_composition_session",
+        lambda **kw: '{"findings": [], "supersessions": []}',
+    )
+    arguments = argparse.Namespace(pr_number=41)
+
+    monkeypatch.setenv(review.INCREMENTAL_REVIEW_VARIABLE, "1")
+    assert review.run_review(arguments=arguments) == EXIT_CODE_CRITERIA_UNMET
+    assert fetches == [1]
+
+    monkeypatch.delenv(review.INCREMENTAL_REVIEW_VARIABLE, raising=False)
+    assert review.run_review(arguments=arguments) == EXIT_CODE_CRITERIA_UNMET
+    assert fetches == [1]

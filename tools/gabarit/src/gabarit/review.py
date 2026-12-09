@@ -50,6 +50,15 @@ human (ADR-0026). The stop comment
 deliberately carries none of the merge gate's parsing lines: the
 aggregated report of the completed walk stays the only gate record.
 
+The reviewer never re-reads the registry raw. Before a slot's session
+the driver reads the pull request's own comment history - the public
+registry - extracts the earlier stop comments that concern this one
+commit slot, and freezes them into a bundle section: the findings of
+every previous fix cycle, verbatim. The next review of a rewritten
+slot sees its own past judgments and the current diff, and nothing
+else (ADR-0026: the registry is the memory, the driver is the
+editor).
+
 Setting ``GABARIT_REBASE_FIRST`` (default off, draft ADR-0022,
 engineering-rules N1) adds one precondition to the same entry: a head
 whose merge-base with the fetched base ref is not that ref's tip is
@@ -135,6 +144,7 @@ COMPOSITION_BUNDLE_FILE_NAME = "composition-bundle.md"
 COMPOSITION_SECTION_TITLE = "COMMIT WALK AND PER-COMMIT FINDINGS"
 COMPOSITION_SECTION_LABEL = "Composition pass over the commit walk (H5)"
 SHORT_SHA_LENGTH = 12
+FINDINGS_TABLE_CELL_COUNT = 3
 EXIT_CODE_FAILURE = EXIT_CODE_CRITERIA_UNMET  # local alias: a bundle component is missing
 EXIT_CODE_PRECONDITIONS_UNMET = 3  # the review never started: not a verdict, not an attempt
 INCREMENTAL_REVIEW_VARIABLE = "GABARIT_INCREMENTAL_REVIEW"
@@ -144,6 +154,8 @@ FIX_CYCLE_CAP_VARIABLE = "GABARIT_FIX_CYCLE_CAP"
 DEFAULT_MAXIMUM_FIX_CYCLES = 3  # per slot, then the human decides (issues #139, #154)
 PROGRESS_COMMENT_HEADER = "## Review driver progress (incremental walk, ADR-0021 draft)"
 PROGRESS_CAP_HEADER = "## Review driver progress - fix-cycle cap reached (ADR-0021 draft)"
+COMMENT_REGISTRY_PAGE_SIZE = 100  # one page of stop comments is a long fix history
+MEMORY_SECTION_TITLE = "PREVIOUS REVIEWS OF THIS SLOT (FROZEN BY THE DRIVER)"
 
 
 @dataclass(frozen=True)
@@ -200,6 +212,21 @@ class ReviewReportContext:
 
 
 @dataclass(frozen=True)
+class SlotReviewRecord:
+    """One earlier stop of a commit slot, frozen from the registry.
+
+    ``fix_cycle`` is the stop's cycle number, ``short_sha`` the
+    slot's commit SHA at the time (the slot is positional; SHAs
+    change with every fix), and ``findings`` the parsed findings,
+    verbatim.
+    """
+
+    fix_cycle: int
+    short_sha: str
+    findings: list[session.ReviewFinding]
+
+
+@dataclass(frozen=True)
 class IncrementalWalkState:
     """One pull request's incremental-walk checkpoint state (issue #139).
 
@@ -240,8 +267,15 @@ def render_bundle(
     decisions: Sequence[tuple[str, str]],
     commit_section: str | None = None,
     commit_section_title: str = "COMMIT UNDER REVIEW",
+    memory_section: str | None = None,
 ) -> str:
-    """Assemble the bundle sections in a fixed, deterministic order."""
+    """Assemble the bundle sections in a fixed, deterministic order.
+
+    The optional memory section - the slot's frozen previous reviews
+    (ADR-0026) - sits between the commit and its diff: the reviewer
+    reads what this slot already went through before judging the
+    current attempt.
+    """
     sections: list[str] = []
     sections.append("## RULES AND CHECKLIST\n\n" + read_text_file(path=RULES_DOCUMENT_PATH))
     sections.append(
@@ -253,6 +287,8 @@ def render_bundle(
     sections.append(f"## PULL REQUEST GOAL\n\n{description_text}")
     if commit_section is not None:
         sections.append(f"## {commit_section_title}\n\n{commit_section}")
+    if memory_section is not None:
+        sections.append(memory_section)
     sections.append(f"## DIFF UNDER REVIEW\n\n{diff_text}")
     return SECTION_SEPARATOR.join(sections)
 
@@ -541,14 +577,21 @@ def build_commit_bundle(
     commit_message_text: str,
     commit_diff_text: str,
     decisions: Sequence[tuple[str, str]],
+    slot_memory_text: str | None = None,
 ) -> str:
-    """Build one commit's bundle: the PR goal, the commit's message, its diff."""
+    """Build one commit's bundle: goal, message, diff, slot memory.
+
+    The slot memory is the frozen extract of this slot's earlier
+    reviews (ADR-0026): present only when the registry holds stop
+    comments for this slot.
+    """
     commit_section = f"Commit {commit_sha}\n\n{commit_message_text}"
     return render_bundle(
         diff_text=commit_diff_text,
         description_text=goal_text,
         decisions=decisions,
         commit_section=commit_section,
+        memory_section=slot_memory_text,
     )
 
 
@@ -1063,6 +1106,8 @@ def render_fix_cycle_cap_comment(
     *,
     pull_request_number: int,
     commit_review: CommitReview,
+    commit_position: int,
+    fix_cycle: int,
     maximum_fix_cycles: int,
 ) -> str:
     """The cap comment: no further session on this slot, the strategy changes.
@@ -1070,7 +1115,9 @@ def render_fix_cycle_cap_comment(
     Corrections were tried up to the cap and the commit still carries
     findings: another amend of the same shape would re-run the same
     attempt. The next act is a different rewrite strategy - never a
-    human (issues #139, #154, ADR-0026).
+    human (issues #139, #154, ADR-0026). The comment names the slot
+    and the cycle so the registry parse can carve it back out of the
+    pull request's memory (ADR-0026).
     """
     return (
         "\n".join(
@@ -1079,7 +1126,8 @@ def render_fix_cycle_cap_comment(
                 "",
                 f"Pull request #{pull_request_number}: commit"
                 f" `{commit_review.sha[:SHORT_SHA_LENGTH]}`"
-                f" ({commit_review.subject}) still carries findings after"
+                f" ({commit_review.subject}), commit slot {commit_position + 1}"
+                f" (fix cycle {fix_cycle}), still carries findings after"
                 f" {maximum_fix_cycles} fix cycles - the per-slot cap"
                 " (issues #139, #154). The incremental walk parks here: no further"
                 " reviewer session runs on this commit slot.",
@@ -1122,6 +1170,166 @@ def post_comment_body(*, pull_request_number: int, comment_text: str) -> None:
             " but the audit trail is incomplete.",
             file=sys.stderr,
         )
+
+
+def fetch_registry_comments(
+    *,
+    repository_slug: str,
+    pull_request_number: int,
+) -> list[dict[str, object]]:
+    """Fetch the pull request's comment registry through ``gh``.
+
+    The registry is the pull request's own comment history - the
+    tamper-evident record the whole loop writes to. The fetch fails
+    open: a warning, an empty registry, and the review proceeds
+    without memory - never without a verdict.
+    """
+    completed_process = try_gh(
+        arguments=[
+            "api",
+            f"repos/{repository_slug}/issues/{pull_request_number}/comments"
+            f"?per_page={COMMENT_REGISTRY_PAGE_SIZE}",
+        ],
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(
+            "Warning: could not fetch the pull request's comment"
+            f" registry ({completed_process.stderr.strip()}); the review"
+            " proceeds without slot memory.",
+            file=sys.stderr,
+        )
+        return []
+    try:
+        payload = json.loads(completed_process.stdout)
+    except json.JSONDecodeError:
+        print(
+            "Warning: the pull request's comment registry did not"
+            " answer JSON; the review proceeds without slot memory.",
+            file=sys.stderr,
+        )
+        return []
+    if not isinstance(payload, list):
+        return []
+    return [entry for entry in payload if isinstance(entry, dict)]
+
+
+def parse_findings_table(*, comment_body: str) -> list[session.ReviewFinding]:
+    """Parse the findings rows out of one rendered comment section."""
+    findings: list[session.ReviewFinding] = []
+    for line in comment_body.splitlines():
+        stripped = line.strip()
+        if not (stripped.startswith("|") and stripped.endswith("|")):
+            continue
+        cells = stripped[1:-1].split(" | ")
+        if len(cells) != FINDINGS_TABLE_CELL_COUNT:
+            continue
+        location, rule, evidence = (cell.strip() for cell in cells)
+        if location == "Location" or set(rule) == {"-"}:
+            continue
+        head, separator, line_number = location.rpartition(":")
+        if not separator or not line_number.isdigit():
+            continue
+        findings.append(
+            session.ReviewFinding(
+                file=head,
+                line=int(line_number),
+                rule=rule.replace("\\|", "|"),
+                evidence=evidence.replace("\\|", "|"),
+            )
+        )
+    return findings
+
+
+def parse_slot_stop_comment(
+    *,
+    comment_body: str,
+    slot_position: int,
+) -> SlotReviewRecord | None:
+    """Parse one driver stop comment; None when it names another slot."""
+    if not (
+        comment_body.startswith(PROGRESS_COMMENT_HEADER)
+        or comment_body.startswith(PROGRESS_CAP_HEADER)
+    ):
+        return None
+    progress_slot = re.search(r"stopped at commit (\d+) of \d+", comment_body)
+    cap_slot = re.search(r"commit slot (\d+) \(fix cycle (\d+)\)", comment_body)
+    if progress_slot is not None and cap_slot is None:
+        slot_position_found = int(progress_slot.group(1)) - 1
+        cycle_match = re.search(r"Fix cycle (\d+) of at most \d+", comment_body)
+        fix_cycle = int(cycle_match.group(1)) if cycle_match is not None else 0
+    elif cap_slot is not None and progress_slot is None:
+        slot_position_found = int(cap_slot.group(1)) - 1
+        fix_cycle = int(cap_slot.group(2))
+    else:
+        return None
+    if slot_position_found != slot_position or fix_cycle < 1:
+        return None
+    sha_match = re.search(r"commit `([0-9a-f]{7,40})`", comment_body) or re.search(
+        r"\(`([0-9a-f]{7,40})`", comment_body
+    )
+    return SlotReviewRecord(
+        fix_cycle=fix_cycle,
+        short_sha=sha_match.group(1) if sha_match is not None else "",
+        findings=parse_findings_table(comment_body=comment_body),
+    )
+
+
+def extract_slot_reviews(
+    *,
+    comments: Sequence[dict[str, object]],
+    slot_position: int,
+) -> list[SlotReviewRecord]:
+    """Carve one commit slot's earlier stops out of the public registry.
+
+    The registry is shared by every slot of the pull request; the
+    driver extracts what this slot's session needs alone - its own
+    earlier stop comments, with their findings verbatim. The
+    registry is the memory, the driver is the editor (ADR-0026).
+    """
+    records: list[SlotReviewRecord] = []
+    for comment in comments:
+        body = comment.get("body")
+        body_text = body if isinstance(body, str) else ""
+        record = parse_slot_stop_comment(
+            comment_body=body_text,
+            slot_position=slot_position,
+        )
+        if record is not None:
+            records.append(record)
+    return records
+
+
+def render_slot_memory(
+    *,
+    slot_records: Sequence[SlotReviewRecord],
+) -> str | None:
+    """Freeze the slot's earlier reviews into one bundle section."""
+    if not slot_records:
+        return None
+    parts = [
+        f"## {MEMORY_SECTION_TITLE}",
+        "",
+        "This commit slot was reviewed before and rewritten since. The",
+        "records below are frozen copies of the driver's earlier stop",
+        "comments on this pull request - the public registry, and nothing",
+        "else. Judge the current attempt on the diff under review: a",
+        "previous finding counts again only if it still stands there, and",
+        "new findings are reported as on any first review.",
+        "",
+    ]
+    for record in slot_records:
+        parts.append(
+            f"Fix cycle {record.fix_cycle} (commit `{record.short_sha}`):"
+            f" {len(record.findings)} finding(s)."
+        )
+        for finding in record.findings:
+            parts.append(
+                f"- `{finding.file}:{finding.line}` - `{finding.rule}` - {finding.evidence}"
+            )
+        if not record.findings:
+            parts.append("- (no findings parsed from the registry)")
+        parts.append("")
+    return "\n".join(parts).rstrip() + "\n"
 
 
 def render_report_payload(
@@ -1365,6 +1573,7 @@ def run_commit_walk(
     sessions_root: Path,
     incremental: bool = False,
     incremental_state: IncrementalWalkState | None = None,
+    registry_comments: Sequence[dict[str, object]] | None = None,
 ) -> CommitWalkOutcome:
     """Run one isolated reviewer session per commit, oldest first.
 
@@ -1384,6 +1593,11 @@ def run_commit_walk(
     checkpointed, and the caller posts the progress comment. The
     default walk reviews every commit and always completes - the
     flag-off behavior is unchanged.
+
+    When the driver carries a comment registry, each slot's bundle
+    gains a frozen memory section - the slot's earlier stop comments
+    carved out of the registry (ADR-0026) - so a rewritten slot is
+    re-reviewed against its own past judgments, not blind.
     """
     state = incremental_state or IncrementalWalkState(
         checkpoint_path=None,
@@ -1421,12 +1635,21 @@ def run_commit_walk(
                     " re-used from the checkpoint - no session re-paid."
                 )
                 continue
+        slot_records = (
+            extract_slot_reviews(
+                comments=registry_comments,
+                slot_position=commit_position,
+            )
+            if registry_comments is not None
+            else []
+        )
         bundle_text = build_commit_bundle(
             goal_text=goal_text,
             commit_sha=commit_sha,
             commit_message_text=commit_message_text,
             commit_diff_text=commit_diff(commit_sha=commit_sha),
             decisions=decisions,
+            slot_memory_text=render_slot_memory(slot_records=slot_records),
         )
         bundle_path = REVIEW_DIRECTORY / f"commit-{commit_index:02d}.md"
         REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
@@ -1649,6 +1872,8 @@ def handle_stopped_walk(
             comment_text=render_fix_cycle_cap_comment(
                 pull_request_number=pull_request_number,
                 commit_review=outcome.stopped_review,
+                commit_position=outcome.stopped_index,
+                fix_cycle=fix_cycle,
                 maximum_fix_cycles=maximum_fix_cycles,
             ),
         )
@@ -1797,6 +2022,14 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             " finding(s) - the merge driver will refuse."
         )
     incremental = incremental_review_enabled()
+    registry_comments = (
+        fetch_registry_comments(
+            repository_slug=repository_slug,
+            pull_request_number=arguments.pr_number,
+        )
+        if incremental
+        else None
+    )
     checkpoint_path = (
         resolve_checkpoint_path(pull_request_number=arguments.pr_number) if incremental else None
     )
@@ -1827,6 +2060,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             reviewer_model=reviewer_model,
             sessions_root=sessions_root,
             incremental=incremental,
+            registry_comments=registry_comments,
             incremental_state=IncrementalWalkState(
                 checkpoint_path=checkpoint_path,
                 pull_request_number=arguments.pr_number,

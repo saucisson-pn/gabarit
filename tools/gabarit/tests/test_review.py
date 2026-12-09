@@ -692,3 +692,53 @@ def test_the_closure_keeps_a_finding_with_a_rule_on_the_diff() -> None:
     )
     assert accepted == [finding]
     assert refused == []
+
+
+def test_render_bundle_places_the_slot_memory_between_the_commit_and_its_diff(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The frozen memory sits between the commit and the diff it judges."""
+    rules_path = _write_component(tmp_path, name="rules.md", content="RULES")
+    engineering_path = _write_component(
+        tmp_path, name="engineering-rules.md", content="ENGINEERING"
+    )
+    monkeypatch.setattr(review, "RULES_DOCUMENT_PATH", rules_path)
+    monkeypatch.setattr(review, "ENGINEERING_RULES_DOCUMENT_PATH", engineering_path)
+    bundle = review.render_bundle(
+        diff_text="THE DIFF",
+        description_text="GOAL",
+        decisions=[],
+        commit_section="Commit abc",
+        memory_section="## " + review.MEMORY_SECTION_TITLE,
+    )
+    assert bundle.index("COMMIT UNDER REVIEW") < bundle.index(review.MEMORY_SECTION_TITLE)
+    assert bundle.index(review.MEMORY_SECTION_TITLE) < bundle.index("DIFF UNDER REVIEW")
+
+
+def test_build_commit_bundle_carries_the_slot_memory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The commit bundle freezes the memory in when the driver provides it."""
+    rules_path = _write_component(tmp_path, name="rules.md", content="RULES")
+    engineering_path = _write_component(
+        tmp_path, name="engineering-rules.md", content="ENGINEERING"
+    )
+    monkeypatch.setattr(review, "RULES_DOCUMENT_PATH", rules_path)
+    monkeypatch.setattr(review, "ENGINEERING_RULES_DOCUMENT_PATH", engineering_path)
+    bundle_with_memory = review.build_commit_bundle(
+        goal_text="GOAL",
+        commit_sha="abc",
+        commit_message_text="feat: one",
+        commit_diff_text="THE DIFF",
+        decisions=[],
+        slot_memory_text="## " + review.MEMORY_SECTION_TITLE,
+    )
+    assert review.MEMORY_SECTION_TITLE in bundle_with_memory
+    bundle_without_memory = review.build_commit_bundle(
+        goal_text="GOAL",
+        commit_sha="abc",
+        commit_message_text="feat: one",
+        commit_diff_text="THE DIFF",
+        decisions=[],
+    )
+    assert review.MEMORY_SECTION_TITLE not in bundle_without_memory
