@@ -6,7 +6,7 @@ import pytest
 
 from gabarit import pipeline
 from gabarit._shared import EXIT_CODE_CRITERIA_UNMET, EXIT_CODE_PROTOCOL_FAILURE, EXIT_CODE_SUCCESS
-from gabarit.night import NightJournal
+from gabarit.sessions import SessionJournal
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -25,9 +25,9 @@ def _admitted_pull_request() -> dict[str, object]:
     }
 
 
-def _journal(tmp_path: "Path") -> NightJournal:
+def _journal(tmp_path: "Path") -> SessionJournal:
     """A journal writing its trace into the test's own directory."""
-    return NightJournal(log_file=tmp_path / "pipeline.log")
+    return SessionJournal(log_file=tmp_path / "pipeline.log")
 
 
 def test_admission_accepts_an_open_daily_same_repo_pull_request() -> None:
@@ -125,7 +125,7 @@ def test_findings_spawn_one_rework_session_then_land(
         return EXIT_CODE_SUCCESS
 
     monkeypatch.setattr(pipeline.review, "run_review", fake_review)
-    monkeypatch.setattr(pipeline.night, "run_developer_session", fake_rework)
+    monkeypatch.setattr(pipeline.sessions, "run_developer_session", fake_rework)
     monkeypatch.setattr(pipeline, "wait_for_checks", fake_checks)
     monkeypatch.setattr(pipeline.merge, "run", fake_merge)
     outcome = pipeline.process_pull_request(
@@ -159,7 +159,7 @@ def test_the_rework_cycle_cap_parks_the_pull_request(
         return EXIT_CODE_SUCCESS
 
     monkeypatch.setattr(pipeline.review, "run_review", fake_review)
-    monkeypatch.setattr(pipeline.night, "run_developer_session", fake_rework)
+    monkeypatch.setattr(pipeline.sessions, "run_developer_session", fake_rework)
     monkeypatch.setattr(pipeline, "wait_for_checks", fake_checks)
     outcome = pipeline.process_pull_request(
         pr_number=90,
@@ -190,7 +190,7 @@ def test_a_failed_rework_session_parks_without_re_review(
         return 3, 5, None
 
     monkeypatch.setattr(pipeline.review, "run_review", fake_review)
-    monkeypatch.setattr(pipeline.night, "run_developer_session", fake_rework)
+    monkeypatch.setattr(pipeline.sessions, "run_developer_session", fake_rework)
     outcome = pipeline.process_pull_request(
         pr_number=90,
         pull_request=_admitted_pull_request(),
@@ -221,7 +221,7 @@ def test_red_ci_after_rework_parks_the_pull_request(
         return 1
 
     monkeypatch.setattr(pipeline.review, "run_review", fake_review)
-    monkeypatch.setattr(pipeline.night, "run_developer_session", fake_rework)
+    monkeypatch.setattr(pipeline.sessions, "run_developer_session", fake_rework)
     monkeypatch.setattr(pipeline, "wait_for_checks", fake_checks)
     outcome = pipeline.process_pull_request(
         pr_number=90,
@@ -427,7 +427,7 @@ def test_spawn_rework_session_writes_the_prompt_and_spends_the_session(
         return 0, 12, None
 
     monkeypatch.setattr(pipeline, "REPOSITORY_ROOT", tmp_path)
-    monkeypatch.setattr(pipeline.night, "run_developer_session", fake_session)
+    monkeypatch.setattr(pipeline.sessions, "run_developer_session", fake_session)
     exit_code = pipeline.spawn_rework_session(
         pull_request=_admitted_pull_request(),
         pr_number=90,
@@ -442,3 +442,59 @@ def test_spawn_rework_session_writes_the_prompt_and_spends_the_session(
     assert spent["maximum_session_turns"] == 10
     assert "Contract text." in str(spent["prompt_text"])
     assert "One coherent change" in str(spent["prompt_text"])
+
+
+def test_the_stage_mirror_reports_each_transition(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: "Path"
+) -> None:
+    """The on_stage mirror sees the walk, then the merge; nothing else."""
+
+    def fake_review(*, arguments: object) -> int:
+        return EXIT_CODE_SUCCESS
+
+    def fake_merge(*, arguments: object) -> int:
+        return EXIT_CODE_SUCCESS
+
+    monkeypatch.setattr(pipeline.review, "run_review", fake_review)
+    monkeypatch.setattr(pipeline.merge, "run", fake_merge)
+    stages: list[str] = []
+    outcome = pipeline.process_pull_request(
+        pr_number=90,
+        pull_request=_admitted_pull_request(),
+        journal=_journal(tmp_path),
+        maximum_rework_cycles=3,
+        maximum_session_turns=10,
+        session_time_limit_seconds=10,
+        heartbeat_seconds=0,
+        on_stage=stages.append,
+    )
+    assert outcome.merged
+    assert stages == ["review walk 1", "merging the reviewed head"]
+
+
+def test_a_refused_admission_never_reaches_the_stage_mirror(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: "Path"
+) -> None:
+    """A refused admission parks before any stage is mirrored."""
+
+    def unreachable_review(*, arguments: object) -> int:
+        raise AssertionError("a refused admission never pays a review walk")
+
+    monkeypatch.setattr(pipeline.review, "run_review", unreachable_review)
+    stages: list[str] = []
+    outcome = pipeline.process_pull_request(
+        pr_number=90,
+        pull_request={
+            "state": "closed",
+            "base": {"ref": "daily", "repo": {"full_name": "saucisson-pn/gabarit"}},
+            "head": {"ref": "feat/90-demo", "repo": {"full_name": "saucisson-pn/gabarit"}},
+        },
+        journal=_journal(tmp_path),
+        maximum_rework_cycles=3,
+        maximum_session_turns=10,
+        session_time_limit_seconds=10,
+        heartbeat_seconds=0,
+        on_stage=stages.append,
+    )
+    assert not outcome.merged
+    assert stages == []

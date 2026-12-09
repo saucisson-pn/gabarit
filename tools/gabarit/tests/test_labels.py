@@ -19,13 +19,13 @@ def test_protocol_labels_cover_the_documented_vocabulary() -> None:
         "needs-human",
         "blocked",
         "night-claimed",
-        "day-control",
+        "loop-control",
     }
 
 
 def test_missing_labels_returns_only_the_absent_ones() -> None:
     """Existing labels stay untouched; only the absent ones bootstrap."""
-    existing = {"needs-human", "night-claimed", "day-control", "some-instance-label"}
+    existing = {"needs-human", "night-claimed", "loop-control", "some-instance-label"}
     missing = labels.missing_labels(existing_names=existing)
     assert [label.name for label in missing] == ["blocked"]
 
@@ -61,7 +61,7 @@ def test_run_creates_the_missing_labels(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(labels, "create_label", fake_create)
     verdict = labels.run(arguments=argparse.Namespace())
     assert verdict == EXIT_CODE_SUCCESS
-    assert sorted(created) == ["blocked", "day-control", "night-claimed"]
+    assert sorted(created) == ["blocked", "loop-control", "night-claimed"]
 
 
 def test_run_creates_nothing_when_every_label_exists(monkeypatch: pytest.MonkeyPatch) -> None:

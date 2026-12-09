@@ -1,4 +1,4 @@
-"""Tests for the instance pool gabarit/pool.py (composition over the day loop)."""
+"""Tests for the instance pool gabarit/pool.py (composition over the loop)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from gabarit import pool
-from gabarit._shared import EXIT_CODE_PROTOCOL_FAILURE, EXIT_CODE_SUCCESS
-from gabarit.night import NightJournal
+from gabarit._shared import EXIT_CODE_CRITERIA_UNMET, EXIT_CODE_PROTOCOL_FAILURE, EXIT_CODE_SUCCESS
+from gabarit.sessions import SessionJournal
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     import pytest
 
-INSTANCE_MAKEFILE = "day:\n\techo day\n\nnight:\n\techo night\n"
+INSTANCE_MAKEFILE = "loop:\n\techo loop\n"
 PLAIN_MAKEFILE = "help:\n\techo help\n"
 
 
@@ -30,8 +30,8 @@ def make_instance(parent: Path, name: str, *, makefile: str = INSTANCE_MAKEFILE)
     return instance
 
 
-def test_discovery_lists_only_directories_with_both_targets(tmp_path: Path) -> None:
-    """A subdirectory counts when its Makefile exposes the day and night targets."""
+def test_discovery_lists_only_directories_with_the_loop_target(tmp_path: Path) -> None:
+    """A subdirectory counts when its Makefile exposes the loop target."""
     make_instance(tmp_path, "alpha")
     make_instance(tmp_path, "beta")
     make_instance(tmp_path, "partial", makefile="day:\n\techo day\n")
@@ -108,20 +108,20 @@ def test_run_make_target_invokes_make_in_the_instance(
     instance = make_instance(tmp_path, "alpha")
     exit_code = pool.run_make_target(
         repository=instance,
-        target="day",
-        environment={"DAY_ONCE": "1"},
+        target="loop",
+        environment={"LOOP_ONCE": "1"},
     )
     assert exit_code == 0
-    assert recorded_commands == [["make", "day"]]
+    assert recorded_commands == [["make", "loop"]]
     assert recorded_cwds == [instance]
-    assert recorded_envs[0]["DAY_ONCE"] == "1"
+    assert recorded_envs[0]["LOOP_ONCE"] == "1"
     assert recorded_envs[0]["POOL_TEST_MARKER"] == "present"
 
 
-def test_day_pool_composes_the_once_mode_contract(
+def test_loop_pool_composes_the_once_mode_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each pass runs `make day` per instance with DAY_ONCE and the shared waterline."""
+    """Each pass runs `make loop` per instance with LOOP_ONCE and the shared waterline."""
     make_instance(tmp_path, "alpha")
     make_instance(tmp_path, "beta")
     monkeypatch.delenv(pool.POOL_ROTATION_VARIABLE, raising=False)
@@ -130,7 +130,7 @@ def test_day_pool_composes_the_once_mode_contract(
     def fake_run_make_target(*, repository: Path, target: str, environment: dict[str, str]) -> int:
         del target
         recorded.append(environment)
-        return 1  # Idle everywhere: the pool must sleep, then be interruptible.
+        return EXIT_CODE_CRITERIA_UNMET  # Idle everywhere: sleep, then interrupt.
 
     monkeypatch.setattr(pool, "run_make_target", fake_run_make_target)
 
@@ -138,23 +138,23 @@ def test_day_pool_composes_the_once_mode_contract(
         raise KeyboardInterrupt
 
     monkeypatch.setattr(time, "sleep", fake_sleep)
-    journal = NightJournal(log_file=tmp_path / "pool.log")
-    exit_code = pool.run_day_pool(parent=tmp_path, journal=journal)
+    journal = SessionJournal(log_file=tmp_path / "pool.log")
+    exit_code = pool.run_loop_pool(parent=tmp_path, journal=journal)
     assert exit_code == EXIT_CODE_SUCCESS
     assert len(recorded) == 2
     for environment in recorded:
-        assert environment["DAY_ONCE"] == "1"
-        datetime.fromisoformat(environment["DAY_WATERLINE"])
-    assert recorded[0]["DAY_WATERLINE"] == recorded[1]["DAY_WATERLINE"]
+        assert environment["LOOP_ONCE"] == "1"
+        datetime.fromisoformat(environment["LOOP_WATERLINE"])
+    assert recorded[0]["LOOP_WATERLINE"] == recorded[1]["LOOP_WATERLINE"]
 
 
-def test_day_pool_counts_worked_references_per_instance(
+def test_loop_pool_counts_worked_items_per_instance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An exit 0 pass is one worked reference; the pool keeps rotating after it."""
+    """An exit 0 pass is one worked item; the pool keeps rotating after it."""
     make_instance(tmp_path, "alpha")
     monkeypatch.delenv(pool.POOL_ROTATION_VARIABLE, raising=False)
-    return_codes = [0, 1]
+    return_codes = [EXIT_CODE_SUCCESS, EXIT_CODE_CRITERIA_UNMET]
 
     def fake_run_make_target(*, repository: Path, target: str, environment: dict[str, str]) -> int:
         del repository, target, environment
@@ -166,12 +166,40 @@ def test_day_pool_counts_worked_references_per_instance(
         raise KeyboardInterrupt
 
     monkeypatch.setattr(time, "sleep", fake_sleep)
-    journal = NightJournal(log_file=tmp_path / "pool.log")
-    exit_code = pool.run_day_pool(parent=tmp_path, journal=journal)
+    journal = SessionJournal(log_file=tmp_path / "pool.log")
+    exit_code = pool.run_loop_pool(parent=tmp_path, journal=journal)
     assert exit_code == EXIT_CODE_SUCCESS
     assert return_codes == []
     log_text = (tmp_path / "pool.log").read_text(encoding="utf-8")
-    assert "alpha: day pass worked one reference" in log_text
+    assert "alpha: loop pass worked one item" in log_text
+
+
+def test_loop_pool_reports_a_failed_closed_pass_and_rotates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed-closed instance is named in the trace; the rotation continues."""
+    make_instance(tmp_path, "alpha")
+    make_instance(tmp_path, "beta")
+    monkeypatch.delenv(pool.POOL_ROTATION_VARIABLE, raising=False)
+
+    def fake_run_make_target(*, repository: Path, target: str, environment: dict[str, str]) -> int:
+        del target, environment
+        if repository.name == "alpha":
+            return EXIT_CODE_PROTOCOL_FAILURE
+        return EXIT_CODE_CRITERIA_UNMET
+
+    monkeypatch.setattr(pool, "run_make_target", fake_run_make_target)
+
+    def fake_sleep(*_arguments: object, **_keywords: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+    journal = SessionJournal(log_file=tmp_path / "pool.log")
+    exit_code = pool.run_loop_pool(parent=tmp_path, journal=journal)
+    assert exit_code == EXIT_CODE_SUCCESS
+    log_text = (tmp_path / "pool.log").read_text(encoding="utf-8")
+    assert "alpha: loop pass failed closed (exit 2)" in log_text
+    assert "beta: loop pass idle (stopped or nothing to work)" in log_text
 
 
 def test_pool_commands_refuse_when_the_flag_is_off(
@@ -183,41 +211,18 @@ def test_pool_commands_refuse_when_the_flag_is_off(
     def forbidden_rotation(**_kwargs: object) -> int:
         raise AssertionError("must refuse before rotating")
 
-    monkeypatch.setattr(pool, "run_day_pool", forbidden_rotation)
+    monkeypatch.setattr(pool, "run_loop_pool", forbidden_rotation)
     arguments = argparse.Namespace(parent=tmp_path)
     assert pool.run(arguments=arguments) == EXIT_CODE_PROTOCOL_FAILURE
     monkeypatch.setenv(pool.POOL_VARIABLE, "1")
-    monkeypatch.setattr(pool, "run_day_pool", lambda **_kwargs: EXIT_CODE_SUCCESS)
+    monkeypatch.setattr(pool, "run_loop_pool", lambda **_kwargs: EXIT_CODE_SUCCESS)
     assert pool.run(arguments=arguments) == EXIT_CODE_SUCCESS
 
 
-def test_day_pool_fails_closed_without_instances(
+def test_loop_pool_fails_closed_without_instances(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No instance under the parent means the pool never starts."""
     monkeypatch.delenv(pool.POOL_ROTATION_VARIABLE, raising=False)
-    journal = NightJournal(log_file=tmp_path / "pool.log")
-    assert pool.run_day_pool(parent=tmp_path, journal=journal) == EXIT_CODE_PROTOCOL_FAILURE
-
-
-def test_night_pool_pins_auto_discovery_and_reports_failures(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """night-pool runs every instance once, ISSUES and MILESTONES pinned empty."""
-    make_instance(tmp_path, "alpha")
-    make_instance(tmp_path, "beta")
-    monkeypatch.delenv(pool.POOL_ROTATION_VARIABLE, raising=False)
-    recorded: list[tuple[str, dict[str, str]]] = []
-
-    def fake_run_make_target(*, repository: Path, target: str, environment: dict[str, str]) -> int:
-        del target
-        recorded.append((repository.name, environment))
-        return EXIT_CODE_SUCCESS if repository.name == "alpha" else EXIT_CODE_PROTOCOL_FAILURE
-
-    monkeypatch.setattr(pool, "run_make_target", fake_run_make_target)
-    journal = NightJournal(log_file=tmp_path / "pool.log")
-    exit_code = pool.run_night_pool(parent=tmp_path, journal=journal)
-    assert exit_code == EXIT_CODE_PROTOCOL_FAILURE
-    assert [name for name, _environment in recorded] == ["alpha", "beta"]
-    for _name, environment in recorded:
-        assert environment == {"ISSUES": "", "MILESTONES": ""}
+    journal = SessionJournal(log_file=tmp_path / "pool.log")
+    assert pool.run_loop_pool(parent=tmp_path, journal=journal) == EXIT_CODE_PROTOCOL_FAILURE
