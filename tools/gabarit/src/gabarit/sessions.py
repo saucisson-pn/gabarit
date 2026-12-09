@@ -2,7 +2,7 @@
 
 One loop, one session actor contract: this module owns everything a
 driver needs to run ONE headless developer session and read its cost
-back - the bounded command (trust flag, budgets, cost export), the
+back - the trusted command (trust flag, cost export), the
 two-channel journal, the prompt assembly, the model routing, and the
 infrastructure-failure verdict (issue #118). The loop (gabarit/loop.py)
 spends sessions on referenced items; the review pipeline
@@ -81,8 +81,6 @@ COST_EXPORT_KEYS = (
     "usage",
 )
 MODEL_VARIABLE = "LOOP_MODEL"
-MAX_TURNS_VARIABLE = "LOOP_MAX_TURNS"
-SESSION_TIME_LIMIT_VARIABLE = "LOOP_TIME_LIMIT_SECONDS"
 LOG_FILE_VARIABLE = "LOOP_LOG_FILE"
 HEARTBEAT_VARIABLE = "LOOP_HEARTBEAT_SECONDS"
 # ADR-0019 (draft): one automatic retry of a session that died of a
@@ -107,8 +105,6 @@ STOP_REASON_KEYS = ("stop_reason", "stop", "outcome")
 MAXIMUM_INFRASTRUCTURE_RETRIES = 1
 DEFAULT_LOG_FILE_NAME = ".loop/loop.log"
 LOG_TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
-DEFAULT_MAXIMUM_SESSION_TURNS = 100
-DEFAULT_SESSION_TIME_LIMIT_SECONDS = 3600
 DEFAULT_SESSION_HEARTBEAT_SECONDS = 60
 RUN_DIRECTORY_FORMAT = "%Y%m%d-%H%M%S"
 # The routing strength order, weakest first: a routed session picks the
@@ -188,7 +184,7 @@ def mirror_output_stream(
     Runs as a daemon thread while the session runs. The mirror never
     throttles the session it observes: once a trace write fails, the
     stream keeps draining and the lines are dropped - a blocked pipe
-    would silently eat the session's whole time budget.
+    would silently eat the session's whole output.
     """
     if stream is None:
         return
@@ -342,11 +338,9 @@ def build_session_command(
     *,
     prompt_path: Path,
     export_directory: Path,
-    maximum_session_turns: int,
-    session_time_limit_seconds: int,
     output_format: SessionOutputFormat = SESSION_OUTPUT_FORMAT,
 ) -> list[str]:
-    """Build the headless session command: trusted, bounded, cost export.
+    """Build the headless session command: trusted, cost export.
 
     ``--trust`` is the documented scripting pattern: programmatic mode
     never prompts for trust, so without the flag a fresh clone would
@@ -365,10 +359,6 @@ def build_session_command(
         output_format,
         "--output-dir",
         str(export_directory),
-        "--max-turns",
-        str(maximum_session_turns),
-        "--time-limit",
-        str(session_time_limit_seconds),
     ]
 
 
@@ -552,8 +542,6 @@ def post_cost_comment(*, repository_slug: str, issue_number: int, comment_text: 
 def run_developer_session(
     *,
     prompt_path: Path,
-    maximum_session_turns: int,
-    session_time_limit_seconds: int,
     session_label: str,
     journal: SessionJournal,
     heartbeat_seconds: int,
@@ -569,7 +557,7 @@ def run_developer_session(
     driver's terminal as it happens. The heartbeat keeps the trace
     alive while the session itself stays silent: every
     ``heartbeat_seconds`` (0 disables it) the driver logs that the
-    session is still running and how much of its budget is spent. The
+    session is still running. The
     route, when the routing table resolves one, names the session's
     model and thinking level in the trace before the session starts.
 
@@ -589,8 +577,6 @@ def run_developer_session(
         command=build_session_command(
             prompt_path=prompt_path,
             export_directory=export_directory,
-            maximum_session_turns=maximum_session_turns,
-            session_time_limit_seconds=session_time_limit_seconds,
             output_format=SESSION_VERBOSE_OUTPUT_FORMAT if verbose else SESSION_OUTPUT_FORMAT,
         ),
         route=route,
@@ -648,11 +634,9 @@ def run_developer_session(
                     line=(
                         f"{session_label}: still running,"
                         f" {elapsed_seconds}s elapsed"
-                        f" (budget {session_time_limit_seconds}s)"
                     ),
                     text=(
                         f"{session_label}: still running, {elapsed_seconds}s elapsed"
-                        f" (budget {session_time_limit_seconds}s)"
                     ),
                 )
                 next_heartbeat_at = time.monotonic() + heartbeat_seconds
