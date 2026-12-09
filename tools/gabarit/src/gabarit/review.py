@@ -59,6 +59,14 @@ slot sees its own past judgments and the current diff, and nothing
 else (ADR-0026: the registry is the memory, the driver is the
 editor).
 
+One primitive serves the assembly loop (ADR-0026):
+``gabarit review-commit`` posts the birth verdict of the local
+HEAD - one isolated session over the commit's own bundle, the
+closure applied, the findings and refusals on the pull request.
+It is not a walk, not the aggregated report, and it carries none
+of the merge gate's lines: the full walk over the assembled
+branch stays the only gate record.
+
 Setting ``GABARIT_REBASE_FIRST`` (default off, draft ADR-0022,
 engineering-rules N1) adds one precondition to the same entry: a head
 whose merge-base with the fetched base ref is not that ref's tip is
@@ -155,6 +163,7 @@ PROGRESS_COMMENT_HEADER = "## Review driver progress (incremental walk, ADR-0021
 PROGRESS_CAP_HEADER = "## Review driver progress - fix-cycle cap reached (ADR-0021 draft)"
 COMMENT_REGISTRY_PAGE_SIZE = 100  # one page of stop comments is a long fix history
 MEMORY_SECTION_TITLE = "PREVIOUS REVIEWS OF THIS SLOT (FROZEN BY THE DRIVER)"
+BIRTH_VERDICT_HEADER = "## Reviewer agent birth verdict (one commit, ADR-0026)"
 
 
 @dataclass(frozen=True)
@@ -1323,6 +1332,53 @@ def render_slot_memory(
     return "\n".join(parts).rstrip() + "\n"
 
 
+def render_birth_verdict_comment(
+    *,
+    pull_request_number: int,
+    commit_review: CommitReview,
+    refused_findings: Sequence[str],
+) -> str:
+    """The birth verdict: one commit's review at assembly time.
+
+    Deliberately none of the merge gate's lines (issues #41,
+    #50): the birth verdict is the assembly loop's signal, not a
+    merge ticket - the aggregated report of a completed walk over
+    the current head stays the only gate record.
+    """
+    parts = [
+        BIRTH_VERDICT_HEADER,
+        "",
+        f"Pull request #{pull_request_number}: birth verdict of commit"
+        f" `{commit_review.sha[:SHORT_SHA_LENGTH]}`"
+        f" ({commit_review.subject}) - assembled minutes ago, one"
+        " isolated session over this commit's own bundle, before"
+        " any walk (ADR-0026).",
+        "",
+        session.render_commit_section(
+            commit_label=(
+                f"Findings of commit {commit_review.sha[:SHORT_SHA_LENGTH]}"
+                f" ({commit_review.subject})"
+            ),
+            findings=commit_review.findings,
+        ),
+    ]
+    if refused_findings:
+        parts.append("")
+        parts.append("### Refused findings (not counted, ADR-0026)")
+        parts.append("")
+        for refusal in refused_findings:
+            parts.append(f"- {refusal}.")
+    parts.extend(
+        [
+            "",
+            "This is a birth verdict, not a review report: no merge"
+            " ticket, no gate line. The full walk over the assembled"
+            " branch still runs before any merge (ADR-0005).",
+        ]
+    )
+    return "\n".join(parts) + "\n"
+
+
 def render_report_payload(
     *,
     commit_reviews: Sequence[CommitReview],
@@ -1553,6 +1609,18 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Number of the pull request to review.",
     )
     subparser.set_defaults(runner=run_review)
+    subparser = subparsers.add_parser(
+        "review-commit",
+        help="Post the birth verdict of the local HEAD commit (ADR-0026).",
+        description="Post the birth verdict of the local HEAD commit (ADR-0026).",
+    )
+    subparser.add_argument(
+        "--pr-number",
+        type=int,
+        required=True,
+        help="Number of the pull request the assembled commit belongs to.",
+    )
+    subparser.set_defaults(runner=run_birth_review)
 
 
 def run_commit_walk(
@@ -2108,3 +2176,94 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         incremental=incremental,
         checkpoint_path=checkpoint_path,
     )
+
+
+def run_birth_review(*, arguments: argparse.Namespace) -> int:
+    """Entry point of ``review-commit``: the birth verdict of the HEAD.
+
+    The assembly loop calls this once per commit, at creation
+    time (ADR-0026): one isolated reviewer session over the
+    commit's own bundle - the PR goal, the commit's message, its
+    diff - the closure applied, the verdict posted on the pull
+    request. The walk over the assembled branch is a separate,
+    later act: this primitive never writes a checkpoint, never
+    parses a gate line, never merges anything.
+    """
+    repository_slug = resolve_repository_slug()
+    pull_request = fetch_pull_request(
+        repository_slug=repository_slug,
+        pull_request_number=arguments.pr_number,
+    )
+    base_ref_container = pull_request.get("base")
+    base_ref = (
+        base_ref_container.get("ref", "daily") if isinstance(base_ref_container, dict) else "daily"
+    )
+    local_head = run_git(arguments=["rev-parse", "HEAD"]).strip()
+    pending_changes = run_git(arguments=["status", "--porcelain"]).strip()
+    if pending_changes:
+        print(
+            "Birth review refused: the tree is not clean - the"
+            " commit is not assembled yet; finish the commit first"
+            " (exit 3, preconditions unmet).",
+            file=sys.stderr,
+        )
+        return EXIT_CODE_PRECONDITIONS_UNMET
+    goal_text = load_pr_goal(pull_request=pull_request)
+    write_pr_goal(goal_text=goal_text, review_directory=REVIEW_DIRECTORY)
+    reviewer_model, profile_note = resolve_reviewer_model(
+        pull_request=pull_request,
+        base_ref=base_ref,
+    )
+    decisions = collect_decisions()
+    bundle_text = build_commit_bundle(
+        goal_text=goal_text,
+        commit_sha=local_head,
+        commit_message_text=commit_message(commit_sha=local_head),
+        commit_diff_text=commit_diff(commit_sha=local_head),
+        decisions=decisions,
+    )
+    REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    bundle_path = REVIEW_DIRECTORY / f"birth-pr-{arguments.pr_number}.md"
+    bundle_path.write_text(bundle_text, encoding="utf-8")
+    sessions_root = REVIEW_DIRECTORY / f"pr-{arguments.pr_number}"
+    print(
+        f"Birth review of commit {local_head[:SHORT_SHA_LENGTH]} for pull"
+        f" request #{arguments.pr_number}"
+        f" (model `{reviewer_model or 'the CLI default'}`, profile {profile_note})."
+    )
+    try:
+        answer_text = session.run_reviewer_session(
+            model_name=reviewer_model,
+            bundle_path=bundle_path,
+            session_directory=sessions_root / "birth",
+        )
+        findings = session.evaluate_answer(answer_text=answer_text)
+    except session.ReviewProtocolError as protocol_error:
+        print(f"Error: {protocol_error}.", file=sys.stderr)
+        return EXIT_CODE_PROTOCOL_FAILURE
+    accepted_findings, refused_findings = enforce_finding_closure(
+        findings=findings,
+        diff_paths=commit_touched_paths(commit_sha=local_head),
+    )
+    for refusal in refused_findings:
+        print(f"Warning: {refusal}.")
+    commit_review = CommitReview(
+        sha=local_head,
+        subject=commit_subject(commit_sha=local_head),
+        findings=accepted_findings,
+    )
+    post_comment_body(
+        pull_request_number=arguments.pr_number,
+        comment_text=render_birth_verdict_comment(
+            pull_request_number=arguments.pr_number,
+            commit_review=commit_review,
+            refused_findings=refused_findings,
+        ),
+    )
+    print(
+        f"Birth verdict: {len(accepted_findings)} finding(s),"
+        f" {len(refused_findings)} refused by the closure."
+    )
+    if accepted_findings:
+        return EXIT_CODE_CRITERIA_UNMET
+    return EXIT_CODE_SUCCESS

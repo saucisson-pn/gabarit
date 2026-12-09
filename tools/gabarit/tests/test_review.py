@@ -2,10 +2,12 @@
 
 from typing import TYPE_CHECKING
 
+import argparse
+
 import pytest
 
 from gabarit import review, session
-from gabarit._shared import EXIT_CODE_CRITERIA_UNMET, ModelProfile
+from gabarit._shared import EXIT_CODE_CRITERIA_UNMET, EXIT_CODE_SUCCESS, ModelProfile
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -731,3 +733,145 @@ def test_build_commit_bundle_carries_the_slot_memory(
         decisions=[],
     )
     assert review.MEMORY_SECTION_TITLE not in bundle_without_memory
+
+
+def test_render_birth_verdict_comment_carries_no_gate_lines() -> None:
+    """The birth verdict is readable on the record but gates nothing."""
+    comment = review.render_birth_verdict_comment(
+        pull_request_number=50,
+        commit_review=review.CommitReview(
+            sha="2" * 40,
+            subject="feat: one idea",
+            findings=[
+                session.ReviewFinding(
+                    file="gabarit/probe.py",
+                    line=10,
+                    rule="D5",
+                    evidence="An oversized commit.",
+                )
+            ],
+        ),
+        refused_findings=["a finding cites no rule"],
+    )
+    assert comment.startswith(review.BIRTH_VERDICT_HEADER)
+    assert "Findings of commit 222222222222" in comment
+    assert "A trailing blank" not in comment
+    assert "An oversized commit." in comment
+    assert "### Refused findings (not counted, ADR-0026)" in comment
+    assert "birth verdict, not a review report" in comment
+    assert "## Reviewer agent report" not in comment
+    assert "reviewed head:" not in comment
+    assert "Reviewed walk:" not in comment
+
+
+def _patch_birth_edges(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """Patch the birth review's edges; return the posted comments."""
+    posted: list[str] = []
+    monkeypatch.setattr(review, "resolve_repository_slug", lambda: "owner/repo")
+    monkeypatch.setattr(review, "RULES_DOCUMENT_PATH", _write_component(tmp_path, "rules.md", "R"))
+    monkeypatch.setattr(
+        review,
+        "ENGINEERING_RULES_DOCUMENT_PATH",
+        _write_component(tmp_path, "engineering-rules.md", "E"),
+    )
+    monkeypatch.setattr(review, "REVIEW_DIRECTORY", tmp_path / "review")
+    monkeypatch.setattr(
+        review,
+        "fetch_pull_request",
+        lambda *, repository_slug, pull_request_number: {
+            "title": "The title",
+            "body": "The goal body",
+            "base": {"ref": "daily"},
+            "labels": [],
+        },
+    )
+    monkeypatch.setattr(review, "touched_paths", lambda *, base_ref: [])
+    monkeypatch.setattr(review, "load_routing_table", lambda: {})
+    monkeypatch.setattr(session, "load_model_name", lambda: "")
+    monkeypatch.setattr(
+        review,
+        "run_git",
+        lambda *, arguments: {
+            ("rev-parse", "HEAD"): "2" * 40,
+            ("status", "--porcelain"): "",
+        }.get(tuple(arguments), ""),
+    )
+    monkeypatch.setattr(review, "commit_subject", lambda *, commit_sha: "feat: one idea")
+    monkeypatch.setattr(
+        review,
+        "commit_message",
+        lambda *, commit_sha: "feat: one idea\n\nThe body.",
+    )
+    monkeypatch.setattr(review, "commit_diff", lambda *, commit_sha: "THE DIFF")
+    monkeypatch.setattr(review, "commit_touched_paths", lambda *, commit_sha: ["gabarit/probe.py"])
+    monkeypatch.setattr(
+        session,
+        "run_reviewer_session",
+        lambda *, model_name, bundle_path, session_directory: "ANSWER",
+    )
+    monkeypatch.setattr(
+        review,
+        "post_comment_body",
+        lambda *, pull_request_number, comment_text: posted.append(comment_text),
+    )
+    return posted
+
+
+def test_run_birth_review_posts_the_verdict_and_fails_on_findings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A finding-bearing commit posts its birth verdict and fails (exit 1)."""
+    posted = _patch_birth_edges(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        session,
+        "evaluate_answer",
+        lambda *, answer_text: [
+            session.ReviewFinding(
+                file="gabarit/probe.py",
+                line=10,
+                rule="D5",
+                evidence="An oversized commit.",
+            )
+        ],
+    )
+    exit_code = review.run_birth_review(
+        arguments=argparse.Namespace(pr_number=50),
+    )
+    assert exit_code == EXIT_CODE_CRITERIA_UNMET
+    assert len(posted) == 1
+    assert posted[0].startswith(review.BIRTH_VERDICT_HEADER)
+    assert "An oversized commit." in posted[0]
+
+
+def test_run_birth_review_returns_zero_on_a_clean_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A clean commit posts a zero-findings birth verdict and exits zero."""
+    posted = _patch_birth_edges(monkeypatch, tmp_path)
+    monkeypatch.setattr(session, "evaluate_answer", lambda *, answer_text: [])
+    exit_code = review.run_birth_review(
+        arguments=argparse.Namespace(pr_number=50),
+    )
+    assert exit_code == EXIT_CODE_SUCCESS
+    assert len(posted) == 1
+    assert "Zero findings." in posted[0]
+
+
+def test_run_birth_review_refuses_a_dirty_tree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An unassembled commit is refused before any session runs (exit 3)."""
+    _patch_birth_edges(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        review,
+        "run_git",
+        lambda *, arguments: {
+            ("rev-parse", "HEAD"): "2" * 40,
+            ("status", "--porcelain"): " M gabarit/probe.py",
+        }.get(tuple(arguments), ""),
+    )
+    monkeypatch.setattr(session, "run_reviewer_session", None)
+    exit_code = review.run_birth_review(
+        arguments=argparse.Namespace(pr_number=50),
+    )
+    assert exit_code == 3
