@@ -40,8 +40,6 @@ if TYPE_CHECKING:
 REVIEWER_CLI_COMMAND = "vibe"
 REVIEWER_MODEL_VARIABLE = "REVIEWER_MODEL"
 REVIEWER_MAX_TOKENS_VARIABLE = "REVIEWER_MAX_TOKENS"
-SESSION_TIME_LIMIT_VARIABLE = "REVIEWER_TIME_LIMIT_SECONDS"
-DEFAULT_SESSION_TIME_LIMIT_SECONDS = 1800
 # A session must be able to read its whole bundle before judging: a
 # Size-Exception commit (engineering-rules R8) can carry a multi-
 # thousand-line diff, and paging a ~14k-line bundle in 2000-line reads
@@ -245,21 +243,6 @@ def load_max_tokens() -> str:
     return os.environ.get(REVIEWER_MAX_TOKENS_VARIABLE, "").strip()
 
 
-def load_time_limit_seconds() -> int:
-    """The session's wall-clock budget (``--time-limit``)."""
-    raw_value = os.environ.get(SESSION_TIME_LIMIT_VARIABLE, "").strip()
-    if not raw_value:
-        return DEFAULT_SESSION_TIME_LIMIT_SECONDS
-    try:
-        return int(raw_value)
-    except ValueError:
-        print(
-            f"Error: {SESSION_TIME_LIMIT_VARIABLE} is not an integer: {raw_value}.",
-            file=sys.stderr,
-        )
-        raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE) from None
-
-
 def run_reviewer_session(*, model_name: str, bundle_path: Path, session_directory: Path) -> str:
     """Run the headless per-commit reviewer session; return its final answer text."""
     return run_headless_session(
@@ -302,7 +285,7 @@ def run_headless_session(
     - isolation by construction: no repository, no project
     configuration, no session history. TMPDIR points inside the
     same directory, so the CLI's own scratch stays in the workdir
-    too (auditable after a session that dies on its budget, swept
+    too (auditable after a session that dies mid-run, swept
     by `make clean` like every review artifact) instead of the
     system temp directory. The session cannot spend approval
     prompts either: programmatic mode denies any tool call that
@@ -322,8 +305,6 @@ def run_headless_session(
         "json",
         "--max-turns",
         str(MAXIMUM_SESSION_TURNS),
-        "--time-limit",
-        str(load_time_limit_seconds()),
     ]
     if model_name:
         command += ["--model", model_name]
@@ -341,7 +322,7 @@ def run_headless_session(
         print(
             f"Error: the reviewer session exited with code"
             f" {completed_process.returncode} (not started, runtime failure,"
-            f" or a budget limit reached): {completed_process.stderr.strip()}",
+            f" or the turn limit reached): {completed_process.stderr.strip()}",
             file=sys.stderr,
         )
         raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)
