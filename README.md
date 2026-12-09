@@ -102,7 +102,7 @@ architecture and style rules (ADR-0001).
    (ADR-0006): `make review` runs the reviewer as a headless local
    session on the plan's included usage, no API key needed. Install
    the `gh` CLI and authenticate it (`gh auth login`): the merge,
-   review and night drivers speak to GitHub through it, with no
+   review and loop drivers speak to GitHub through it, with no
    token of their own. `REVIEWER_MODEL` and `REVIEWER_MAX_TOKENS` in
    `.env` tune the session.
 

@@ -121,8 +121,8 @@ def try_gh(*, arguments: Sequence[str]) -> subprocess.CompletedProcess[str]:
     """Run one gh command in the repository; the caller checks the exit.
 
     The caller owns the failure policy: a refuse-to-work driver fails
-    closed (see ``run_gh_json``), while a warn-and-continue path (the
-    night worklist) warns and proceeds.
+    closed (see ``run_gh_json``), while a warn-and-continue path
+    warns and proceeds.
     """
     return subprocess.run(
         ["gh", *arguments],
