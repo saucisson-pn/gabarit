@@ -14,6 +14,7 @@ from gabarit import (
     audit_cards,
     day,
     english,
+    gates,
     labels,
     license_gate,
     merge,
@@ -50,6 +51,7 @@ COMMAND_MODULES = (
     day,
     pool,
     english,
+    gates,
     license_gate,
     labels,
 )

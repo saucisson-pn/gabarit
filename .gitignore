@@ -29,6 +29,9 @@ htmlcov/
 # Attended day loop state (ADR-0015) - trace, prompts, consumed references.
 .day/
 
+# Local machine gate run record (issue #191) - the last run's testimony.
+.gates/
+
 # uv lock is COMMITTED (ADR-0001) - never ignore it.
 
 # Editors and OS

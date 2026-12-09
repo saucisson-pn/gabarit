@@ -41,6 +41,9 @@ jobs:
       - name: Sync the locked environment
         run: uv sync --locked
 
+      - name: Local gates runner (fast tier, issue #191)
+        run: uv run gabarit gates --tier fast
+
       - name: Build the package (wheel and sdist, ADR-0018)
         run: uv build --package saucisson-gabarit
 
