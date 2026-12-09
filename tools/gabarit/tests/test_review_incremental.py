@@ -34,14 +34,12 @@ def _clean_review(sha: str, subject: str = "feat: one idea") -> review.CommitRev
         sha=sha,
         subject=subject,
         findings=[],
-        counts=session.count_by_severity(findings=[]),
     )
 
 
 def _faulty_review(sha: str, subject: str = "feat: one idea") -> review.CommitReview:
-    """One commit review carrying a single TO-FIX finding."""
+    """One commit review carrying a single finding."""
     finding = session.ReviewFinding(
-        severity=session.FindingSeverity.TO_FIX,
         file="gabarit/review.py",
         line=10,
         rule="D7",
@@ -51,7 +49,6 @@ def _faulty_review(sha: str, subject: str = "feat: one idea") -> review.CommitRe
         sha=sha,
         subject=subject,
         findings=[finding],
-        counts=session.count_by_severity(findings=[finding]),
     )
 
 
@@ -294,7 +291,7 @@ def test_checkpoint_store_keeps_the_file_while_a_prefix_still_matches(
 
 
 def test_resolve_fix_cycle_counts_the_slot_and_flags_the_cap() -> None:
-    """Three recorded stops cap the slot; the fourth stop is the human's call."""
+    """Three recorded stops cap the slot; the fourth demands a strategy change."""
     first_cycle, first_capped = review.resolve_fix_cycle(
         fix_cycles={},
         parent_sha=WALK_BASE_SHA,
@@ -356,6 +353,7 @@ def test_handle_stopped_walk_names_the_full_walk_in_the_comment(
         walk=[review.CommitWalkEntry(sha="1" * 40, subject="s", message="m")],
         stopped_index=0,
         stopped_review=_faulty_review("1" * 40),
+        refused_findings=[],
     )
     exit_code = review.handle_stopped_walk(
         outcome=outcome,
@@ -370,15 +368,16 @@ def test_handle_stopped_walk_names_the_full_walk_in_the_comment(
     assert "stopped at commit 1 of 4" in posted[0]
 
 
-def test_render_fix_cycle_cap_comment_directs_the_escalation() -> None:
-    """The cap comment names the human act and quotes the findings."""
+def test_render_fix_cycle_cap_comment_demands_a_strategy_change() -> None:
+    """The cap comment names the strategy change and quotes the findings."""
     comment = review.render_fix_cycle_cap_comment(
         pull_request_number=PULL_REQUEST_NUMBER,
         commit_review=_faulty_review("2" * 40),
         maximum_fix_cycles=3,
     )
     assert "after 3 fix cycles" in comment
-    assert "needs-human" in comment
+    assert "Rewrite the commit differently" in comment
+    assert "needs-human" not in comment
     assert "A trailing blank line." in comment
     assert "## Reviewer agent report" not in comment
 
@@ -401,6 +400,9 @@ def _patch_walk_edges(
     monkeypatch.setattr(review, "commit_subject", lambda *, commit_sha: f"subject {commit_sha[:1]}")
     monkeypatch.setattr(review, "commit_message", lambda *, commit_sha: f"subject {commit_sha[:1]}")
     monkeypatch.setattr(review, "commit_diff", lambda *, commit_sha: f"diff {commit_sha[:1]}")
+    monkeypatch.setattr(
+        review, "commit_touched_paths", lambda *, commit_sha: ["gabarit/review.py"]
+    )
 
     def fake_session(*, model_name: str, bundle_path: Path, session_directory: Path) -> str:
         commit_number = bundle_path.name.removeprefix("commit-").removesuffix(".md")
@@ -409,20 +411,18 @@ def _patch_walk_edges(
 
     monkeypatch.setattr(session, "run_reviewer_session", fake_session)
 
-    def fake_evaluate(
-        *, answer_text: str
-    ) -> tuple[list[session.ReviewFinding], dict[session.FindingSeverity, int]]:
+    def fake_evaluate(*, answer_text: str) -> list[session.ReviewFinding]:
         position = int(answer_text.removeprefix("answer-")) - 1
         if position in faulty_positions:
-            finding = session.ReviewFinding(
-                severity=session.FindingSeverity.TO_FIX,
-                file="gabarit/review.py",
-                line=10,
-                rule="D7",
-                evidence="A trailing blank line.",
-            )
-            return [finding], session.count_by_severity(findings=[finding])
-        return [], session.count_by_severity(findings=[])
+            return [
+                session.ReviewFinding(
+                    file="gabarit/review.py",
+                    line=10,
+                    rule="D7",
+                    evidence="A trailing blank line.",
+                )
+            ]
+        return []
 
     monkeypatch.setattr(session, "evaluate_answer", fake_evaluate)
     return calls
@@ -601,3 +601,32 @@ def test_the_fix_cycle_cap_fails_closed_on_an_invalid_value(
     with pytest.raises(SystemExit) as excinfo:
         review.resolve_maximum_fix_cycles()
     assert excinfo.value.code == EXIT_CODE_PROTOCOL_FAILURE
+
+
+def test_the_walk_refuses_a_finding_that_cites_no_rule(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A ruleless finding is refused by the closure and never gates (ADR-0026)."""
+    _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    monkeypatch.setattr(
+        session,
+        "evaluate_answer",
+        lambda *, answer_text: [
+            session.ReviewFinding(
+                file="gabarit/review.py",
+                line=10,
+                rule="",
+                evidence="Something felt wrong.",
+            )
+        ],
+    )
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=["1" * 40, "2" * 40],
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+    )
+    assert outcome.stopped_index is None
+    assert all(not entry.findings for entry in outcome.commit_reviews)
+    assert len(outcome.refused_findings) == 2

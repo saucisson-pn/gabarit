@@ -19,8 +19,8 @@ def _clean_pull_request() -> dict[str, object]:
 
 
 def _clean_report() -> dict[str, object]:
-    """A review report with zero BLOCKING findings."""
-    return {"blocking_count": 0}
+    """A review report with zero findings."""
+    return {"finding_count": 0}
 
 
 def _green_check_runs() -> list[dict[str, object]]:
@@ -63,26 +63,26 @@ def test_criteria_refuse_an_unknown_base() -> None:
     assert "unknown branch" in reason
 
 
-def test_criteria_refuse_a_blocking_report() -> None:
-    """A nonzero blocking count is a refusal."""
+def test_criteria_refuse_a_report_with_findings() -> None:
+    """A nonzero finding count is a refusal (ADR-0026)."""
     accepted, reason = merge.evaluate_merge_criteria(
-        report={"blocking_count": 2},
+        report={"finding_count": 2},
         pull_request=_clean_pull_request(),
         check_runs=_green_check_runs(),
     )
     assert not accepted
-    assert "2 BLOCKING" in reason
+    assert "2 finding(s)" in reason
 
 
-def test_criteria_refuse_a_report_without_blocking_count() -> None:
-    """A report without a blocking count is not a merge ticket."""
+def test_criteria_refuse_a_report_without_a_finding_count() -> None:
+    """A report without a finding count is not a merge ticket."""
     accepted, reason = merge.evaluate_merge_criteria(
         report={},
         pull_request=_clean_pull_request(),
         check_runs=_green_check_runs(),
     )
     assert not accepted
-    assert "no blocking_count" in reason
+    assert "no finding_count" in reason
 
 
 def test_criteria_refuse_a_closed_pull_request() -> None:
@@ -207,7 +207,7 @@ def test_review_context_refuses_a_missing_head_sha() -> None:
 
 def _bound_report() -> dict[str, object]:
     """A review report bound, inside itself, to PR 41 and head abc123."""
-    return {"blocking_count": 0, "pr_number": 41, "head_sha": "abc123"}
+    return {"finding_count": 0, "pr_number": 41, "head_sha": "abc123"}
 
 
 def test_report_binding_accepts_this_pull_request_and_head() -> None:
@@ -223,7 +223,7 @@ def test_report_binding_refuses_a_report_without_binding() -> None:
     """A report predating the binding is stale, never a merge ticket."""
     with pytest.raises(SystemExit) as exit_information:
         merge.check_report_binding(
-            report={"blocking_count": 0},
+            report={"finding_count": 0},
             pull_request_number=41,
             head_sha="abc123",
         )
@@ -234,7 +234,7 @@ def test_report_binding_refuses_another_pull_request() -> None:
     """A report written for another pull request is stale."""
     with pytest.raises(SystemExit) as exit_information:
         merge.check_report_binding(
-            report={"blocking_count": 0, "pr_number": 40, "head_sha": "abc123"},
+            report={"finding_count": 0, "pr_number": 40, "head_sha": "abc123"},
             pull_request_number=41,
             head_sha="abc123",
         )
@@ -245,7 +245,7 @@ def test_report_binding_refuses_a_moved_head() -> None:
     """A report written for another head covers a branch that moved."""
     with pytest.raises(SystemExit) as exit_information:
         merge.check_report_binding(
-            report={"blocking_count": 0, "pr_number": 41, "head_sha": "def456"},
+            report={"finding_count": 0, "pr_number": 41, "head_sha": "def456"},
             pull_request_number=41,
             head_sha="abc123",
         )
@@ -356,9 +356,9 @@ def test_load_review_report_refuses_a_non_object(tmp_path: Path) -> None:
 def test_load_review_report_returns_the_validated_object(tmp_path: Path) -> None:
     """A valid report loads as a dictionary."""
     report_path = tmp_path / "report.json"
-    report_path.write_text('{"blocking_count": 0}', encoding="utf-8")
+    report_path.write_text('{"finding_count": 0}', encoding="utf-8")
     report = merge.load_review_report(report_file=str(report_path))
-    assert report == {"blocking_count": 0}
+    assert report == {"finding_count": 0}
 
 
 def test_load_review_context_refuses_a_missing_file(tmp_path: Path) -> None:

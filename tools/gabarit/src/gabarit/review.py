@@ -15,11 +15,15 @@ commit does, and the reviewer judges the diff against that stated
 intent. Nothing else enters the prompt: context isolation is
 enforced by construction, not by prompt discipline.
 
+The checklist is the closed universe of findings (ADR-0026): the
+driver refuses a finding that cites no rule or lives outside the
+diff under review - not counted, named in a warning on the record.
+
 Before the per-commit sessions run, the driver verifies the pull
 request goal's own mechanical claims: every backticked path-like
 token the goal cites must exist in the head tree, and every "lands
 with issue #N" claim must name a closed item - a violated or
-unverifiable claim is one BLOCKING finding in the aggregated report,
+unverifiable claim is one finding in the aggregated report,
 fail closed, whatever the commits look like (issue #20).
 
 After the per-commit sessions, the walk closes with one composition
@@ -40,8 +44,9 @@ resumed run re-uses the checkpointed prefix and pays only the
 unreviewed suffix, the walk stops at the first commit carrying ANY
 finding - a progress comment posts that commit's findings at once,
 never a verdict - and a commit slot is capped at a number of fix
-cycles read from ``GABARIT_FIX_CYCLE_CAP`` (three by default) before
-the escalation goes to the human. The stop comment
+cycles read from ``GABARIT_FIX_CYCLE_CAP`` (three by default) - a
+stop past the cap demands a different rewrite strategy, never a
+human (ADR-0026). The stop comment
 deliberately carries none of the merge gate's parsing lines: the
 aggregated report of the completed walk stays the only gate record.
 
@@ -73,8 +78,8 @@ pull request (ADR-0014): hard labels or hard paths force the core
 profile, only an all-mechanical change surface reviews on the cheap
 profile, and ``REVIEWER_MODEL`` keeps the last word; the chosen model
 is printed, posted, and recorded in the report and the review context.
-Exit codes: 0 zero BLOCKING, 1
-at least one BLOCKING, 2 protocol failure, 3 preconditions unmet
+Exit codes: 0 zero findings, 1
+at least one finding, 2 protocol failure, 3 preconditions unmet
 (the head was not pushed or CI had not concluded on it - not a
 verdict, not an attempt).
 
@@ -148,7 +153,6 @@ class CommitReview:
     sha: str
     subject: str
     findings: list[session.ReviewFinding]
-    counts: dict[session.FindingSeverity, int]
 
 
 @dataclass(frozen=True)
@@ -172,13 +176,16 @@ class CommitWalkOutcome:
     incremental walk stopped at (None: the walk completed). The
     stopped commit is never part of ``commit_reviews``: its review is
     a stop, not a checkpoint - the fixed replacement is reviewed
-    fresh under its own SHA (issue #139).
+    fresh under its own SHA (issue #139). ``refused_findings`` names
+    the findings the checklist closure refused (ADR-0026): they
+    never gate and never checkpoint.
     """
 
     commit_reviews: list[CommitReview]
     walk: list[CommitWalkEntry]
     stopped_index: int | None
     stopped_review: CommitReview | None
+    refused_findings: list[str]
 
 
 @dataclass(frozen=True)
@@ -340,9 +347,8 @@ def fetch_issue_state(*, repository_slug: str, issue_number: int) -> str | None:
 
 
 def goal_evidence_finding(*, evidence: str) -> session.ReviewFinding:
-    """Build one BLOCKING goal-evidence finding; the merge driver gates on it."""
+    """Build one goal-evidence finding; the merge driver gates on it."""
     return session.ReviewFinding(
-        severity=session.FindingSeverity.BLOCKING,
         file=GOAL_EVIDENCE_FILE,
         line=1,
         rule=GOAL_FINDING_RULE,
@@ -355,7 +361,7 @@ def verify_goal_evidence(
     goal_text: str,
     repository_slug: str,
 ) -> list[session.ReviewFinding]:
-    """Verify the goal's mechanical claims; every miss is BLOCKING.
+    """Verify the goal's mechanical claims; every miss is a finding.
 
     The reviewer session sees only its bundle, so it cannot check a
     claim about another item; the driver can, and a goal citing a path
@@ -421,6 +427,46 @@ def touched_paths(*, base_ref: str) -> list[str]:
     """The paths the branch touches over the base, from git, never from a session."""
     raw_output = run_git(arguments=["diff", "--name-only", f"origin/{base_ref}..HEAD"])
     return [line.strip() for line in raw_output.splitlines() if line.strip()]
+
+
+def commit_touched_paths(*, commit_sha: str) -> list[str]:
+    """The paths one commit touches, from git, never from a session."""
+    raw_output = run_git(
+        arguments=["diff-tree", "--no-commit-id", "--name-only", "-r", commit_sha]
+    )
+    return [line.strip() for line in raw_output.splitlines() if line.strip()]
+
+
+def enforce_finding_closure(
+    *,
+    findings: Sequence[session.ReviewFinding],
+    diff_paths: Sequence[str],
+) -> tuple[list[session.ReviewFinding], list[str]]:
+    """Refuse the findings outside the closed universe (ADR-0026).
+
+    A finding must cite a rule and live on the diff under review:
+    one without a rule, or anchored outside the diff, is not counted -
+    it is named in a warning instead. The reviewer's answer stays on
+    the record through the warning; the merge gate never sees it.
+    """
+    touched = set(diff_paths)
+    accepted: list[session.ReviewFinding] = []
+    refused: list[str] = []
+    for finding in findings:
+        if not finding.rule.strip():
+            refused.append(
+                f"a finding on {finding.file}:{finding.line} cites no rule -"
+                " refused, not counted (ADR-0026)"
+            )
+        elif finding.file not in touched:
+            refused.append(
+                f"a finding on {finding.file}:{finding.line} ({finding.rule})"
+                " is outside the diff under review - refused, not counted"
+                " (ADR-0026)"
+            )
+        else:
+            accepted.append(finding)
+    return accepted, refused
 
 
 def matches_any_pattern(*, path: str, patterns: Sequence[str]) -> bool:
@@ -518,7 +564,7 @@ def render_walk_section(
         if findings:
             for finding_index, finding in enumerate(findings):
                 block_parts.append(
-                    f"- finding {finding_index}: [{finding.severity.value}]"
+                    f"- finding {finding_index}:"
                     f" {finding.file}:{finding.line} - {finding.rule} - {finding.evidence}"
                 )
         else:
@@ -562,9 +608,8 @@ def apply_supersessions(
     cannot be resolved - an unknown commit, an out-of-range index -
     prints a warning and the finding stands. The first supersession
     for a given finding wins; a duplicate warns and changes nothing.
-    Returns the rebuilt reviews - superseded findings annotated, their
-    counts recomputed standing - and the number of findings
-    superseded (issue #50).
+    Returns the rebuilt reviews - superseded findings annotated - and
+    the number of findings superseded (issue #50).
     """
     superseded_evidence_by_key: dict[tuple[str, int], str] = {}
     findings_by_sha = {
@@ -610,7 +655,6 @@ def apply_supersessions(
                 sha=commit_review.sha,
                 subject=commit_review.subject,
                 findings=rebuilt_findings,
-                counts=session.count_standing_by_severity(findings=rebuilt_findings),
             )
         )
     return rebuilt_reviews, superseded_count
@@ -619,7 +663,6 @@ def apply_supersessions(
 def finding_payload(*, finding: session.ReviewFinding) -> dict[str, object]:
     """Render one finding as plain JSON data."""
     payload: dict[str, object] = {
-        "severity": finding.severity.value,
         "file": finding.file,
         "line": finding.line,
         "rule": finding.rule,
@@ -680,22 +723,16 @@ def finding_from_payload(*, payload: object) -> session.ReviewFinding | None:
     """Rebuild one stored finding; None means: not a stored finding."""
     if not isinstance(payload, dict):
         return None
-    severity = payload.get("severity")
     file_name = payload.get("file")
     line = payload.get("line")
     rule = payload.get("rule")
     evidence = payload.get("evidence")
     superseded_evidence = payload.get("superseded_evidence")
-    if not all(isinstance(value, str) for value in (severity, file_name, rule, evidence)):
+    if not all(isinstance(value, str) for value in (file_name, rule, evidence)):
         return None
     if not isinstance(line, int) or isinstance(line, bool):
         return None
-    try:
-        finding_severity = session.FindingSeverity(cast("str", severity))
-    except ValueError:
-        return None
     return session.ReviewFinding(
-        severity=finding_severity,
         file=cast("str", file_name),
         line=line,
         rule=cast("str", rule),
@@ -729,7 +766,6 @@ def commit_review_from_payload(*, payload: object) -> CommitReview | None:
         sha=sha,
         subject=subject,
         findings=findings,
-        counts=session.count_by_severity(findings=findings),
     )
 
 
@@ -918,7 +954,8 @@ def resolve_fix_cycle(
     A slot is the child of one parent SHA: an amend keeps the parent,
     so the count follows the commit position, not the changing SHAs.
     Recorded stops mean corrections were tried; a stop past the cap
-    at the same slot is the human's call (issues #139, #154).
+    at the same slot demands a different rewrite strategy, never a
+    human (issues #139, #154, ADR-0026).
     """
     recorded = fix_cycles.get(parent_sha, 0)
     return recorded + 1, recorded >= maximum_fix_cycles
@@ -948,7 +985,6 @@ def render_goal_progress_comment(
                 session.render_commit_section(
                     commit_label="Pull request goal evidence (driver-verified)",
                     findings=list(goal_findings),
-                    counts=session.count_by_severity(findings=list(goal_findings)),
                 ),
                 "",
                 "Fix the goal (a `gh pr edit` body correction, or the code a"
@@ -995,7 +1031,6 @@ def render_progress_comment(
                         f" ({commit_review.subject})"
                     ),
                     findings=commit_review.findings,
-                    counts=commit_review.counts,
                 ),
                 "",
                 f"Progress: the first {commit_position} commit(s) of the walk"
@@ -1021,12 +1056,12 @@ def render_fix_cycle_cap_comment(
     commit_review: CommitReview,
     maximum_fix_cycles: int,
 ) -> str:
-    """The cap comment: no further session on this slot, the human decides.
+    """The cap comment: no further session on this slot, the strategy changes.
 
     Corrections were tried up to the cap and the commit still carries
-    findings: the finding is either contested (a false positive to
-    argue in the open) or beyond the session. Either way the next
-    act is human (issues #139, #154).
+    findings: another amend of the same shape would re-run the same
+    attempt. The next act is a different rewrite strategy - never a
+    human (issues #139, #154, ADR-0026).
     """
     return (
         "\n".join(
@@ -1040,9 +1075,12 @@ def render_fix_cycle_cap_comment(
                 " (issues #139, #154). The incremental walk parks here: no further"
                 " reviewer session runs on this commit slot.",
                 "",
-                "Escalate: label the backing issue `needs-human`, quote the"
-                " findings below, and name what the fixes tried. The"
-                " human decides in the open, on the record.",
+                "Change strategy: another amend of the same shape will hit"
+                " the same findings. Rewrite the commit differently - a"
+                " different decomposition, a different approach - then push"
+                " (force-with-lease), wait for CI, and re-run `make review"
+                " PR=...`. No human in the loop (ADR-0026): the loop"
+                " continues until a pass emits zero findings.",
                 "",
                 session.render_commit_section(
                     commit_label=(
@@ -1050,7 +1088,6 @@ def render_fix_cycle_cap_comment(
                         f" ({commit_review.subject}), last review"
                     ),
                     findings=commit_review.findings,
-                    counts=commit_review.counts,
                 ),
             ]
         )
@@ -1083,6 +1120,7 @@ def render_report_payload(
     commit_reviews: Sequence[CommitReview],
     goal_findings: Sequence[session.ReviewFinding],
     composition_findings: Sequence[session.ReviewFinding],
+    refused_findings: Sequence[str],
     reviewer_model: str,
     pull_request_number: int,
     head_sha: str,
@@ -1098,7 +1136,8 @@ def render_report_payload(
     The totals count only what stands at the head (issue #50): a
     superseded per-commit finding stays listed, with its superseding
     evidence, and leaves every gate count. The composition findings
-    count at their own severity.
+    count like any other, and the findings the closure refused
+    (ADR-0026) are named in the payload, never counted.
     """
     standing_findings = [
         finding
@@ -1107,7 +1146,6 @@ def render_report_payload(
         if finding.superseded_evidence is None
     ]
     all_findings = standing_findings + list(goal_findings) + list(composition_findings)
-    total_counts = session.count_by_severity(findings=all_findings)
     superseded_count = sum(
         1
         for commit_review in commit_reviews
@@ -1119,6 +1157,7 @@ def render_report_payload(
         "composition_findings": [
             finding_payload(finding=finding) for finding in composition_findings
         ],
+        "refused_findings": list(refused_findings),
         "reviewer_model": reviewer_model,
         "pr_number": pull_request_number,
         "head_sha": head_sha,
@@ -1130,15 +1169,10 @@ def render_report_payload(
                 "findings": [
                     finding_payload(finding=finding) for finding in commit_review.findings
                 ],
-                "blocking_count": commit_review.counts[session.FindingSeverity.BLOCKING],
-                "to_fix_count": commit_review.counts[session.FindingSeverity.TO_FIX],
-                "suggestion_count": commit_review.counts[session.FindingSeverity.SUGGESTION],
             }
             for commit_review in commit_reviews
         ],
-        "blocking_count": total_counts[session.FindingSeverity.BLOCKING],
-        "to_fix_count": total_counts[session.FindingSeverity.TO_FIX],
-        "suggestion_count": total_counts[session.FindingSeverity.SUGGESTION],
+        "finding_count": session.count_standing_findings(findings=all_findings),
     }
 
 
@@ -1147,6 +1181,7 @@ def render_review_comment(
     commit_reviews: Sequence[CommitReview],
     goal_findings: Sequence[session.ReviewFinding],
     composition_findings: Sequence[session.ReviewFinding],
+    refused_findings: Sequence[str],
     reviewer_model: str,
     profile_note: str,
     pull_request_number: int,
@@ -1172,7 +1207,6 @@ def render_review_comment(
         if finding.superseded_evidence is None
     ]
     all_findings = standing_findings + list(goal_findings) + list(composition_findings)
-    total_counts = session.count_by_severity(findings=all_findings)
     superseded_count = sum(
         1
         for commit_review in commit_reviews
@@ -1195,18 +1229,21 @@ def render_review_comment(
     comment_parts.append(
         f"{len(commit_reviews)} commit(s) reviewed, each by one isolated"
         " reviewer session, plus one composition pass over the walk:"
-        f" **BLOCKING** {total_counts[session.FindingSeverity.BLOCKING]},"
-        f" **TO-FIX** {total_counts[session.FindingSeverity.TO_FIX]},"
-        f" **SUGGESTION** {total_counts[session.FindingSeverity.SUGGESTION]},"
-        f" {superseded_count} finding(s) superseded at head."
+        f" {session.count_standing_findings(findings=all_findings)} finding(s),"
+        f" {superseded_count} superseded at head."
     )
+    if refused_findings:
+        comment_parts.append("")
+        comment_parts.append("### Refused findings (not counted, ADR-0026)")
+        comment_parts.append("")
+        for refusal in refused_findings:
+            comment_parts.append(f"- {refusal}.")
     if goal_findings:
         comment_parts.append("")
         comment_parts.append(
             session.render_commit_section(
                 commit_label="Pull request goal evidence (driver-verified)",
                 findings=goal_findings,
-                counts=session.count_by_severity(findings=goal_findings),
             )
         )
     for commit_review in commit_reviews:
@@ -1217,7 +1254,6 @@ def render_review_comment(
                     f"Commit {commit_review.sha[:SHORT_SHA_LENGTH]}: {commit_review.subject}"
                 ),
                 findings=commit_review.findings,
-                counts=commit_review.counts,
             )
         )
     comment_parts.append("")
@@ -1225,14 +1261,13 @@ def render_review_comment(
         session.render_commit_section(
             commit_label=COMPOSITION_SECTION_LABEL,
             findings=composition_findings,
-            counts=session.count_by_severity(findings=composition_findings),
         )
     )
     comment_parts.append("")
     comment_parts.append(
         "The reviewer never merges and never modifies code (ADR-0006)."
         " The merge driver (`make merge-pr`) refuses to merge while any"
-        " BLOCKING finding stands (ADR-0005)."
+        " finding stands (ADR-0005, ADR-0026)."
     )
     return "\n".join(comment_parts)
 
@@ -1329,7 +1364,9 @@ def run_commit_walk(
     produced, each against its own bundle and nothing else. A
     reviewer answer that violates the contract raises
     ``ReviewProtocolError``; the driver turns that into protocol
-    failure.
+    failure. The checklist closure (ADR-0026) runs per commit: a
+    finding that cites no rule or lives outside that commit's diff
+    is refused, named in a warning, and never counted.
 
     The incremental walk (flag on, ADR-0021 draft, issue #139) re-uses
     the checkpointed prefix without a session, checkpoints every clean
@@ -1347,6 +1384,7 @@ def run_commit_walk(
     )
     commit_reviews: list[CommitReview] = []
     walk: list[CommitWalkEntry] = []
+    refused_walk_findings: list[str] = []
     for commit_index, commit_sha in enumerate(commit_shas, start=1):
         commit_position = commit_index - 1
         commit_subject_text = commit_subject(commit_sha=commit_sha)
@@ -1390,17 +1428,23 @@ def run_commit_walk(
             session_directory=sessions_root / f"commit-{commit_index:02d}",
         )
         try:
-            findings, counts = session.evaluate_answer(answer_text=answer_text)
+            findings = session.evaluate_answer(answer_text=answer_text)
         except session.ReviewProtocolError as protocol_error:
             raise session.ReviewProtocolError(
                 f"the reviewer answer for commit {commit_sha}"
                 f" violated the contract: {protocol_error}"
             ) from protocol_error
+        accepted_findings, commit_refused = enforce_finding_closure(
+            findings=findings,
+            diff_paths=commit_touched_paths(commit_sha=commit_sha),
+        )
+        refused_walk_findings.extend(commit_refused)
+        for refusal in commit_refused:
+            print(f"Warning: {refusal}.")
         commit_review = CommitReview(
             sha=commit_sha,
             subject=commit_subject_text,
-            findings=findings,
-            counts=counts,
+            findings=accepted_findings,
         )
         if incremental and commit_review.findings:
             return CommitWalkOutcome(
@@ -1408,6 +1452,7 @@ def run_commit_walk(
                 walk=walk,
                 stopped_index=commit_position,
                 stopped_review=commit_review,
+                refused_findings=refused_walk_findings,
             )
         commit_reviews.append(commit_review)
         if incremental and state.checkpoint_path is not None:
@@ -1420,15 +1465,15 @@ def run_commit_walk(
             )
         print(
             f"Commit {commit_sha[:SHORT_SHA_LENGTH]}:"
-            f" {counts[session.FindingSeverity.BLOCKING]} BLOCKING,"
-            f" {counts[session.FindingSeverity.TO_FIX]} TO-FIX,"
-            f" {counts[session.FindingSeverity.SUGGESTION]} SUGGESTION."
+            f" {len(accepted_findings)} finding(s),"
+            f" {len(commit_refused)} refused by the closure."
         )
     return CommitWalkOutcome(
         commit_reviews=commit_reviews,
         walk=walk,
         stopped_index=None,
         stopped_review=None,
+        refused_findings=refused_walk_findings,
     )
 
 
@@ -1441,7 +1486,7 @@ def run_composition_pass(
     base_ref: str,
     reviewer_model: str,
     sessions_root: Path,
-) -> tuple[list[CommitReview], list[session.ReviewFinding]]:
+) -> tuple[list[CommitReview], list[session.ReviewFinding], list[str]]:
     """Run the composition session over the walk, then apply its supersessions.
 
     The one session that sees the whole sequence (H5, issue #50): its
@@ -1450,6 +1495,9 @@ def run_composition_pass(
     ``ReviewProtocolError`` (protocol failure); the supersessions it
     carries are resolved fail-closed against the walk, and the
     returned reviews count only the findings standing at the head.
+    The checklist closure (ADR-0026) runs over the whole diff: a
+    composition finding that cites no rule or lives outside the
+    diff is refused, named in a warning, and never counted.
     """
     full_diff_text = run_git(arguments=["diff", "--no-color", f"origin/{base_ref}..HEAD"])
     composition_bundle_path = REVIEW_DIRECTORY / COMPOSITION_BUNDLE_FILE_NAME
@@ -1476,18 +1524,22 @@ def run_composition_pass(
         raise session.ReviewProtocolError(
             f"the composition answer violated the contract: {protocol_error}"
         ) from protocol_error
+    accepted_composition, composition_refused = enforce_finding_closure(
+        findings=composition_findings,
+        diff_paths=touched_paths(base_ref=base_ref),
+    )
+    for refusal in composition_refused:
+        print(f"Warning: {refusal}.")
     rebuilt_reviews, superseded_count = apply_supersessions(
         commit_reviews=commit_reviews,
         supersessions=supersessions,
     )
-    composition_counts = session.count_by_severity(findings=composition_findings)
     print(
-        f"Composition pass: {composition_counts[session.FindingSeverity.BLOCKING]} BLOCKING,"
-        f" {composition_counts[session.FindingSeverity.TO_FIX]} TO-FIX,"
-        f" {composition_counts[session.FindingSeverity.SUGGESTION]} SUGGESTION,"
+        f"Composition pass: {len(accepted_composition)} finding(s),"
+        f" {len(composition_refused)} refused by the closure,"
         f" {superseded_count} finding(s) superseded at head."
     )
-    return rebuilt_reviews, composition_findings
+    return rebuilt_reviews, accepted_composition, composition_refused
 
 
 def resolve_reviewer_model(
@@ -1593,7 +1645,7 @@ def handle_stopped_walk(
         )
         print(
             "Fix-cycle cap exceeded on this commit slot -"
-            " the escalation goes to the human (issues #139, #154).",
+            " the rewrite strategy must change (issues #139, #154, ADR-0026).",
             file=sys.stderr,
         )
         return EXIT_CODE_CRITERIA_UNMET
@@ -1625,6 +1677,7 @@ def write_review_artifacts(
     commit_reviews: Sequence[CommitReview],
     goal_findings: Sequence[session.ReviewFinding],
     composition_findings: Sequence[session.ReviewFinding],
+    refused_findings: Sequence[str],
     reviewer_model: str,
     profile_note: str,
     pull_request_number: int,
@@ -1638,6 +1691,7 @@ def write_review_artifacts(
                 commit_reviews=commit_reviews,
                 goal_findings=goal_findings,
                 composition_findings=composition_findings,
+                refused_findings=refused_findings,
                 reviewer_model=reviewer_model,
                 pull_request_number=pull_request_number,
                 head_sha=head_sha,
@@ -1651,6 +1705,7 @@ def write_review_artifacts(
             commit_reviews=commit_reviews,
             goal_findings=goal_findings,
             composition_findings=composition_findings,
+            refused_findings=refused_findings,
             reviewer_model=reviewer_model,
             profile_note=profile_note,
             pull_request_number=pull_request_number,
@@ -1681,7 +1736,7 @@ def verdict_exit_code(
         if finding.superseded_evidence is None
     ]
     all_findings = standing_findings + list(goal_findings) + list(composition_findings)
-    if session.count_by_severity(findings=all_findings)[session.FindingSeverity.BLOCKING] > 0:
+    if session.count_standing_findings(findings=all_findings) > 0:
         return EXIT_CODE_CRITERIA_UNMET
     if incremental and checkpoint_path is not None:
         checkpoint_path.unlink(missing_ok=True)
@@ -1737,7 +1792,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     goal_findings = verify_goal_evidence(goal_text=goal_text, repository_slug=repository_slug)
     if goal_findings:
         print(
-            f"Pull request goal: {len(goal_findings)} BLOCKING evidence"
+            f"Pull request goal: {len(goal_findings)} goal-evidence"
             " finding(s) - the merge driver will refuse."
         )
     incremental = incremental_review_enabled()
@@ -1789,7 +1844,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         )
         if stop_exit is not None:
             return stop_exit
-        commit_reviews, composition_findings = run_composition_pass(
+        commit_reviews, composition_findings, composition_refused = run_composition_pass(
             goal_text=goal_text,
             walk=walk_outcome.walk,
             commit_reviews=walk_outcome.commit_reviews,
@@ -1805,6 +1860,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         commit_reviews=commit_reviews,
         goal_findings=goal_findings,
         composition_findings=composition_findings,
+        refused_findings=[*walk_outcome.refused_findings, *composition_refused],
         reviewer_model=reviewer_model,
         profile_note=profile_note,
         pull_request_number=arguments.pr_number,

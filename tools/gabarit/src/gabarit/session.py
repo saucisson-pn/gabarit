@@ -31,7 +31,6 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -48,7 +47,7 @@ DEFAULT_SESSION_TIME_LIMIT_SECONDS = 1800
 # thousand-line diff, and paging a ~14k-line bundle in 2000-line reads
 # alone costs more turns than 8, so the session would die at the turn
 # limit without ever answering. The budget bounds session cost, not the
-# verdict: findings and severities are unchanged.
+# verdict: the findings are unchanged.
 MAXIMUM_SESSION_TURNS = 32
 
 BUNDLE_FILE_NAME = "bundle.md"
@@ -57,34 +56,22 @@ PROMPT_FILE_NAME = "prompt.md"
 
 EXIT_CODE_PROTOCOL_FAILURE = 2
 
-UNKNOWN_SEVERITY_NOTE = (
-    "unknown severity reported by the reviewer - treated as BLOCKING (fail-closed)"
-)
-
 
 class ReviewProtocolError(RuntimeError):
     """The reviewer answer violated the report contract."""
-
-
-class FindingSeverity(StrEnum):
-    """The severity ladder of the review report (ADR-0006)."""
-
-    BLOCKING = "BLOCKING"
-    TO_FIX = "TO-FIX"
-    SUGGESTION = "SUGGESTION"
 
 
 @dataclass(frozen=True)
 class ReviewFinding:
     """One finding: a rule, a place, and the evidence for it.
 
+    There is one finding level: a finding is an error (ADR-0026).
     ``superseded_evidence`` is set only by the composition pass, when
     the head state dissolves the finding: the finding keeps its
-    severity and evidence - the record of what the per-commit session
-    saw - and stops counting toward the merge gate (issue #50).
+    evidence - the record of what the per-commit session saw - and
+    stops counting toward the merge gate (issue #50).
     """
 
-    severity: FindingSeverity
     file: str
     line: int
     rule: str
@@ -125,7 +112,6 @@ Answer with a single JSON object, nothing else, in exactly this shape:
 {
   "findings": [
     {
-      "severity": "BLOCKING" | "TO-FIX" | "SUGGESTION",
       "file": "path from the diff",
       "line": 42,
       "rule": "the violated rule, in a few words",
@@ -135,11 +121,12 @@ Answer with a single JSON object, nothing else, in exactly this shape:
   "recommendation": "merge" | "iterate"
 }
 
-Severity contract: BLOCKING = violates a checklist rule, an ADR or the \
-acceptance criteria, no merge until fixed. TO-FIX = real problem, merge \
-can proceed only if trivial and tracked. SUGGESTION = advisory, never \
-blocks. Zero findings is a valid answer. You never merge, never modify \
-code, and never soften a violation.\""""
+Finding contract: a finding is an error - one level, no severities \
+(ADR-0026). Every finding must cite a rule of the review checklist \
+and live on the diff of the commit under review: a problem you cannot \
+attach to a checklist rule or to a line of this diff is not a finding. \
+Zero findings is a valid answer. You never merge, never modify code, \
+and never soften a violation.\""""
 
 
 REVIEWER_PROMPT_TEXT = f"""You are reviewing one commit of a pull \
@@ -153,8 +140,8 @@ Read `bundle.md`, judge ONLY the diff of the commit under review \
 against its own message and the pull request's goal, seeking \
 counterexamples, then answer with a single JSON object, nothing else, \
 in exactly the shape the role contract in the bundle defines (findings \
-with severity, file, line, rule, evidence, then recommendation). Zero \
-findings is a valid answer.
+with file, line, rule, evidence, then recommendation). Zero findings \
+is a valid answer.
 Budget your session: it ends after at most {MAXIMUM_SESSION_TURNS} \
 turns, whatever you have found by then. Reserve your final turn for \
 the answer itself - a session that ends before its JSON answer is \
@@ -197,7 +184,6 @@ Answer with a single JSON object, nothing else, in exactly this shape:
 {
   "findings": [
     {
-      "severity": "BLOCKING" | "TO-FIX" | "SUGGESTION",
       "file": "path from the whole diff",
       "line": 42,
       "rule": "the violated rule, in a few words",
@@ -214,12 +200,13 @@ Answer with a single JSON object, nothing else, in exactly this shape:
   "recommendation": "merge" | "iterate"
 }
 
-Severity contract: BLOCKING = violates a checklist rule, an ADR or the \
-acceptance criteria, no merge until fixed. TO-FIX = real problem, merge \
-can proceed only if trivial and tracked. SUGGESTION = advisory, never \
-blocks. Zero findings and zero supersessions are valid answers. You \
-never merge, never modify code, never soften a violation, and never \
-supersede a finding the head state still carries."""
+Finding contract: a finding is an error - one level, no severities \
+(ADR-0026). Every finding must cite a rule of the review checklist \
+and live on the whole base-to-head diff: a problem you cannot attach \
+to a checklist rule or to a line of that diff is not a finding. Zero \
+findings and zero supersessions are valid answers. You never merge, \
+never modify code, never soften a violation, and never supersede a \
+finding the head state still carries."""
 
 
 COMPOSITION_PROMPT_TEXT = f"""You are closing the review of a pull \
@@ -434,13 +421,10 @@ def parse_finding(*, finding_container: object) -> ReviewFinding:
     """Validate and narrow one finding entry, or fail closed."""
     if not isinstance(finding_container, dict):
         raise ReviewProtocolError("a finding is not an object")
-    severity_container: object = finding_container.get("severity")
     file_container: object = finding_container.get("file")
     line_container: object = finding_container.get("line")
     rule_container: object = finding_container.get("rule")
     evidence_container: object = finding_container.get("evidence")
-    if not isinstance(severity_container, str):
-        raise ReviewProtocolError("a finding has no severity")
     if not isinstance(file_container, str):
         raise ReviewProtocolError("a finding has no file")
     if not isinstance(rule_container, str):
@@ -449,19 +433,7 @@ def parse_finding(*, finding_container: object) -> ReviewFinding:
         raise ReviewProtocolError("a finding has no evidence")
     if not isinstance(line_container, int):
         raise ReviewProtocolError("a finding has no integer line")
-    try:
-        severity = FindingSeverity(severity_container)
-    except ValueError:
-        # Fail closed: an unreadable severity blocks the merge, never enables it.
-        return ReviewFinding(
-            severity=FindingSeverity.BLOCKING,
-            file=file_container,
-            line=line_container,
-            rule=severity_container,
-            evidence=UNKNOWN_SEVERITY_NOTE,
-        )
     return ReviewFinding(
-        severity=severity,
         file=file_container,
         line=line_container,
         rule=rule_container,
@@ -524,42 +496,22 @@ def parse_composition_report(*, answer_text: str) -> tuple[list[ReviewFinding], 
     return findings, supersessions
 
 
-def count_by_severity(*, findings: Sequence[ReviewFinding]) -> dict[FindingSeverity, int]:
-    """Recompute the counts locally - the session's own counts are never trusted."""
-    counts = dict.fromkeys(FindingSeverity, 0)
-    for finding in findings:
-        counts[finding.severity] += 1
-    return counts
+def count_standing_findings(*, findings: Sequence[ReviewFinding]) -> int:
+    """Recompute the standing count locally - never trust the session's own.
 
-
-def count_standing_by_severity(*, findings: Sequence[ReviewFinding]) -> dict[FindingSeverity, int]:
-    """Count only the findings that still stand at the head (issue #50).
-
-    A superseded finding stays on the record, listed with its head
-    evidence; it stops counting toward the merge gate.
+    A superseded finding stays on the record and stops counting toward
+    the merge gate (issue #50); with one finding level (ADR-0026) the
+    standing count is the whole verdict.
     """
-    counts = dict.fromkeys(FindingSeverity, 0)
-    for finding in findings:
-        if finding.superseded_evidence is None:
-            counts[finding.severity] += 1
-    return counts
+    return sum(1 for finding in findings if finding.superseded_evidence is None)
 
 
-def render_commit_section(
-    *,
-    commit_label: str,
-    findings: Sequence[ReviewFinding],
-    counts: dict[FindingSeverity, int],
-) -> str:
+def render_commit_section(*, commit_label: str, findings: Sequence[ReviewFinding]) -> str:
     """Render one commit's block of the pull request review comment."""
     section_parts: list[str] = []
     section_parts.append(f"### {commit_label}")
     section_parts.append("")
-    section_parts.append(
-        f"- **BLOCKING**: {counts[FindingSeverity.BLOCKING]}"
-        f" - **TO-FIX**: {counts[FindingSeverity.TO_FIX]}"
-        f" - **SUGGESTION**: {counts[FindingSeverity.SUGGESTION]}"
-    )
+    section_parts.append(f"- **Findings**: {count_standing_findings(findings=findings)}")
     section_parts.append("")
     superseded_count = sum(1 for finding in findings if finding.superseded_evidence is not None)
     if superseded_count:
@@ -569,8 +521,8 @@ def render_commit_section(
         )
         section_parts.append("")
     if findings:
-        section_parts.append("| Severity | Location | Rule | Evidence |")
-        section_parts.append("| --- | --- | --- | --- |")
+        section_parts.append("| Location | Rule | Evidence |")
+        section_parts.append("| --- | --- | --- |")
         for finding in findings:
             safe_evidence = finding.evidence.replace("|", "\\|").replace("\n", " ")
             if finding.superseded_evidence is not None:
@@ -582,7 +534,7 @@ def render_commit_section(
                 )
             safe_rule = finding.rule.replace("|", "\\|").replace("\n", " ")
             section_parts.append(
-                f"| {finding.severity.value} | {finding.file}:{finding.line}"
+                f"| {finding.file}:{finding.line}"
                 f" | {safe_rule} | {safe_evidence} |"
             )
     else:
@@ -590,18 +542,15 @@ def render_commit_section(
     return "\n".join(section_parts)
 
 
-def evaluate_answer(
-    *,
-    answer_text: str,
-) -> tuple[list[ReviewFinding], dict[FindingSeverity, int]]:
-    """Narrow, parse and count one reviewer answer, in one place.
+def evaluate_answer(*, answer_text: str) -> list[ReviewFinding]:
+    """Narrow and parse one reviewer answer, in one place.
 
-    The counts are recomputed here, never trusted from the session
-    (ADR-0006). Raises ReviewProtocolError on any contract violation;
+    The findings are validated here, never trusted raw from the
+    session (ADR-0006); every count is recomputed locally at the
+    gate. Raises ReviewProtocolError on any contract violation;
     the review driver turns that into protocol failure.
     """
-    findings = parse_report(answer_text=narrow_json_answer(answer_text=answer_text))
-    return findings, count_by_severity(findings=findings)
+    return parse_report(answer_text=narrow_json_answer(answer_text=answer_text))
 
 
 def evaluate_composition_answer(
