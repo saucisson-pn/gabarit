@@ -54,7 +54,7 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 | [0003](adr-0003-typing-logging-and-apis.md) | Precise typing with one reference checker; structured logging as executable comments; REST with best practices |
 | [0004](adr-0004-quality-and-security-gates.md) | Quality gates, security gates, anti-complacency tests |
 | [0005](adr-0005-branch-model-and-worklog.md) | Branch model main/daily/work; criteria-checked merge and body-update paths, branches never diverge; per-record worklog |
-| [0006](adr-0006-agent-protocol.md) | Two-agent protocol with isolated per-commit local review, budgets, GitHub-only contact channel (amended 2026-12-09), runtime permissions, active CI wait |
+| [0006](adr-0006-agent-protocol.md) | Two-agent protocol with isolated per-commit local review, GitHub-only contact channel, no work budgets (amended 2026-12-09), runtime permissions, active CI wait |
 | [0007](adr-0007-unattended-loop.md) | The unified unattended loop: one fresh headless session per item, control-issue directives, the pipeline on every reference, claims first, recovery, anti-spin (amended 2026-12-09) |
 | [0008](adr-0008-agent-era-engineering-rules.md) | Agent-era engineering rules: token economics, typing/abstraction and test doctrine, durable-data doctrine, review allocation, the unattended loop (amended 2026-12-09) |
 | [0009](adr-0009-no-releases.md) | No release machinery: builds are commit SHAs, external milestones are plain git tags (superseded by 0018 on the template clause) |
@@ -69,8 +69,8 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 | [0018](adr-0018-published-tooling-package.md) | The published tooling package: sync-by-bump instances, the single CLI `gabarit`, semver, tag-only trusted publishing |
 | [0019](adr-0019-infrastructure-failure-retry.md) | One automatic retry when a session dies of a provider-side failure (draft; flag `GABARIT_INFRA_RETRY`, default off) |
 | [0020](adr-0020-instance-pool.md) | The instance pool: one agent across the sibling instances, loop-pool (draft; flag `GABARIT_POOL`, default off; amended 2026-12-09) |
-| [0021](adr-0021-incremental-review.md) | The incremental review walk: checkpoint by SHA, fail-fast on any finding, the per-slot fix-cycle cap (draft; flag `GABARIT_INCREMENTAL_REVIEW`, default off) |
+| [0021](adr-0021-incremental-review.md) | The incremental review walk: checkpoint by SHA, fail-fast on any finding, uncapped fix cycles (draft; flag `GABARIT_INCREMENTAL_REVIEW`, default off; amended 2026-12-09) |
 | [0022](adr-0022-rebase-first.md) | Rebase-first: the review refuses a stale base before any session (draft; flag `GABARIT_REBASE_FIRST`, default off) |
 | [0023](adr-0023-control-issue-recycling.md) | Control-issue recycling: the loop closes a stale-dated control issue and creates the day's dated one; references never carry over (draft; opened 2026-12-08; amended 2026-12-09) |
 | [0024](adr-0024-disposable-control-issue.md) | The disposable control issue: re-resolved on every pass, retired by stop; the loop runs until killed on the machine (draft; opened 2026-12-08; amended 2026-12-09) |
-| [0025](adr-0025-commit-consolidation.md) | Commit consolidation: the integration rewrites a pull request's commits into coherent, incremental sets before the per-commit review (draft; opened 2026-12-08) |
+| [0025](adr-0025-commit-consolidation.md) | Commit consolidation: the pipeline's rework session re-carves a pull request into coherent, incremental sets before the per-commit review, uncapped (draft; opened 2026-12-08; amended 2026-12-09) |

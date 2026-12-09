@@ -10,8 +10,9 @@
   incremental sets before the per-commit review runs - answered on
   the record (a non-incremental residue warns while the review
   proceeds, never a gate), and owner directives of 2026-12-09 (chat),
-  which moved the pass to a dedicated rework session and made the
-  pipeline driver its spender.
+  which moved the pass to a dedicated rework session, made the
+  pipeline driver its spender, and removed the rework-cycle cap
+  (issue #183).
 
 ## Context
 
@@ -97,6 +98,11 @@ shaped.
   on findings, merge on a clean verdict, under a rework-cycle cap
   (`GABARIT_REWORK_CYCLES`, default 3) that parks the pull request
   instead of looping.
+- Third amendment (owner directive of 2026-12-09, chat, issue
+  #183): the rework-cycle cap named above is removed -
+  `GABARIT_REWORK_CYCLES` dies with it. The pipeline reworks a pull
+  request until the walk is clean or a protocol failure parks it;
+  convergence is the contract (ADR-0026), never a count.
 - The consolidation runs before the FIRST review: the coverage record
   is SHA-bound (ADR-0016) and a rewritten SHA is unreviewed history,
   so the review of the consolidated head re-pays the rewritten

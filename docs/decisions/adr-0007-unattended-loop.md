@@ -68,11 +68,13 @@ night.
   the loop), the triage gate, the recovery of referenced pull
   requests, the cost export, the escalation-evidence check and the
   label routing are unchanged. The settings rename `NIGHT_*` to
-  `LOOP_*` (`LOOP_MAX_TURNS`, `LOOP_TIME_LIMIT_SECONDS`,
-  `LOOP_HEARTBEAT_SECONDS`, `LOOP_LOG_FILE`, `LOOP_MODEL`,
+  `LOOP_*` (`LOOP_HEARTBEAT_SECONDS`, `LOOP_LOG_FILE`, `LOOP_MODEL`,
   `LOOP_SESSION_VERBOSE`, `LOOP_POLL_SECONDS`, `LOOP_ONCE`,
   `LOOP_WATERLINE`); the trace, the state and the prompts live under
-  `.loop/`.
+  `.loop/`. The turn and time budgets die on the same directive
+  (issue #183): a developer session runs to its natural end, and
+  the only surviving bound is the reviewer session's reasoning-turn
+  limit.
 - **Amendment 2026-12-09 - the escalation watch** (issue #179): an
   item the loop parked with an escalation label (`blocked`,
   `needs-human`) is watched, its watermark recorded; a later

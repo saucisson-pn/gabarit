@@ -1,6 +1,8 @@
 # ADR-0021: The incremental review walk - checkpoint by SHA, fail-fast on any finding
 
-- Status: draft (draft window per ADR-0011; opened 2026-12-07)
+- Status: draft (draft window per ADR-0011; opened 2026-12-07;
+  amended 2026-12-09 to drop the fix-cycle cap and the session time
+  budget - owner directive, chat, issue #183)
 - Reversal cost: low - the whole change is one flag
   (`GABARIT_INCREMENTAL_REVIEW`, default off) over the review walk;
   turning the flag off restores ADR-0006's walk exactly, and removing
@@ -81,6 +83,12 @@ commits whose fate a first finding already decided.
   three-attempts-per-issue budget: the slot is where the spin
   actually lives, and a walk that advances its prefix is progress,
   not a failed attempt.
+- Amendment (owner directive of 2026-12-09, chat, issue #183): the
+  fix-cycle cap is removed - `GABARIT_FIX_CYCLE_CAP` dies with it.
+  A faulted slot is reworked until it passes; the recorded stops
+  stay in the store for the record, and nothing parks on a count.
+  A contested finding is argued in the open on the pull request; a
+  fix beyond the session is the session's honest blocked ending.
 - Behind `GABARIT_ASSEMBLY_REVIEW` (default off,
   engineering-rules N1, issue #171), the incremental walk
   becomes the fallback of the assembly loop: the rework agent
@@ -125,7 +133,10 @@ proposed)
   the un-checkpointed suffix, and the loop resumes from the
   checkpoint on the next reference. Sizing the budget to the item
   (a base plus a per-commit increment) is a separate, smaller
-  change this draft does not decide.
+  change this draft does not decide. Superseded by the owner
+  directive of 2026-12-09 (chat, issue #183): the session time
+  budget is removed outright - the checkpointing keeps a killed
+  session cheap, no quota is needed.
 
 ## Consequences
 
