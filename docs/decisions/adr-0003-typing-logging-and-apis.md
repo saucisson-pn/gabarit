@@ -36,6 +36,12 @@ agents improvise verbs, error shapes and versioning.
   pagination on list endpoints; typed, stable error payloads;
   standard authentication schemes; explicit versioning; the contract
   document (OpenAPI or equivalent) is kept with the code and reviewed.
+- Amendment (owner directive of 2026-12-09, chat, issue #181): the
+  typing and HTTP clauses carry into instances unchanged. The template
+  no longer ships application code (the notify tool is retired), so
+  the logging clause keeps its doctrine for instances and drops its
+  tool example here: the drivers speak stdout and exit codes, and
+  hold no secret to log.
 
 ## Consequences
 
