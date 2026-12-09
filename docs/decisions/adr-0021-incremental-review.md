@@ -54,8 +54,8 @@ commits whose fate a first finding already decided.
   full SHA under `.review/checkpoints/pr-<N>.json` after its session;
   a resumed run re-uses the checkpointed prefix - exact SHA match
   over the same walk base - and pays only the unreviewed suffix.
-- The walk stops at the first commit carrying ANY finding (BLOCKING,
-  TO-FIX or SUGGESTION): a progress comment posts that commit's
+- The walk stops at the first commit carrying ANY finding (one
+  level since ADR-0026: a finding is an error): a progress comment posts that commit's
   findings at once and the run exits 1. The stop is not a verdict:
   the comment deliberately carries none of the lines the merge driver
   and the main sync gate parse back (`## Reviewer agent report`,
@@ -74,10 +74,12 @@ commits whose fate a first finding already decided.
   (exit 2, the shared reader contract), and a value below 1 parks
   every finding-bearing slot at once: the owner's explicit choice,
   never a silent clamp. A stop past the cap at the same slot
-  parks the walk with an escalation comment: corrections that
-  did not hold mean either a contested finding (a false positive to
-  argue in the open) or a fix beyond the session; either way the
-  next act is human. This replaces, in the incremental mode, the
+  triggers a different rewrite strategy, not an escalation
+  (ADR-0026): corrections that do not hold mean the rewrite
+  strategy is wrong, so the rework agent rewrites the commit
+  differently instead of amending again - no arbiter, no human, the
+  loop continues until a pass emits zero findings. This replaces,
+  in the incremental mode, the
   three-attempts-per-issue budget: the slot is where the spin
   actually lives, and a walk that advances its prefix is progress,
   not a failed attempt.
