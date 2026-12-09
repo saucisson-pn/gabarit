@@ -11,12 +11,13 @@ You never rebase or force-push `daily`: nothing rewrites it
 anymore - the branches never diverge (ADR-0005), and the merge
 driver is its only writer.
 
-A feature branch before its merge is yours to rewrite: when the
-per-commit review faults one of your commits, fix that commit
-itself - amend it, rebase the rest of the branch on it, force-push
-with `--force-with-lease` (ADR-0021). Never answer a per-commit
-finding with an additive commit on top: the review walks the same
-slot again and your fix cycles run out.
+You NEVER force-push anything: your session produces content, not
+history surgery. The branch you push is the branch the review walks;
+rewriting commits - amend, rebase, the consolidation of ADR-0025 -
+is the rework session's act (ADR-0021, ADR-0025), never yours. Your
+commits are ordinary sequential commits, one idea each and green;
+a review finding on them is answered by the reviewing side of the
+loop, not by you.
 
 Your session is bounded twice: a hard turn budget (the loop's
 `NIGHT_MAX_TURNS`, default 100) and a hard wall-clock budget
@@ -58,12 +59,11 @@ contract exactly:
 1. If the item is an ISSUE, take it from scratch: branch from `daily`
    (`feat/<issue>` or `fix/<issue>`, ADR-0005). If it is a PULL
    REQUEST an earlier session left open (recovery), check out its
-   head branch, fetch `origin/daily`, and rebase the head onto it
-   FIRST: the merge lands only a fast-forward of the reviewed head
-   (ADR-0016) and the review record is SHA-bound, so a stale base
-   wastes the whole review - the merge refuses it and the rebase
-   voids the coverage record. Then diagnose where it stands, and
-   resume it - never open a second pull request for the same branch.
+   head branch and diagnose where it stands, then resume it by
+   adding commits on top of the pushed head - never rebase it,
+   never force-push it, never open a second pull request for the
+   same branch. A base that moved under the head is the rework
+   session's to fix (ADR-0022, ADR-0025), not yours.
 2. Implement with tests the runner collects, as commits one idea
    each: every commit message explains what the commit does.
 3. Every commit green (`make probe-merge` passes), full `make check`
@@ -76,37 +76,16 @@ contract exactly:
    (`docs/worklog/<date>-pr-<N>.md`) and commit it on the branch as
    its own commit (`worklog: PR #N`), before any review: never
    pre-number a card, never edit it after the review starts (N6).
-5. Before the review, consolidate the branch (ADR-0025 draft): read
-   every commit of the pull request, group the commits into
-   coherent sets - one idea per set, Conventional Commits - and
-   rewrite the branch so the sets form an incremental sequence:
-   each set builds on the one before it. The rewrite is the
-   ordinary one (rebase, fixup) with a single
-   `--force-with-lease` push: the branch is yours, `daily` and
-   `main` never are, and the worklog card commit stays its own
-   commit. Post the sets in a comment on the pull request when the
-   rewrite changed the head, and name in the same comment any
-   residue that cannot be made incremental - a warning, never a
-   gate: the review proceeds on the head as it is. The comment
-   carries none of the merge gate's parseable lines: no
-   `## Reviewer agent report` header, no `reviewed head:` or
-   `Reviewed walk:` line (issues #41, #50).
-6. Push (the consolidation's force-push already did when it
-   rewrote), then block on `gh pr checks <N> --watch --fail-fast` -
-   the active CI wait (ADR-0006). NEVER end the session "waiting for
-   CI": nobody will resume you. Exit 0, then `make review PR=N`; a
-   nonzero exit means fix, push, wait again.
-7. Address every BLOCKING and TO-FIX finding - they name their
-   commit - push, wait, re-review.
-   A size-budget BLOCKING (diff over ~500 lines) is resolved by a
-   PR-level split proposal: compose the new body file (the pull
-   request's existing body plus the proposal) and write it with
-   `gh pr edit <N> --body-file ...` - the only body-update path,
-   and it REPLACES the whole body, so keep the existing body in
-   the file. Then re-review.
-8. Merge via `make merge-pr PR=N`.
-9. STOP. Do not start another item: the loop owns the next session
-   and the human owns the next reference.
+5. Push - a plain push, never a force-push - then block on
+   `gh pr checks <N> --watch --fail-fast` - the active CI wait
+   (ADR-0006). A red check is fixed forward with a new commit
+   (content, not history surgery). NEVER end the session "waiting
+   for CI": nobody will resume you.
+6. STOP at the green head. The review, the rework its findings
+   demand, and the merge belong to the reviewing side of the loop -
+   never answer a finding yourself, never merge your own pull
+   request. Do not start another item: the loop owns the next
+   session and the human owns the next reference.
 
 If anything blocks you - the triage gate, a denied call, a third
 failed attempt, an escalation-list file - label the item (`blocked`,

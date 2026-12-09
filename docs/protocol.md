@@ -50,20 +50,17 @@ that a human always stands between "the agents believe it works" and
    `make review PR=N`, then `make merge-pr PR=N` - oldest first. The
    unattended loop never picks them (ADR-0007, issue #8); the day
    owns the queue.
-4. **Review and merge into `daily`** - the developer agent
-   consolidates the branch first (ADR-0025 draft): analyze every
-   commit of the pull request, group them into coherent sets - one
-   idea per set, Conventional Commits - and rewrite the branch so
-   the sets form an incremental sequence, one
-   `--force-with-lease` push of the pull request's own branch
-   (`daily` and `main` stay unwritable, ADR-0016). A residue that
-   cannot be made incremental is named in a comment on the pull
-   request and the review proceeds on the head as it is: the pass
-   warns, it never gates. Then, once CI is green on the pushed
-   head, the developer agent runs `make review PR=N` (local
-   reviewer session), then lands the branch via `make merge-pr
-   PR=N`: one fast-forward push of the reviewed head, the same
-   SHAs, nothing rewritten (ADR-0016; see the criteria below).
+4. **Review and merge into `daily`** - the day's session is a
+   content contract: it pushes the branch and the pull request,
+   and never force-pushes (no consolidation, no history surgery -
+   the rework session owns the rewrite, ADR-0025). Once CI is
+   green on the pushed head, the reviewing side of the loop takes
+   over: the rework session re-carves the branch when the
+   consolidation demands it (ADR-0025), `make review PR=N` runs
+   the local reviewer session over the head as it stands, and the
+   branch lands via `make merge-pr PR=N`: one fast-forward push of
+   the reviewed head, the same SHAs, nothing rewritten (ADR-0016;
+   see the criteria below).
 5. **End of day** - freeze merges, `make smoke-test`, then the
    human tests, runs `make audit-cards` (it lists every commit on
    `daily` since the morning restore point that is neither covered by
