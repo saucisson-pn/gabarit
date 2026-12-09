@@ -177,7 +177,11 @@ verdict of respected-in-code on the ADR's code anchors.
 
 Used by the reviewer agent for every pull request, and available to the
 developer agent as a self-check before reporting work. **Every item is
-binary**: yes or no, with `file:line` evidence for every "no".
+binary**: yes or no, with `file:line` evidence for every "no" - and
+every "no" is an error that blocks the merge. There is one finding
+level: a rule worth keeping is an error, and a rule that would only
+ever merit advice is not a rule - it leaves this checklist in a
+pruning pass, it is never graded down (ADR-0026).
 
 ### 1. Architecture and imports
 
@@ -197,8 +201,6 @@ binary**: yes or no, with `file:line` evidence for every "no".
       obvious primitive).
 - [ ] No abbreviations (allowed: `id`, `url`, `http`).
 - [ ] Every literal with meaning is a named constant.
-- [ ] Functions are linear and flat: no arbitrary extraction; extracted
-      blocks are reused ≥ 2× or intention-named.
 - [ ] Complexity ≤ 10, nesting ≤ 4.
 - [ ] Docstrings on public callables.
 
@@ -269,11 +271,11 @@ binary**: yes or no, with `file:line` evidence for every "no".
 
 ### Verdict
 
-Every finding is reported as **BLOCKING** (violates a rule above; no
-merge), **TO-FIX** (should be fixed; merge can proceed if trivial and
-tracked) or **SUGGESTION** (advisory, never blocks). The reviewer never
-fixes code, and never merges - the report ends with a recommendation
-only.
+Every finding is an error: a violation of a rule above, of an ADR, or
+of the acceptance criteria - and every error blocks the merge
+(ADR-0026). There is no severity ladder and no advisory tier: nothing
+is graded down on the way to the merge. The reviewer never fixes code,
+and never merges - the report ends with a recommendation only.
 
 ## The reviewer agent
 
@@ -320,22 +322,17 @@ A finding you cannot attach to `file:line` evidence is not a finding.
 
 ### Report format
 
-Structured, binary, by severity:
-
-- **BLOCKING**: violates a checklist rule, an ADR, or the acceptance
-  criteria. No merge until fixed.
-- **TO-FIX**: real problem, merge can proceed only if trivial and
-  tracked as an issue.
-- **SUGGESTION**: advisory; explicitly never blocks.
-
-Each finding: `file:line`, the rule violated, and the counterexample or
-evidence. The report ends with the counts per severity and a one-line
-recommendation. A checklist item unclear? Ask via `needs-human`, do not
-guess. One comment is posted per review run; the latest is authoritative.
-Pull request labels never enter the review: report exactly what you
-find, at the severity you judge. A BLOCKING finding has no override in
-the protocol - if the human overrules one, the human merges, on the
-record, outside the agent loop.
+Structured, binary, one level. Each finding: `file:line`, the rule
+violated, and the counterexample or evidence. A finding without a rule
+to cite is not a finding: if the problem is real, the driver raises it
+as an issue - the bug channel - and it never gates the merge
+(ADR-0026). The report ends with the finding count and a one-line
+recommendation. A checklist item too vague to evidence is a defect of
+this document, not of the diff: the pruning pass owns it. One comment
+is posted per review run; the latest is authoritative. Pull request
+labels never enter the review: report exactly what you find. A finding
+has no override in the protocol - if the human overrules one, the
+human merges, on the record, outside the agent loop.
 
 ### Launch mechanics
 
@@ -353,13 +350,12 @@ the reviewer answers from the bundle alone.
 Each per-commit bundle (this document, the ADRs, the pull request
 goal, the commit's message, its diff) is built deterministically by
 the review driver. The reviewer answers with a **JSON report**
-(`findings` with `severity`, `file`, `line`, `rule`, `evidence`). The
+(`findings` with `file`, `line`, `rule`, `evidence`). The
 driver script recomputes all counts locally and fails closed: an
-unknown severity is recorded as BLOCKING, an invalid answer is a
-protocol failure. Exit codes drive the merge:
+invalid answer is a protocol failure. Exit codes drive the merge:
 
-- `0` - zero BLOCKING findings (the merge driver may proceed),
-- `1` - at least one BLOCKING finding (the developer iterates),
+- `0` - zero findings (the merge driver may proceed),
+- `1` - at least one finding (the developer iterates),
 - `2` - protocol failure: session could not start or failed, invalid
   answer (fail-closed, never fail-open - never mergeable),
 - `3` - preconditions unmet: the review never started (the head was
@@ -379,9 +375,11 @@ finding stands), recomputes the standing counts locally, and gates on
 them; the posted comment carries one block per commit plus the
 composition pass.
 
-The reviewer re-reviews after fixes on the same budget terms: the
-issue's 3-attempt budget applies across the whole cycle, not per review
-round. In the incremental mode (ADR-0021) the fix is judged where the
+The reviewer re-reviews after fixes: recorded cycles persist in the
+checkpoint store and the cap is re-evaluated on every run (ADR-0021) -
+a stop past the cap triggers a different rewrite strategy, never an
+escalation (ADR-0026); there is no attempt budget anywhere in the
+cycle. In the incremental mode (ADR-0021) the fix is judged where the
 finding lives: the faulted commit is amended and its descendants
 rebased - an additive fix commit leaves the slot faulted, and the walk
 stops at the same commit again. `REVIEWER_MODEL` selects the reviewing
