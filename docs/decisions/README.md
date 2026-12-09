@@ -29,7 +29,7 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
   would open a series gap the adr-sequence gate fails on (issue
   #21): the gate is the newer rule, it wins.
 - **Numbering** (docs/rules.md, by repository role): the template's own
-  decisions number `0001`-`0099` (currently 0001-0025; the draft
+  decisions number `0001`-`0099` (currently 0001-0026; the draft
   rows below name the drafts). A project
   instantiated from this template commits only its own,
   project-specific decisions, numbered from `0100` upward, so a
@@ -74,3 +74,4 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 | [0023](adr-0023-control-issue-recycling.md) | Control-issue recycling: the day loop closes a stale-dated control issue and creates the day's dated one; references never carry over (draft; opened 2026-12-08) |
 | [0024](adr-0024-disposable-control-issue.md) | The disposable control issue: re-resolved on every pass, retired by stop; the loop runs until killed on the machine (draft; opened 2026-12-08) |
 | [0025](adr-0025-commit-consolidation.md) | Commit consolidation: the integration rewrites a pull request's commits into coherent, incremental sets before the per-commit review (draft; opened 2026-12-08) |
+| [0026](adr-0026-single-severity-review.md) | Single-severity review: findings are errors, the checklist is the closed rule set, the public record is the reviewer's memory, no human in the loop (draft; opened 2026-12-09) |
