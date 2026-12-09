@@ -1,6 +1,7 @@
 # ADR-0015: The attended day loop - one control issue, one session per reference
 
-- Status: proposed (draft window per ADR-0011; opened 2026-12-02)
+- Status: superseded by adr-0007 (the unified loop; 2026-12-09,
+  issues #179 and #183)
 - Reversal cost: low - the loop is additive glue over the ADR-0007
   machinery; removing `make day`, the label and this record restores
   the current state.
@@ -78,3 +79,24 @@ comment must never steer a session; and one session stays one item
   is public - accepted, the repositories already are; a lost
   `.day/` state replays every reference ever posted, so the trace
   directory is backed up with the machine, not the repository.
+
+## Supersession (2026-12-09)
+
+Superseded by ADR-0007 as amended (owner directive of 2026-12-09,
+chat, issues #179 and #183; PR #180 and the step-4 rewrite): the day
+loop merged into the unattended loop - one loop, `make loop`, one
+control issue labeled `loop-control`. The machinery this record
+defined survives in the unified loop, verbatim or renamed:
+
+- comment-order priority and one reference consumed once per comment
+  (re-queue = a new comment);
+- authorization by membership, resolved at every poll, other voices
+  are data;
+- `stop` plus the waterline, the verdicts posted on the control issue,
+  loop-authored comments never using the `#N` syntax;
+- the reused session machinery: claim, triage gate, recovery, cost
+  export, escalation-evidence check, label routing.
+
+What died with the split: the `make day` entry point, the
+`day-control` label, the `DAY_*` settings and the `.day/` state -
+renamed to `make loop`, `loop-control`, `LOOP_*` and `.loop/`.

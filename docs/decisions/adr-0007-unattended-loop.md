@@ -51,6 +51,34 @@ night.
   prompts are kept under `.night/sessions/<run>/`; a `still running`
   heartbeat logs every `NIGHT_HEARTBEAT_SECONDS` (default 60, `0`
   disables it).
+- **Amendment 2026-12-09 - the unified loop** (owner directive of
+  2026-12-09, chat, issues #179 and #183; PR #180 and the step-4
+  rewrite): the loop of ADR-0015 merged into this one - there is one
+  loop, `make loop`. The `ISSUES` directive and auto-discovery are
+  gone: the directive channel is the control issue (label
+  `loop-control`, titled with the running date, recycled and
+  re-resolved per ADR-0023/0024), whose authorized comments reference
+  `#N` (an issue or a pull request - the payload decides) and
+  `#N after #M` (a dependency); comment order is the priority, one
+  reference buys exactly one pass, consumed once per comment. An
+  issue reference runs one developer session (the content-only
+  contract, `.vibe/prompts/session.md`) then the review pipeline
+  (ADR-0025) on the session's pull request; a pull request reference
+  runs the pipeline directly. The claim (`night-claimed`, claimed by
+  the loop), the triage gate, the recovery of referenced pull
+  requests, the cost export, the escalation-evidence check and the
+  label routing are unchanged. The settings rename `NIGHT_*` to
+  `LOOP_*` (`LOOP_MAX_TURNS`, `LOOP_TIME_LIMIT_SECONDS`,
+  `LOOP_HEARTBEAT_SECONDS`, `LOOP_LOG_FILE`, `LOOP_MODEL`,
+  `LOOP_SESSION_VERBOSE`, `LOOP_POLL_SECONDS`, `LOOP_ONCE`,
+  `LOOP_WATERLINE`); the trace, the state and the prompts live under
+  `.loop/`.
+- **Amendment 2026-12-09 - the escalation watch** (issue #179): an
+  item the loop parked with an escalation label (`blocked`,
+  `needs-human`) is watched, its watermark recorded; a later
+  authorized comment on the watched item is the answer, and the item
+  is worked again at the next pass, ahead of new references. A closed
+  item or a removed label drops the watch.
 - The morning audit is unchanged: the day's `docs/worklog/` cards,
   the pull requests, the `needs-human` issues, and every
   claimed-but-unmerged item tell the night's story.
