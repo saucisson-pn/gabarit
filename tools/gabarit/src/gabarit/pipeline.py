@@ -7,8 +7,8 @@ request whose head is pushed, run the per-commit review walk
 - clean: land the branch through the merge driver (``gabarit merge-pr``,
   ADR-0016) - one fast-forward push, nothing rewritten;
 - findings: spawn ONE rework session (``.vibe/prompts/rework-session.md``,
-  ADR-0025) on the pull request, wait for its CI, and re-run the walk - up
-  to the rework-cycle cap (``GABARIT_REWORK_CYCLES``, default 3);
+  ADR-0025) on the pull request, wait for its CI, and re-run the walk,
+  until the walk is clean or a failure parks the pull request;
 - preconditions unmet (exit 3): wait actively for the head's checks
   (``gh pr checks --watch --fail-fast``, ADR-0006), then re-run the walk
   once; a head that stays red or pending parks honestly;
@@ -57,13 +57,11 @@ if TYPE_CHECKING:
 PIPELINE_VERDICT_HEADER = "## Pipeline verdict"
 REWORK_PROMPT_TEMPLATE_PATH = ".vibe/prompts/rework-session.md"
 PULL_REQUEST_PLACEHOLDER = "{{pull_request}}"
-REWORK_CYCLES_VARIABLE = "GABARIT_REWORK_CYCLES"
 PIPELINE_LOG_FILE_VARIABLE = "PIPELINE_LOG_FILE"
 DEFAULT_PIPELINE_LOG_FILE_NAME = ".pipeline/pipeline.log"
 SESSIONS_DIRECTORY_NAME = ".pipeline/sessions"
 DAILY_BRANCH_NAME = "daily"
 NEEDS_HUMAN_LABEL_NAME = "needs-human"
-DEFAULT_MAXIMUM_REWORK_CYCLES = 3
 REVIEW_PRECONDITIONS_UNMET = 3  # the review driver's own code, re-stated for the cycle logic
 
 
@@ -112,14 +110,6 @@ def resolve_pipeline_log_path() -> Path:
     if log_file.is_absolute():
         return log_file
     return REPOSITORY_ROOT / log_file
-
-
-def read_maximum_rework_cycles() -> int:
-    """Read ``GABARIT_REWORK_CYCLES``; an invalid value fails closed."""
-    return sessions.read_integer_setting(
-        variable_name=REWORK_CYCLES_VARIABLE,
-        default_value=DEFAULT_MAXIMUM_REWORK_CYCLES,
-    )
 
 
 def head_lives_in_this_repository(*, pull_request: dict[str, object]) -> bool:
@@ -213,14 +203,12 @@ def spawn_rework_session(
     pr_number: int,
     cycle_index: int,
     journal: SessionJournal,
-    maximum_session_turns: int,
-    session_time_limit_seconds: int,
     heartbeat_seconds: int,
     template_path: Path | None = None,
 ) -> int:
     """Spawn one rework session on the pull request; return its exit code.
 
-    The session runs on the shared session budgets, with its prompt kept
+    The session runs to its natural end, with its prompt kept
     beside the pipeline trace for the audit. The session owns the
     branch rewrite and its own honest comments; this function is only
     the spender.
@@ -244,8 +232,6 @@ def spawn_rework_session(
     journal.log(text=f"pull request {pr_number}: rework prompt: {prompt_path}")
     exit_code, _, _ = sessions.run_developer_session(
         prompt_path=prompt_path,
-        maximum_session_turns=maximum_session_turns,
-        session_time_limit_seconds=session_time_limit_seconds,
         session_label=f"pull request {pr_number} rework cycle {cycle_index}",
         journal=journal,
         heartbeat_seconds=heartbeat_seconds,
@@ -307,21 +293,19 @@ def process_pull_request(
     pr_number: int,
     pull_request: dict[str, object],
     journal: SessionJournal,
-    maximum_rework_cycles: int,
-    maximum_session_turns: int,
-    session_time_limit_seconds: int,
     heartbeat_seconds: int,
     template_path: Path | None = None,
     on_stage: Callable[[str], None] | None = None,
 ) -> PipelineOutcome:
     """Run one pull request through the review-rework-merge cycle.
 
-    The cycle is bounded by ``maximum_rework_cycles`` rework sessions;
-    the walk itself runs at most once more than that. Every end state
-    is a verdict, never an exception: a parked pull request with its
-    reason on the record is the honest state (ADR-0025). ``on_stage``
-    is the caller's progress mirror - the loop posts each stage
-    transition on its control issue; None means no mirror.
+    The cycle is unbounded: the walk re-runs until it is clean or a
+    failure parks the pull request, never on a count (owner directive
+    of 2026-12-09, issue #185). Every end state is a verdict, never
+    an exception: a parked pull request with its reason on the record
+    is the honest state (ADR-0025). ``on_stage`` is the caller's
+    progress mirror - the loop posts each stage transition on its
+    control issue; None means no mirror.
     """
 
     def stage(stage_text: str) -> None:
@@ -336,7 +320,8 @@ def process_pull_request(
             exit_code=EXIT_CODE_CRITERIA_UNMET,
             verdict_lines=[f"Admission refused: {refusal_reason}."],
         )
-    for cycle_index in range(maximum_rework_cycles + 1):
+    cycle_index = 0
+    while True:
         stage(f"review walk {cycle_index + 1}")
         review_exit = run_review_driver(pr_number=pr_number)
         journal.log(
@@ -360,14 +345,6 @@ def process_pull_request(
                 ],
             )
         if review_exit == EXIT_CODE_CRITERIA_UNMET:
-            if cycle_index >= maximum_rework_cycles:
-                return park(
-                    exit_code=EXIT_CODE_CRITERIA_UNMET,
-                    verdict_lines=[
-                        f"Findings still stand after {maximum_rework_cycles}"
-                        " rework cycle(s) - the pull request parks for a human.",
-                    ],
-                )
             stage(f"rework session {cycle_index + 1}")
             rework_exit = spawn_rework_session(
                 pull_request=pull_request,
@@ -400,6 +377,7 @@ def process_pull_request(
                         " the pull request parks on its CI verdict.",
                     ],
                 )
+            cycle_index += 1
             continue
         if review_exit == REVIEW_PRECONDITIONS_UNMET:
             stage("waiting for the head's checks")
@@ -420,10 +398,6 @@ def process_pull_request(
                 " needs-human; a blocker is reported, never routed around.",
             ],
         )
-    return park(
-        exit_code=EXIT_CODE_CRITERIA_UNMET,
-        verdict_lines=["The cycle budget is spent - the pull request parks for a human."],
-    )
 
 
 def render_verdict_comment(*, pr_number: int, outcome: PipelineOutcome) -> str:
@@ -493,30 +467,6 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Number of the pull request to process.",
     )
     subparser.add_argument(
-        "--max-rework-cycles",
-        type=int,
-        default=read_maximum_rework_cycles(),
-        help=f"Maximum rework sessions before parking (default {DEFAULT_MAXIMUM_REWORK_CYCLES}).",
-    )
-    subparser.add_argument(
-        "--max-turns",
-        type=int,
-        default=sessions.read_integer_setting(
-            variable_name=sessions.MAX_TURNS_VARIABLE,
-            default_value=sessions.DEFAULT_MAXIMUM_SESSION_TURNS,
-        ),
-        help="Maximum assistant turns per rework session.",
-    )
-    subparser.add_argument(
-        "--time-limit",
-        type=int,
-        default=sessions.read_integer_setting(
-            variable_name=sessions.SESSION_TIME_LIMIT_VARIABLE,
-            default_value=sessions.DEFAULT_SESSION_TIME_LIMIT_SECONDS,
-        ),
-        help="Time limit per rework session, in seconds.",
-    )
-    subparser.add_argument(
         "--heartbeat",
         type=int,
         default=sessions.read_integer_setting(
@@ -540,9 +490,6 @@ def run(*, arguments: argparse.Namespace) -> int:
         pr_number=arguments.pr_number,
         pull_request=pull_request,
         journal=journal,
-        maximum_rework_cycles=arguments.max_rework_cycles,
-        maximum_session_turns=arguments.max_turns,
-        session_time_limit_seconds=arguments.time_limit,
         heartbeat_seconds=arguments.heartbeat,
         on_stage=getattr(arguments, "on_stage", None),
     )
