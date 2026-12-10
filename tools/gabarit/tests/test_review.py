@@ -1,11 +1,13 @@
 """Tests for the review bundle gabarit/review.py (ADR-0008 H1)."""
 
+import argparse
+import json
 from typing import TYPE_CHECKING
 
 import pytest
 
 from gabarit import review, session
-from gabarit._shared import EXIT_CODE_CRITERIA_UNMET, ModelProfile
+from gabarit._shared import EXIT_CODE_CRITERIA_UNMET, EXIT_CODE_SUCCESS, ModelProfile
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -229,11 +231,11 @@ def test_render_report_payload_carries_its_own_binding() -> None:
 def test_render_review_comment_renders_the_goal_evidence_section() -> None:
     """The comment carries a driver-verified goal section when findings exist."""
     comment = review.render_review_comment(
-        commit_reviews=[_empty_commit_review()],
-        goal_findings=[_goal_finding()],
-        composition_findings=[],
-        refused_findings=[],
-        context=review.ReviewReportContext(
+        report=review.ReviewReportContext(
+            commit_reviews=[_empty_commit_review()],
+            goal_findings=[_goal_finding()],
+            composition_findings=[],
+            refused_findings=[],
             reviewer_model="large",
             profile_note="core",
             pull_request_number=41,
@@ -248,11 +250,11 @@ def test_render_review_comment_renders_the_goal_evidence_section() -> None:
 def test_render_review_comment_declares_the_reviewed_head() -> None:
     """The posted report names the head it covers; the merge driver reads it back."""
     comment = review.render_review_comment(
-        commit_reviews=[],
-        goal_findings=[],
-        composition_findings=[],
-        refused_findings=[],
-        context=review.ReviewReportContext(
+        report=review.ReviewReportContext(
+            commit_reviews=[],
+            goal_findings=[],
+            composition_findings=[],
+            refused_findings=[],
             reviewer_model="large",
             profile_note="core",
             pull_request_number=41,
@@ -267,11 +269,11 @@ def test_render_review_comment_declares_the_reviewed_walk() -> None:
     """The posted report names the base-to-head walk; the sync gate reads it back."""
     base_sha = "0" * 39 + "1"
     comment = review.render_review_comment(
-        commit_reviews=[_empty_commit_review()],
-        goal_findings=[],
-        composition_findings=[],
-        refused_findings=[],
-        context=review.ReviewReportContext(
+        report=review.ReviewReportContext(
+            commit_reviews=[_empty_commit_review()],
+            goal_findings=[],
+            composition_findings=[],
+            refused_findings=[],
             reviewer_model="large",
             profile_note="core",
             pull_request_number=41,
@@ -354,11 +356,11 @@ def test_resolve_reviewer_profile_without_a_table_is_unrouted() -> None:
 def test_render_review_comment_names_the_reviewing_model() -> None:
     """The posted report names the model and profile that produced it."""
     comment = review.render_review_comment(
-        commit_reviews=[],
-        goal_findings=[],
-        composition_findings=[],
-        refused_findings=[],
-        context=review.ReviewReportContext(
+        report=review.ReviewReportContext(
+            commit_reviews=[],
+            goal_findings=[],
+            composition_findings=[],
+            refused_findings=[],
             reviewer_model="small",
             profile_note="mechanical",
             pull_request_number=41,
@@ -595,11 +597,11 @@ def test_render_report_payload_counts_only_standing_findings() -> None:
 def test_render_review_comment_closes_with_the_composition_pass_section() -> None:
     """The summary names the pass and the comment carries its section, always."""
     comment = review.render_review_comment(
-        commit_reviews=[_empty_commit_review()],
-        goal_findings=[],
-        composition_findings=[],
-        refused_findings=[],
-        context=review.ReviewReportContext(
+        report=review.ReviewReportContext(
+            commit_reviews=[_empty_commit_review()],
+            goal_findings=[],
+            composition_findings=[],
+            refused_findings=[],
             reviewer_model="large",
             profile_note="core",
             pull_request_number=50,
@@ -627,11 +629,11 @@ def test_render_review_comment_annotates_superseded_findings() -> None:
         findings=[superseded],
     )
     comment = review.render_review_comment(
-        commit_reviews=[commit_review],
-        goal_findings=[],
-        composition_findings=[],
-        refused_findings=[],
-        context=review.ReviewReportContext(
+        report=review.ReviewReportContext(
+            commit_reviews=[commit_review],
+            goal_findings=[],
+            composition_findings=[],
+            refused_findings=[],
             reviewer_model="large",
             profile_note="core",
             pull_request_number=50,
@@ -692,3 +694,304 @@ def test_the_closure_keeps_a_finding_with_a_rule_on_the_diff() -> None:
     )
     assert accepted == [finding]
     assert refused == []
+
+
+def test_render_bundle_places_the_slot_memory_between_the_commit_and_its_diff(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The frozen memory sits between the commit and the diff it judges."""
+    rules_path = _write_component(tmp_path, name="rules.md", content="RULES")
+    engineering_path = _write_component(
+        tmp_path, name="engineering-rules.md", content="ENGINEERING"
+    )
+    monkeypatch.setattr(review, "RULES_DOCUMENT_PATH", rules_path)
+    monkeypatch.setattr(review, "ENGINEERING_RULES_DOCUMENT_PATH", engineering_path)
+    bundle = review.render_bundle(
+        diff_text="THE DIFF",
+        description_text="GOAL",
+        decisions=[],
+        commit_section="Commit abc",
+        memory_section="## " + review.MEMORY_SECTION_TITLE,
+    )
+    assert bundle.index("COMMIT UNDER REVIEW") < bundle.index(review.MEMORY_SECTION_TITLE)
+    assert bundle.index(review.MEMORY_SECTION_TITLE) < bundle.index("DIFF UNDER REVIEW")
+
+
+def test_build_commit_bundle_carries_the_slot_memory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The commit bundle freezes the memory in when the driver provides it."""
+    rules_path = _write_component(tmp_path, name="rules.md", content="RULES")
+    engineering_path = _write_component(
+        tmp_path, name="engineering-rules.md", content="ENGINEERING"
+    )
+    monkeypatch.setattr(review, "RULES_DOCUMENT_PATH", rules_path)
+    monkeypatch.setattr(review, "ENGINEERING_RULES_DOCUMENT_PATH", engineering_path)
+    bundle_with_memory = review.build_commit_bundle(
+        goal_text="GOAL",
+        commit_sha="abc",
+        commit_message_text="feat: one",
+        commit_diff_text="THE DIFF",
+        decisions=[],
+        slot_memory_text="## " + review.MEMORY_SECTION_TITLE,
+    )
+    assert review.MEMORY_SECTION_TITLE in bundle_with_memory
+    bundle_without_memory = review.build_commit_bundle(
+        goal_text="GOAL",
+        commit_sha="abc",
+        commit_message_text="feat: one",
+        commit_diff_text="THE DIFF",
+        decisions=[],
+    )
+    assert review.MEMORY_SECTION_TITLE not in bundle_without_memory
+
+
+def test_render_birth_verdict_comment_carries_no_gate_lines() -> None:
+    """The birth verdict is readable on the record but gates nothing."""
+    comment = review.render_birth_verdict_comment(
+        pull_request_number=50,
+        commit_review=review.CommitReview(
+            sha="2" * 40,
+            subject="feat: one idea",
+            findings=[
+                session.ReviewFinding(
+                    file="gabarit/probe.py",
+                    line=10,
+                    rule="D5",
+                    evidence="An oversized commit.",
+                )
+            ],
+        ),
+        refused_findings=["a finding cites no rule"],
+    )
+    assert comment.startswith(review.BIRTH_VERDICT_HEADER)
+    assert "Findings of commit 222222222222" in comment
+    assert "A trailing blank" not in comment
+    assert "An oversized commit." in comment
+    assert "### Refused findings (not counted, ADR-0026)" in comment
+    assert "birth verdict, not a review report" in comment
+    assert "## Reviewer agent report" not in comment
+    assert "reviewed head:" not in comment
+    assert "Reviewed walk:" not in comment
+    assert f"Reviewed commit: `{'2' * 40}`" in comment
+
+
+def _patch_birth_edges(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """Patch the birth review's edges; return the posted comments."""
+    posted: list[str] = []
+    monkeypatch.setattr(review, "resolve_repository_slug", lambda: "owner/repo")
+    monkeypatch.setattr(review, "RULES_DOCUMENT_PATH", _write_component(tmp_path, "rules.md", "R"))
+    monkeypatch.setattr(
+        review,
+        "ENGINEERING_RULES_DOCUMENT_PATH",
+        _write_component(tmp_path, "engineering-rules.md", "E"),
+    )
+    monkeypatch.setattr(review, "REVIEW_DIRECTORY", tmp_path / "review")
+    monkeypatch.setattr(
+        review,
+        "fetch_pull_request",
+        lambda *, repository_slug, pull_request_number: {
+            "title": "The title",
+            "body": "The goal body",
+            "base": {"ref": "daily"},
+            "labels": [],
+        },
+    )
+    monkeypatch.setattr(review, "touched_paths", lambda *, base_ref: [])
+    monkeypatch.setattr(review, "load_routing_table", lambda: {})
+    monkeypatch.setattr(session, "load_model_name", lambda: "")
+    monkeypatch.setattr(
+        review,
+        "run_git",
+        lambda *, arguments: {
+            ("rev-parse", "HEAD"): "2" * 40,
+            ("status", "--porcelain"): "",
+        }.get(tuple(arguments), ""),
+    )
+    monkeypatch.setattr(review, "commit_subject", lambda *, commit_sha: "feat: one idea")
+    monkeypatch.setattr(
+        review,
+        "commit_message",
+        lambda *, commit_sha: "feat: one idea\n\nThe body.",
+    )
+    monkeypatch.setattr(review, "commit_diff", lambda *, commit_sha: "THE DIFF")
+    monkeypatch.setattr(review, "commit_touched_paths", lambda *, commit_sha: ["gabarit/probe.py"])
+    monkeypatch.setattr(
+        session,
+        "run_reviewer_session",
+        lambda *, model_name, bundle_path, session_directory: "ANSWER",
+    )
+    monkeypatch.setattr(
+        review,
+        "post_comment_body",
+        lambda *, pull_request_number, comment_text: posted.append(comment_text),
+    )
+    return posted
+
+
+def test_run_birth_review_posts_the_verdict_and_fails_on_findings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A finding-bearing commit posts its birth verdict and fails (exit 1)."""
+    posted = _patch_birth_edges(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        session,
+        "evaluate_answer",
+        lambda *, answer_text: [
+            session.ReviewFinding(
+                file="gabarit/probe.py",
+                line=10,
+                rule="D5",
+                evidence="An oversized commit.",
+            )
+        ],
+    )
+    exit_code = review.run_birth_review(
+        arguments=argparse.Namespace(pr_number=50),
+    )
+    assert exit_code == EXIT_CODE_CRITERIA_UNMET
+    assert len(posted) == 1
+    assert posted[0].startswith(review.BIRTH_VERDICT_HEADER)
+    assert "An oversized commit." in posted[0]
+
+
+def test_run_birth_review_returns_zero_on_a_clean_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A clean commit posts a zero-findings birth verdict and exits zero."""
+    posted = _patch_birth_edges(monkeypatch, tmp_path)
+    monkeypatch.setattr(session, "evaluate_answer", lambda *, answer_text: [])
+    exit_code = review.run_birth_review(
+        arguments=argparse.Namespace(pr_number=50),
+    )
+    assert exit_code == EXIT_CODE_SUCCESS
+    assert len(posted) == 1
+    assert "Zero findings." in posted[0]
+
+
+def test_run_birth_review_refuses_a_dirty_tree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An unassembled commit is refused before any session runs (exit 3)."""
+    _patch_birth_edges(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        review,
+        "run_git",
+        lambda *, arguments: {
+            ("rev-parse", "HEAD"): "2" * 40,
+            ("status", "--porcelain"): " M gabarit/probe.py",
+        }.get(tuple(arguments), ""),
+    )
+    monkeypatch.setattr(session, "run_reviewer_session", None)
+    exit_code = review.run_birth_review(
+        arguments=argparse.Namespace(pr_number=50),
+    )
+    assert exit_code == 3
+
+
+def test_parse_birth_verdict_comment_round_trips() -> None:
+    """The driver parses back the birth verdict, bound by full SHA."""
+    comment = review.render_birth_verdict_comment(
+        pull_request_number=50,
+        commit_review=review.CommitReview(
+            sha="2" * 40,
+            subject="feat: one idea",
+            findings=[
+                session.ReviewFinding(
+                    file="gabarit/probe.py",
+                    line=10,
+                    rule="D5",
+                    evidence="An oversized commit.",
+                )
+            ],
+        ),
+        refused_findings=[],
+    )
+    parsed = review.parse_birth_verdict_comment(comment_body=comment)
+    assert parsed is not None
+    sha, findings = parsed
+    assert sha == "2" * 40
+    assert len(findings) == 1
+    assert findings[0].file == "gabarit/probe.py"
+    assert findings[0].rule == "D5"
+    assert review.parse_birth_verdict_comment(comment_body="## Not a verdict") is None
+
+
+def test_extract_birth_verdicts_collects_by_sha() -> None:
+    """The registry's birth verdicts land in one dict keyed by full SHA."""
+    comment = {
+        "body": review.render_birth_verdict_comment(
+            pull_request_number=50,
+            commit_review=review.CommitReview(
+                sha="2" * 40,
+                subject="feat: one idea",
+                findings=[],
+            ),
+            refused_findings=[],
+        )
+    }
+    noise = {"body": "## Reviewer agent report\n\nNot a birth verdict."}
+    verdicts = review.extract_birth_verdicts(comments=[noise, comment])
+    assert list(verdicts) == ["2" * 40]
+    assert verdicts["2" * 40] == []
+
+
+def test_render_bundle_carries_the_gate_record_between_goal_and_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The gate record renders between the goal and the commit when present."""
+    rules_path = _write_component(tmp_path, name="rules.md", content="RULES")
+    engineering_path = _write_component(
+        tmp_path, name="engineering-rules.md", content="ENGINEERING"
+    )
+    monkeypatch.setattr(review, "RULES_DOCUMENT_PATH", rules_path)
+    monkeypatch.setattr(review, "ENGINEERING_RULES_DOCUMENT_PATH", engineering_path)
+    bundle = review.render_bundle(
+        diff_text="DIFF",
+        description_text="SPECIFICATION",
+        decisions=[],
+        commit_section="COMMIT",
+        gate_record_text="RECORD",
+    )
+    assert bundle == "\n\n---\n\n".join(
+        [
+            "## RULES AND CHECKLIST\n\nRULES",
+            "## ENGINEERING RULES AND CHECKLIST\n\nENGINEERING",
+            "## PULL REQUEST GOAL\n\nSPECIFICATION",
+            "## GATE RECORD\n\nRECORD",
+            "## COMMIT UNDER REVIEW\n\nCOMMIT",
+            "## DIFF UNDER REVIEW\n\nDIFF",
+        ]
+    )
+
+
+def test_the_gate_record_enters_only_when_it_attests_the_head(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stale, broken or missing record stays out of the bundle."""
+    record_path = tmp_path / "last-run.json"
+    monkeypatch.setattr(review, "GATE_RECORD_PATH", record_path)
+    record = {
+        "tier": "full",
+        "head": "abc123",
+        "gates": [
+            {
+                "gate_id": "english-only",
+                "tier": "fast",
+                "flavor": "agnostic",
+                "status": "green",
+                "duration_seconds": 0.2,
+                "detail": "",
+            }
+        ],
+    }
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    gate_record_text = review.read_gate_record_for_head(head_sha="abc123")
+    assert gate_record_text is not None
+    assert "Local machine gate run (tier full), attesting this head:" in gate_record_text
+    assert "- english-only [green] tier fast" in gate_record_text
+    assert review.read_gate_record_for_head(head_sha="stale") is None
+    record_path.write_text("{broken", encoding="utf-8")
+    assert review.read_gate_record_for_head(head_sha="abc123") is None
+    record_path.unlink()
+    assert review.read_gate_record_for_head(head_sha="abc123") is None

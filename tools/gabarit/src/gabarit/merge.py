@@ -47,7 +47,7 @@ from gabarit._shared import (
 
 if TYPE_CHECKING:
     import argparse
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
 DEFAULT_REPORT_FILE_NAME = ".review/review-report.json"
 DEFAULT_CONTEXT_FILE_NAME = ".review/review-context.json"
@@ -201,8 +201,8 @@ def extract_reviewed_head_sha(*, comment_body: str) -> str | None:
 
 def latest_review_report_comment(
     *,
-    comments: Sequence[dict[str, object]],
-) -> dict[str, object] | None:
+    comments: Sequence[Mapping[str, object]],
+) -> Mapping[str, object] | None:
     """Return the newest posted reviewer report; None when none exists."""
     for comment in reversed(list(comments)):
         body = comment.get("body")
@@ -213,7 +213,7 @@ def latest_review_report_comment(
 
 def check_posted_report(
     *,
-    comments: Sequence[dict[str, object]],
+    comments: Sequence[Mapping[str, object]],
     head_sha: str,
 ) -> None:
     """Verify the review is on the record; local files alone never merge.

@@ -12,8 +12,10 @@ request goal, that commit's own message, and that commit's diff - and
 runs one isolated reviewer session over it (the session machinery
 lives in ``gabarit/session.py``): the commit message states what the
 commit does, and the reviewer judges the diff against that stated
-intent. Nothing else enters the prompt: context isolation is
-enforced by construction, not by prompt discipline.
+intent. Nothing else enters the prompt - apart from the local
+machine gate's run record when it attests the head under review
+(issue #191): context isolation is enforced by construction,
+not by prompt discipline.
 
 The checklist is the closed universe of findings (ADR-0026): the
 driver refuses a finding that cites no rule or lives outside the
@@ -43,12 +45,38 @@ every clean commit is checkpointed by full SHA after its session, a
 resumed run re-uses the checkpointed prefix and pays only the
 unreviewed suffix, the walk stops at the first commit carrying ANY
 finding - a progress comment posts that commit's findings at once,
-never a verdict - and a commit slot is capped at a number of fix
-cycles read from ``GABARIT_FIX_CYCLE_CAP`` (three by default) - a
-stop past the cap demands a different rewrite strategy, never a
-human (ADR-0026). The stop comment
+never a verdict - and a commit slot's fix cycles are counted in the
+checkpoint store for the record only: a faulted slot is reworked
+until it passes, no count ever parks it (owner directive of
+2026-12-09, issue #185). The stop comment
 deliberately carries none of the merge gate's parsing lines: the
 aggregated report of the completed walk stays the only gate record.
+
+The reviewer never re-reads the registry raw. Before a slot's session
+the driver reads the pull request's own comment history - the public
+registry - extracts the earlier stop comments that concern this one
+commit slot, and freezes them into a bundle section: the findings of
+every previous fix cycle, verbatim. The next review of a rewritten
+slot sees its own past judgments and the current diff, and nothing
+else (ADR-0026: the registry is the memory, the driver is the
+editor).
+
+One primitive serves the assembly loop (ADR-0026):
+``gabarit review-commit`` posts the birth verdict of the local
+HEAD - one isolated session over the commit's own bundle, the
+closure applied, the findings and refusals on the pull request.
+It is not a walk, not the aggregated report, and it carries none
+of the merge gate's lines: the full walk over the assembled
+branch stays the only gate record.
+
+Setting ``GABARIT_ASSEMBLY_REVIEW`` (default off, draft
+ADR-0021, engineering-rules N1) turns the incremental walk into
+the fallback of the assembly loop: the registry's birth verdicts
+are consumed by full SHA - a commit whose birth verdict is clean
+is never re-paid, a commit whose verdict carries findings stops
+the walk with those findings, and a rewritten commit (its SHA
+changed) loses its verdict and is reviewed fresh. The walk, not
+the verdicts, stays the only gate record.
 
 Setting ``GABARIT_REBASE_FIRST`` (default off, draft ADR-0022,
 engineering-rules N1) adds one precondition to the same entry: a head
@@ -113,16 +141,17 @@ from gabarit._shared import (
     section_string_list,
     try_gh,
 )
-from gabarit.night import read_flag_setting, read_integer_setting
+from gabarit.sessions import read_flag_setting
 
 if TYPE_CHECKING:
     import argparse
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
 REVIEW_DIRECTORY = REPOSITORY_ROOT / ".review"
 RULES_DOCUMENT_PATH = REPOSITORY_ROOT / "docs/rules.md"
 ENGINEERING_RULES_DOCUMENT_PATH = REPOSITORY_ROOT / "docs/engineering-rules.md"
+GATE_RECORD_PATH = REPOSITORY_ROOT / ".gates" / "last-run.json"
 DECISIONS_DIRECTORY_PATH = REPOSITORY_ROOT / "docs/decisions"
 SECTION_SEPARATOR = "\n\n---\n\n"
 NO_DESCRIPTION_TEXT = "No pull request description was provided."
@@ -138,12 +167,20 @@ SHORT_SHA_LENGTH = 12
 EXIT_CODE_FAILURE = EXIT_CODE_CRITERIA_UNMET  # local alias: a bundle component is missing
 EXIT_CODE_PRECONDITIONS_UNMET = 3  # the review never started: not a verdict, not an attempt
 INCREMENTAL_REVIEW_VARIABLE = "GABARIT_INCREMENTAL_REVIEW"
+ASSEMBLY_REVIEW_VARIABLE = "GABARIT_ASSEMBLY_REVIEW"
+REVIEW_RESET_VARIABLE = "GABARIT_REVIEW_RESET"
+REVIEW_RESET_COMMENT_HEADER = "## Review driver reset"
+REVIEW_FIX_TRAILER = "Review-Fix:"
 CHECKPOINT_DIRECTORY_NAME = "checkpoints"
 CHECKPOINT_FILE_TEMPLATE = "pr-{pull_request_number}.json"
-FIX_CYCLE_CAP_VARIABLE = "GABARIT_FIX_CYCLE_CAP"
-DEFAULT_MAXIMUM_FIX_CYCLES = 3  # per slot, then the human decides (issues #139, #154)
 PROGRESS_COMMENT_HEADER = "## Review driver progress (incremental walk, ADR-0021 draft)"
+# Historical: cap comments posted before the no-cap directive
+# (issue #185) stay readable registry memory; the writer is gone.
 PROGRESS_CAP_HEADER = "## Review driver progress - fix-cycle cap reached (ADR-0021 draft)"
+COMMENT_REGISTRY_PAGE_SIZE = 100  # one page of stop comments is a long fix history
+MEMORY_SECTION_TITLE = "PREVIOUS REVIEWS OF THIS SLOT (FROZEN BY THE DRIVER)"
+BIRTH_VERDICT_HEADER = "## Reviewer agent birth verdict (one commit, ADR-0026)"
+FINDING_TABLE_CELL_COUNT = 3  # a verdict table row is location | rule | evidence
 
 
 @dataclass(frozen=True)
@@ -189,14 +226,18 @@ class CommitWalkOutcome:
 
 
 @dataclass(frozen=True)
-class ReviewReportContext:
-    """The report's binding metadata: model, item, exact head and walk (issue #41)."""
+class SlotReviewRecord:
+    """One earlier stop of a commit slot, frozen from the registry.
 
-    reviewer_model: str
-    profile_note: str
-    pull_request_number: int
-    head_sha: str
-    walk_base_sha: str
+    ``fix_cycle`` is the stop's cycle number, ``short_sha`` the
+    slot's commit SHA at the time (the slot is positional; SHAs
+    change with every fix), and ``findings`` the parsed findings,
+    verbatim.
+    """
+
+    fix_cycle: int
+    short_sha: str
+    findings: list[session.ReviewFinding]
 
 
 @dataclass(frozen=True)
@@ -213,6 +254,31 @@ class IncrementalWalkState:
     walk_base_sha: str
     fix_cycles: dict[str, int]
     resume_reviews: Sequence[CommitReview] = ()
+
+
+@dataclass(frozen=True)
+class WalkInputs:
+    """A walk's optional inputs: the incremental-mode flag and state, the registry context."""
+
+    incremental: bool = False
+    incremental_state: IncrementalWalkState | None = None
+    registry_comments: Sequence[Mapping[str, object]] | None = None
+    birth_verdicts: dict[str, list[session.ReviewFinding]] | None = None
+
+
+@dataclass(frozen=True)
+class ReviewReportContext:
+    """One report's identity and evidence: pull request, head, walk, findings."""
+
+    commit_reviews: Sequence[CommitReview]
+    goal_findings: Sequence[session.ReviewFinding]
+    composition_findings: Sequence[session.ReviewFinding]
+    refused_findings: Sequence[str]
+    reviewer_model: str
+    profile_note: str
+    pull_request_number: int
+    head_sha: str
+    walk_base_sha: str
 
 
 def read_text_file(*, path: Path) -> str:
@@ -240,8 +306,17 @@ def render_bundle(
     decisions: Sequence[tuple[str, str]],
     commit_section: str | None = None,
     commit_section_title: str = "COMMIT UNDER REVIEW",
+    memory_section: str | None = None,
+    gate_record_text: str | None = None,
 ) -> str:
-    """Assemble the bundle sections in a fixed, deterministic order."""
+    """Assemble the bundle sections in a fixed, deterministic order.
+
+    The optional gate record - the local machine gate's attestation of
+    this head (issue #191) - sits before the commit; the optional
+    memory section - the slot's frozen previous reviews (ADR-0026) -
+    sits between the commit and its diff: the reviewer reads what this
+    slot already went through before judging the current attempt.
+    """
     sections: list[str] = []
     sections.append("## RULES AND CHECKLIST\n\n" + read_text_file(path=RULES_DOCUMENT_PATH))
     sections.append(
@@ -251,8 +326,12 @@ def render_bundle(
     for decision_title, decision_content in decisions:
         sections.append(f"## DECISION - {decision_title}\n\n{decision_content}")
     sections.append(f"## PULL REQUEST GOAL\n\n{description_text}")
+    if gate_record_text is not None:
+        sections.append("## GATE RECORD\n\n" + gate_record_text)
     if commit_section is not None:
         sections.append(f"## {commit_section_title}\n\n{commit_section}")
+    if memory_section is not None:
+        sections.append(memory_section)
     sections.append(f"## DIFF UNDER REVIEW\n\n{diff_text}")
     return SECTION_SEPARATOR.join(sections)
 
@@ -429,9 +508,18 @@ def commit_message(*, commit_sha: str) -> str:
     return run_git(arguments=["show", "-s", "--format=%B", commit_sha]).strip()
 
 
+TEST_PATH_EXCLUDE = ":(exclude)**/tests/**"
+
+
 def commit_diff(*, commit_sha: str) -> str:
-    """Return the commit's own diff against its parent."""
-    return run_git(arguments=["show", "--no-color", "--format=", commit_sha])
+    """The commit's diff against its parent, tests excluded.
+
+    The review covers code and documents only, never tests
+    (ADR-0026 amendment, R8): test files stay out of the bundle.
+    """
+    return run_git(
+        arguments=["show", "--no-color", "--format=", commit_sha, "--", ".", TEST_PATH_EXCLUDE]
+    )
 
 
 def touched_paths(*, base_ref: str) -> list[str]:
@@ -441,8 +529,22 @@ def touched_paths(*, base_ref: str) -> list[str]:
 
 
 def commit_touched_paths(*, commit_sha: str) -> list[str]:
-    """The paths one commit touches, from git, never from a session."""
-    raw_output = run_git(arguments=["diff-tree", "--no-commit-id", "--name-only", "-r", commit_sha])
+    """The reviewable paths one commit touches, from git, never from a session.
+
+    Test files are excluded: the review covers code and documents only.
+    """
+    raw_output = run_git(
+        arguments=[
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            commit_sha,
+            "--",
+            ".",
+            TEST_PATH_EXCLUDE,
+        ]
+    )
     return [line.strip() for line in raw_output.splitlines() if line.strip()]
 
 
@@ -541,15 +643,79 @@ def build_commit_bundle(
     commit_message_text: str,
     commit_diff_text: str,
     decisions: Sequence[tuple[str, str]],
+    slot_memory_text: str | None = None,
+    gate_record_text: str | None = None,
 ) -> str:
-    """Build one commit's bundle: the PR goal, the commit's message, its diff."""
+    """Build one commit's bundle: goal, message, diff, slot memory, gate record.
+
+    The slot memory is the frozen extract of this slot's earlier
+    reviews (ADR-0026): present only when the registry holds stop
+    comments for this slot. The gate record is the local machine
+    gate's attestation of this head (issue #191).
+    """
     commit_section = f"Commit {commit_sha}\n\n{commit_message_text}"
     return render_bundle(
         diff_text=commit_diff_text,
         description_text=goal_text,
         decisions=decisions,
         commit_section=commit_section,
+        memory_section=slot_memory_text,
+        gate_record_text=gate_record_text,
     )
+
+
+def _load_gate_record(*, head_sha: str) -> dict[str, object] | None:
+    """The parsed run record when it is readable and attests this head."""
+    try:
+        record_text = GATE_RECORD_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        record: object = json.loads(record_text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(record, dict):
+        return None
+    head: object = record.get("head")
+    if not isinstance(head, str) or head != head_sha:
+        return None
+    return record
+
+
+def _format_gate_entry(*, entry: object) -> str | None:
+    """One record line for a well-formed gate entry; None when malformed."""
+    if not isinstance(entry, dict):
+        return None
+    gate_id: object = entry.get("gate_id")
+    tier: object = entry.get("tier")
+    status: object = entry.get("status")
+    if not (isinstance(gate_id, str) and isinstance(tier, str) and isinstance(status, str)):
+        return None
+    line = f"- {gate_id} [{status}] tier {tier}"
+    detail: object = entry.get("detail")
+    if isinstance(detail, str) and detail:
+        line += f" - {detail}"
+    return line
+
+
+def read_gate_record_for_head(*, head_sha: str) -> str | None:
+    """The local machine gate's run record when it attests this head (issue #191).
+
+    A record that attests another head is not testimony for this
+    one: it stays out of the bundle, like every unreadable record.
+    """
+    record = _load_gate_record(head_sha=head_sha)
+    if record is None:
+        return None
+    entries: object = record.get("gates")
+    if not isinstance(entries, list):
+        return None
+    lines = [line for entry in entries if (line := _format_gate_entry(entry=entry)) is not None]
+    if not lines:
+        return None
+    tier_entry: object = record.get("tier")
+    tier_text = tier_entry if isinstance(tier_entry, str) else "unknown"
+    return "\n".join([f"Local machine gate run (tier {tier_text}), attesting this head:", *lines])
 
 
 def render_walk_section(
@@ -682,6 +848,26 @@ def finding_payload(*, finding: session.ReviewFinding) -> dict[str, object]:
     return payload
 
 
+def assembly_review_enabled() -> bool:
+    """Whether the walk consumes the registry's birth verdicts.
+
+    Draft ADR-0021, engineering-rules N1: default off, and the
+    assembly mode implies the incremental walk - consuming birth
+    verdicts without checkpointing would lose them on the next
+    run.
+    """
+    return read_flag_setting(variable_name=ASSEMBLY_REVIEW_VARIABLE)
+
+
+def review_reset_enabled() -> bool:
+    """Read ``GABARIT_REVIEW_RESET``: the explicit review reset (Decision 3).
+
+    Fail-closed like every flag (sessions.read_flag_setting): absent or
+    unrecognized is OFF - the driver never resets on its own.
+    """
+    return read_flag_setting(variable_name=REVIEW_RESET_VARIABLE)
+
+
 def incremental_review_enabled() -> bool:
     """Read ``GABARIT_INCREMENTAL_REVIEW``: the fail-fast walk (ADR-0021 draft).
 
@@ -690,24 +876,6 @@ def incremental_review_enabled() -> bool:
     (engineering-rules N1, issue #139).
     """
     return read_flag_setting(variable_name=INCREMENTAL_REVIEW_VARIABLE)
-
-
-def resolve_maximum_fix_cycles() -> int:
-    """Read ``GABARIT_FIX_CYCLE_CAP``: the per-slot fix-cycle cap (issue #154).
-
-    The default is three: three recorded stops mean three corrections
-    were tried, and a stop past the cap goes to the human (issue #139).
-    The cap is read per run while the recorded stops persist in the
-    checkpoint store - change the variable between runs and the counts
-    carry over. An invalid value fails closed through the shared
-    integer reader (exit 2, never a silent default), and a value below
-    1 parks every finding-bearing slot at once: the owner's explicit
-    choice, not a clamp.
-    """
-    return read_integer_setting(
-        variable_name=FIX_CYCLE_CAP_VARIABLE,
-        default_value=DEFAULT_MAXIMUM_FIX_CYCLES,
-    )
 
 
 def resolve_checkpoint_path(*, pull_request_number: int) -> Path:
@@ -791,6 +959,42 @@ def read_checkpoint_payload(*, path: Path) -> dict[str, object] | None:
         print(f"Warning: the checkpoint store {path.name} is not an object - starting over.")
         return None
     return payload
+
+
+class PrefixRewrittenError(Exception):
+    """The validated checkpoint prefix was rewritten under the walk (Decision 1).
+
+    A checkpointed prefix is a contract, not a cache: a store that binds
+    to this pull request and this base but whose stored SHAs are not the
+    exact contiguous ancestry of the current head is never partially
+    re-used - the run refuses (exit 3) before any reviewer session is paid.
+    """
+
+
+def validate_frozen_prefix(
+    *,
+    raw_entries: list[object],
+    commit_shas: Sequence[str],
+) -> None:
+    """Raise PrefixRewrittenError unless the stored prefix is the exact walk prefix."""
+    if not raw_entries:
+        return
+    stored_shas: list[str] = []
+    for raw_entry in raw_entries:
+        commit_review = commit_review_from_payload(payload=raw_entry)
+        if commit_review is None or commit_review.findings:
+            # A damaged entry is a malformed store, not a rewritten prefix:
+            # the loud-drop path of issue #159 owns it.
+            return
+        stored_shas.append(commit_review.sha)
+    if len(stored_shas) > len(commit_shas) or stored_shas != list(commit_shas[: len(stored_shas)]):
+        raise PrefixRewrittenError(
+            "the validated prefix was rewritten: the checkpointed commits are"
+            " not the exact contiguous ancestry of the current head. Restore the"
+            " prefix (reset the branch to the state before the rewrite and redo"
+            " the fix without touching the prefix), or run the review reset"
+            f" ({REVIEW_RESET_VARIABLE}=1)."
+        )
 
 
 def match_checkpoint_prefix(
@@ -898,19 +1102,12 @@ def load_checkpoint_store(
     if reason is not None or raw_entries is None or raw_cycles is None:
         drop_stale_checkpoint_store(path=path, reason=reason or "malformed")
         return [], {}
+    # Decision 1: a readable store that binds to this pull request and this
+    # base but whose prefix is not the exact ancestry of the current head is
+    # refused by validate_frozen_prefix - never silently dropped, never
+    # partially re-used.
+    validate_frozen_prefix(raw_entries=raw_entries, commit_shas=commit_shas)
     prefix = match_checkpoint_prefix(raw_entries=raw_entries, commit_shas=commit_shas)
-    if raw_entries and not prefix:
-        first_entry = raw_entries[0]
-        stored_sha = first_entry.get("sha") if isinstance(first_entry, dict) else None
-        walked_sha = commit_shas[0] if commit_shas else ""
-        drop_stale_checkpoint_store(
-            path=path,
-            reason=(
-                f"its first commit {str(stored_sha)[:SHORT_SHA_LENGTH]} is not"
-                f" the walk's first commit {walked_sha[:SHORT_SHA_LENGTH]}"
-            ),
-        )
-        return [], {}
     fix_cycles = match_fix_cycles(
         raw_cycles=raw_cycles,
         prefix_complete=len(prefix) == len(raw_entries),
@@ -952,22 +1149,21 @@ def save_checkpoint_store(
     )
 
 
-def resolve_fix_cycle(
+def next_fix_cycle(
     *,
     fix_cycles: dict[str, int],
     parent_sha: str,
-    maximum_fix_cycles: int,
-) -> tuple[int, bool]:
-    """The slot's next fix-cycle number, and whether the cap is exceeded.
+) -> int:
+    """The slot's next fix-cycle number, kept for the record only.
 
     A slot is the child of one parent SHA: an amend keeps the parent,
     so the count follows the commit position, not the changing SHAs.
-    Recorded stops mean corrections were tried; a stop past the cap
-    at the same slot demands a different rewrite strategy, never a
-    human (issues #139, #154, ADR-0026).
+    Recorded stops mean corrections were tried; the count never
+    parks anything - a faulted slot is reworked until it passes
+    (owner directive of 2026-12-09, issue #185; issues #139, #154,
+    ADR-0026).
     """
-    recorded = fix_cycles.get(parent_sha, 0)
-    return recorded + 1, recorded >= maximum_fix_cycles
+    return fix_cycles.get(parent_sha, 0) + 1
 
 
 def render_goal_progress_comment(
@@ -1005,6 +1201,59 @@ def render_goal_progress_comment(
     )
 
 
+def review_fix_trailer_violations(*, commit_messages: Sequence[str]) -> list[str]:
+    """Check the Review-Fix trailer class mechanically (Decision 2).
+
+    At most one commit may carry the trailer, and it must be the last
+    commit of the walk - anything else is a finding, never a silent pass.
+    """
+    positions = [
+        index for index, message in enumerate(commit_messages) if REVIEW_FIX_TRAILER in message
+    ]
+    violations: list[str] = []
+    if len(positions) > 1:
+        violations.append(
+            f"{len(positions)} commits carry the {REVIEW_FIX_TRAILER} trailer -"
+            " at most one is legal, and it must be the last commit (Decision 2)."
+        )
+    elif positions and positions[0] != len(commit_messages) - 1:
+        violations.append(
+            f"the {REVIEW_FIX_TRAILER} trailer sits on commit {positions[0] + 1}"
+            f" of {len(commit_messages)} - the review-fix commit must be the"
+            " mutable tip (Decision 2)."
+        )
+    return violations
+
+
+def single_commit_evidence_refusals(
+    *,
+    findings: Sequence[session.ReviewFinding],
+    commit_touched_paths: dict[str, list[str]],
+) -> tuple[list[session.ReviewFinding], list[str]]:
+    """Refuse composition findings that live entirely inside one commit's diff.
+
+    The mirror of the existing closure refusal: a composition-pass finding
+    whose file is touched by exactly one walked commit is a slot finding,
+    and its slot is already clean by construction - it can only be curable
+    in the single review-fix commit or carving-faulty (Decision 2).
+    """
+    kept: list[session.ReviewFinding] = []
+    refused: list[str] = []
+    for finding in findings:
+        owners = [sha for sha, paths in commit_touched_paths.items() if finding.file in paths]
+        if len(owners) == 1:
+            refused.append(
+                f"composition finding {finding.file}:{finding.line} ({finding.rule})"
+                " lies entirely within commit"
+                f" {owners[0][:SHORT_SHA_LENGTH]}'s diff - a slot finding, refused"
+                " (Decision 2); classify it carving-faulty or cure it in the"
+                " review-fix commit."
+            )
+        else:
+            kept.append(finding)
+    return kept, refused
+
+
 def render_progress_comment(
     *,
     pull_request_number: int,
@@ -1012,7 +1261,6 @@ def render_progress_comment(
     commit_position: int,
     total_commits: int,
     fix_cycle: int,
-    maximum_fix_cycles: int,
 ) -> str:
     """The fail-fast stop comment: the findings now, never a merge ticket.
 
@@ -1046,58 +1294,17 @@ def render_progress_comment(
                 " are reviewed clean and checkpointed by SHA - a re-run pays"
                 " only the suffix, never the prefix.",
                 "",
-                f"Fix cycle {fix_cycle} of at most {maximum_fix_cycles} for"
-                " this commit slot. Fix the commit itself (amend it, rebase"
-                " the rest of the branch on it), push (force-with-lease),"
-                " wait for CI, then re-run `make review PR=...`. Rewriting"
+                f"Fix cycle {fix_cycle} for this commit slot. Fix the"
+                " commit itself (amend it, rebase the rest of the branch"
+                " on it), push (force-with-lease), wait for CI, then"
+                " re-run `make review PR=...`. Rewriting"
                 " this feature branch before its merge is the incremental"
                 " contract (ADR-0021); `daily` and `main` stay unwritable"
-                " as ever.",
-            ]
-        )
-        + "\n"
-    )
-
-
-def render_fix_cycle_cap_comment(
-    *,
-    pull_request_number: int,
-    commit_review: CommitReview,
-    maximum_fix_cycles: int,
-) -> str:
-    """The cap comment: no further session on this slot, the strategy changes.
-
-    Corrections were tried up to the cap and the commit still carries
-    findings: another amend of the same shape would re-run the same
-    attempt. The next act is a different rewrite strategy - never a
-    human (issues #139, #154, ADR-0026).
-    """
-    return (
-        "\n".join(
-            [
-                PROGRESS_CAP_HEADER,
-                "",
-                f"Pull request #{pull_request_number}: commit"
-                f" `{commit_review.sha[:SHORT_SHA_LENGTH]}`"
-                f" ({commit_review.subject}) still carries findings after"
-                f" {maximum_fix_cycles} fix cycles - the per-slot cap"
-                " (issues #139, #154). The incremental walk parks here: no further"
-                " reviewer session runs on this commit slot.",
-                "",
-                "Change strategy: another amend of the same shape will hit"
-                " the same findings. Rewrite the commit differently - a"
-                " different decomposition, a different approach - then push"
-                " (force-with-lease), wait for CI, and re-run `make review"
-                " PR=...`. No human in the loop (ADR-0026): the loop"
-                " continues until a pass emits zero findings.",
-                "",
-                session.render_commit_section(
-                    commit_label=(
-                        f"Findings of commit {commit_review.sha[:SHORT_SHA_LENGTH]}"
-                        f" ({commit_review.subject}), last review"
-                    ),
-                    findings=commit_review.findings,
-                ),
+                " as ever. The validated commits below this faulty slot are"
+                " FROZEN: fix this slot and anything above it only - a run"
+                " whose head no longer carries the validated prefix is"
+                " refused (exit 3, preconditions unmet), never silently"
+                " re-walked (Decision 1).",
             ]
         )
         + "\n"
@@ -1122,6 +1329,253 @@ def post_comment_body(*, pull_request_number: int, comment_text: str) -> None:
             " but the audit trail is incomplete.",
             file=sys.stderr,
         )
+
+
+def fetch_registry_comments(
+    *,
+    repository_slug: str,
+    pull_request_number: int,
+) -> list[dict[str, object]]:
+    """Fetch the pull request's comment registry through ``gh``.
+
+    The registry is the pull request's own comment history - the
+    tamper-evident record the whole loop writes to. The fetch fails
+    open: a warning, an empty registry, and the review proceeds
+    without memory - never without a verdict.
+    """
+    completed_process = try_gh(
+        arguments=[
+            "api",
+            f"repos/{repository_slug}/issues/{pull_request_number}/comments"
+            f"?per_page={COMMENT_REGISTRY_PAGE_SIZE}",
+        ],
+    )
+    if completed_process.returncode != EXIT_CODE_SUCCESS:
+        print(
+            "Warning: could not fetch the pull request's comment"
+            f" registry ({completed_process.stderr.strip()}); the review"
+            " proceeds without slot memory.",
+            file=sys.stderr,
+        )
+        return []
+    try:
+        payload = json.loads(completed_process.stdout)
+    except json.JSONDecodeError:
+        print(
+            "Warning: the pull request's comment registry did not"
+            " answer JSON; the review proceeds without slot memory.",
+            file=sys.stderr,
+        )
+        return []
+    if not isinstance(payload, list):
+        return []
+    return [entry for entry in payload if isinstance(entry, dict)]
+
+
+def parse_findings_table(*, comment_body: str) -> list[session.ReviewFinding]:
+    """Parse the findings rows out of one rendered comment section."""
+    findings: list[session.ReviewFinding] = []
+    for line in comment_body.splitlines():
+        stripped = line.strip()
+        if not (stripped.startswith("|") and stripped.endswith("|")):
+            continue
+        cells = stripped[1:-1].split(" | ")
+        if len(cells) != FINDING_TABLE_CELL_COUNT:
+            continue
+        location, rule, evidence = (cell.strip() for cell in cells)
+        if location == "Location" or set(rule) == {"-"}:
+            continue
+        head, separator, line_number = location.rpartition(":")
+        if not separator or not line_number.isdigit():
+            continue
+        findings.append(
+            session.ReviewFinding(
+                file=head,
+                line=int(line_number),
+                rule=rule.replace("\\|", "|"),
+                evidence=evidence.replace("\\|", "|"),
+            )
+        )
+    return findings
+
+
+def parse_slot_stop_comment(
+    *,
+    comment_body: str,
+    slot_position: int,
+) -> SlotReviewRecord | None:
+    """Parse one driver stop comment; None when it names another slot."""
+    if not (
+        comment_body.startswith(PROGRESS_COMMENT_HEADER)
+        or comment_body.startswith(PROGRESS_CAP_HEADER)
+    ):
+        return None
+    progress_slot = re.search(r"stopped at commit (\d+) of \d+", comment_body)
+    cap_slot = re.search(r"commit slot (\d+) \(fix cycle (\d+)\)", comment_body)
+    if progress_slot is not None and cap_slot is None:
+        slot_position_found = int(progress_slot.group(1)) - 1
+        cycle_match = re.search(r"Fix cycle (\d+) for this commit slot", comment_body) or re.search(
+            r"Fix cycle (\d+) of at most \d+", comment_body
+        )
+        fix_cycle = int(cycle_match.group(1)) if cycle_match is not None else 0
+    elif cap_slot is not None and progress_slot is None:
+        slot_position_found = int(cap_slot.group(1)) - 1
+        fix_cycle = int(cap_slot.group(2))
+    else:
+        return None
+    if slot_position_found != slot_position or fix_cycle < 1:
+        return None
+    sha_match = re.search(r"commit `([0-9a-f]{7,40})`", comment_body) or re.search(
+        r"\(`([0-9a-f]{7,40})`", comment_body
+    )
+    return SlotReviewRecord(
+        fix_cycle=fix_cycle,
+        short_sha=sha_match.group(1) if sha_match is not None else "",
+        findings=parse_findings_table(comment_body=comment_body),
+    )
+
+
+def extract_slot_reviews(
+    *,
+    comments: Sequence[Mapping[str, object]],
+    slot_position: int,
+) -> list[SlotReviewRecord]:
+    """Carve one commit slot's earlier stops out of the public registry.
+
+    The registry is shared by every slot of the pull request; the
+    driver extracts what this slot's session needs alone - its own
+    earlier stop comments, with their findings verbatim. The
+    registry is the memory, the driver is the editor (ADR-0026).
+    """
+    records: list[SlotReviewRecord] = []
+    for comment in comments:
+        body = comment.get("body")
+        body_text = body if isinstance(body, str) else ""
+        record = parse_slot_stop_comment(
+            comment_body=body_text,
+            slot_position=slot_position,
+        )
+        if record is not None:
+            records.append(record)
+    return records
+
+
+def parse_birth_verdict_comment(
+    *,
+    comment_body: str,
+) -> tuple[str, list[session.ReviewFinding]] | None:
+    """Parse one birth verdict; None when the comment is not one.
+
+    The full SHA line binds the verdict to one commit: a rewritten
+    commit (its SHA changed) no longer matches, so its stale
+    verdict can never be re-used (ADR-0021 draft).
+    """
+    if not comment_body.startswith(BIRTH_VERDICT_HEADER):
+        return None
+    sha_match = re.search(r"Reviewed commit: `([0-9a-f]{40})`", comment_body)
+    if sha_match is None:
+        return None
+    return (
+        sha_match.group(1),
+        parse_findings_table(comment_body=comment_body),
+    )
+
+
+def extract_birth_verdicts(
+    *,
+    comments: Sequence[Mapping[str, object]],
+) -> dict[str, list[session.ReviewFinding]]:
+    """Collect the registry's birth verdicts by full commit SHA."""
+    verdicts: dict[str, list[session.ReviewFinding]] = {}
+    for comment in comments:
+        body = comment.get("body")
+        body_text = body if isinstance(body, str) else ""
+        parsed = parse_birth_verdict_comment(comment_body=body_text)
+        if parsed is not None:
+            verdicts[parsed[0]] = parsed[1]
+    return verdicts
+
+
+def render_slot_memory(
+    *,
+    slot_records: Sequence[SlotReviewRecord],
+) -> str | None:
+    """Freeze the slot's earlier reviews into one bundle section."""
+    if not slot_records:
+        return None
+    parts = [
+        f"## {MEMORY_SECTION_TITLE}",
+        "",
+        "This commit slot was reviewed before and rewritten since. The",
+        "records below are frozen copies of the driver's earlier stop",
+        "comments on this pull request - the public registry, and nothing",
+        "else. Judge the current attempt on the diff under review: a",
+        "previous finding counts again only if it still stands there, and",
+        "new findings are reported as on any first review.",
+        "",
+    ]
+    for record in slot_records:
+        parts.append(
+            f"Fix cycle {record.fix_cycle} (commit `{record.short_sha}`):"
+            f" {len(record.findings)} finding(s)."
+        )
+        for finding in record.findings:
+            parts.append(
+                f"- `{finding.file}:{finding.line}` - `{finding.rule}` - {finding.evidence}"
+            )
+        if not record.findings:
+            parts.append("- (no findings parsed from the registry)")
+        parts.append("")
+    return "\n".join(parts).rstrip() + "\n"
+
+
+def render_birth_verdict_comment(
+    *,
+    pull_request_number: int,
+    commit_review: CommitReview,
+    refused_findings: Sequence[str],
+) -> str:
+    """The birth verdict: one commit's review at assembly time.
+
+    Deliberately none of the merge gate's lines (issues #41,
+    #50): the birth verdict is the assembly loop's signal, not a
+    merge ticket - the aggregated report of a completed walk over
+    the current head stays the only gate record.
+    """
+    parts = [
+        BIRTH_VERDICT_HEADER,
+        "",
+        f"Pull request #{pull_request_number}: birth verdict of commit"
+        f" `{commit_review.sha[:SHORT_SHA_LENGTH]}`"
+        f" ({commit_review.subject}) - assembled minutes ago, one"
+        " isolated session over this commit's own bundle, before"
+        " any walk (ADR-0026).",
+        "",
+        f"Reviewed commit: `{commit_review.sha}`",
+        "",
+        session.render_commit_section(
+            commit_label=(
+                f"Findings of commit {commit_review.sha[:SHORT_SHA_LENGTH]}"
+                f" ({commit_review.subject})"
+            ),
+            findings=commit_review.findings,
+        ),
+    ]
+    if refused_findings:
+        parts.append("")
+        parts.append("### Refused findings (not counted, ADR-0026)")
+        parts.append("")
+        for refusal in refused_findings:
+            parts.append(f"- {refusal}.")
+    parts.extend(
+        [
+            "",
+            "This is a birth verdict, not a review report: no merge"
+            " ticket, no gate line. The full walk over the assembled"
+            " branch still runs before any merge (ADR-0005).",
+        ]
+    )
+    return "\n".join(parts) + "\n"
 
 
 def render_report_payload(
@@ -1185,14 +1639,7 @@ def render_report_payload(
     }
 
 
-def render_review_comment(
-    *,
-    commit_reviews: Sequence[CommitReview],
-    goal_findings: Sequence[session.ReviewFinding],
-    composition_findings: Sequence[session.ReviewFinding],
-    refused_findings: Sequence[str],
-    context: ReviewReportContext,
-) -> str:
+def render_review_comment(*, report: ReviewReportContext) -> str:
     """Render the aggregated comment: binding, model, goal evidence, commits.
 
     The header line names the pull request, the exact head this report
@@ -1205,6 +1652,15 @@ def render_review_comment(
     rendered, even at zero findings, so a report with no composition
     section is a stale one.
     """
+    commit_reviews = report.commit_reviews
+    goal_findings = report.goal_findings
+    composition_findings = report.composition_findings
+    refused_findings = report.refused_findings
+    reviewer_model = report.reviewer_model
+    profile_note = report.profile_note
+    pull_request_number = report.pull_request_number
+    head_sha = report.head_sha
+    walk_base_sha = report.walk_base_sha
     standing_findings = [
         finding
         for commit_review in commit_reviews
@@ -1221,18 +1677,14 @@ def render_review_comment(
     comment_parts: list[str] = []
     comment_parts.append("## Reviewer agent report")
     comment_parts.append("")
+    comment_parts.append(f"Pull request #{pull_request_number}, reviewed head: `{head_sha}`.")
+    comment_parts.append("")
     comment_parts.append(
-        f"Pull request #{context.pull_request_number}, reviewed head: `{context.head_sha}`."
+        f"Reviewed walk: `{walk_base_sha}...{head_sha}` ({len(commit_reviews)} commit(s))."
     )
     comment_parts.append("")
     comment_parts.append(
-        f"Reviewed walk: `{context.walk_base_sha}...{context.head_sha}`"
-        f" ({len(commit_reviews)} commit(s))."
-    )
-    comment_parts.append("")
-    comment_parts.append(
-        f"Reviewer model: `{context.reviewer_model or 'the CLI default'}`"
-        f" (profile: {context.profile_note})."
+        f"Reviewer model: `{reviewer_model or 'the CLI default'}` (profile: {profile_note})."
     )
     comment_parts.append("")
     comment_parts.append(
@@ -1354,6 +1806,18 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Number of the pull request to review.",
     )
     subparser.set_defaults(runner=run_review)
+    subparser = subparsers.add_parser(
+        "review-commit",
+        help="Post the birth verdict of the local HEAD commit (ADR-0026).",
+        description="Post the birth verdict of the local HEAD commit (ADR-0026).",
+    )
+    subparser.add_argument(
+        "--pr-number",
+        type=int,
+        required=True,
+        help="Number of the pull request the assembled commit belongs to.",
+    )
+    subparser.set_defaults(runner=run_birth_review)
 
 
 def run_commit_walk(
@@ -1363,8 +1827,7 @@ def run_commit_walk(
     decisions: Sequence[tuple[str, str]],
     reviewer_model: str,
     sessions_root: Path,
-    incremental: bool = False,
-    incremental_state: IncrementalWalkState | None = None,
+    walk_inputs: WalkInputs | None = None,
 ) -> CommitWalkOutcome:
     """Run one isolated reviewer session per commit, oldest first.
 
@@ -1384,7 +1847,25 @@ def run_commit_walk(
     checkpointed, and the caller posts the progress comment. The
     default walk reviews every commit and always completes - the
     flag-off behavior is unchanged.
+
+    When the driver carries a comment registry, each slot's bundle
+    gains a frozen memory section - the slot's earlier stop comments
+    carved out of the registry (ADR-0026) - so a rewritten slot is
+    re-reviewed against its own past judgments, not blind.
+
+    In the assembly mode (draft ADR-0021), the birth verdicts the
+    driver extracted from the registry are consumed by full SHA: a
+    clean verdict checkpoints its commit without a session, a
+    verdict with findings stops the walk with those findings, and
+    a commit without a matching verdict is reviewed as usual.
     """
+    inputs = walk_inputs if walk_inputs is not None else WalkInputs()
+    incremental, incremental_state, registry_comments, birth_verdicts = (
+        inputs.incremental,
+        inputs.incremental_state,
+        inputs.registry_comments,
+        inputs.birth_verdicts,
+    )
     state = incremental_state or IncrementalWalkState(
         checkpoint_path=None,
         pull_request_number=0,
@@ -1421,35 +1902,62 @@ def run_commit_walk(
                     " re-used from the checkpoint - no session re-paid."
                 )
                 continue
-        bundle_text = build_commit_bundle(
-            goal_text=goal_text,
-            commit_sha=commit_sha,
-            commit_message_text=commit_message_text,
-            commit_diff_text=commit_diff(commit_sha=commit_sha),
-            decisions=decisions,
-        )
-        bundle_path = REVIEW_DIRECTORY / f"commit-{commit_index:02d}.md"
-        REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
-        bundle_path.write_text(bundle_text, encoding="utf-8")
-        answer_text = session.run_reviewer_session(
-            model_name=reviewer_model,
-            bundle_path=bundle_path,
-            session_directory=sessions_root / f"commit-{commit_index:02d}",
-        )
-        try:
-            findings = session.evaluate_answer(answer_text=answer_text)
-        except session.ReviewProtocolError as protocol_error:
-            raise session.ReviewProtocolError(
-                f"the reviewer answer for commit {commit_sha}"
-                f" violated the contract: {protocol_error}"
-            ) from protocol_error
-        accepted_findings, commit_refused = enforce_finding_closure(
-            findings=findings,
-            diff_paths=commit_touched_paths(commit_sha=commit_sha),
-        )
-        refused_walk_findings.extend(commit_refused)
-        for refusal in commit_refused:
-            print(f"Warning: {refusal}.")
+        birth_findings = birth_verdicts.get(commit_sha) if birth_verdicts is not None else None
+        accepted_findings: list[session.ReviewFinding]
+        commit_refused: list[str] = []
+        if birth_findings is None:
+            slot_records = (
+                extract_slot_reviews(
+                    comments=registry_comments,
+                    slot_position=commit_position,
+                )
+                if registry_comments is not None
+                else []
+            )
+            bundle_text = build_commit_bundle(
+                goal_text=goal_text,
+                commit_sha=commit_sha,
+                commit_message_text=commit_message_text,
+                commit_diff_text=commit_diff(commit_sha=commit_sha),
+                decisions=decisions,
+                slot_memory_text=render_slot_memory(slot_records=slot_records),
+                gate_record_text=read_gate_record_for_head(head_sha=commit_sha),
+            )
+            bundle_path = REVIEW_DIRECTORY / f"commit-{commit_index:02d}.md"
+            REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
+            bundle_path.write_text(bundle_text, encoding="utf-8")
+            answer_text = session.run_reviewer_session(
+                model_name=reviewer_model,
+                bundle_path=bundle_path,
+                session_directory=sessions_root / f"commit-{commit_index:02d}",
+            )
+            try:
+                findings = session.evaluate_answer(answer_text=answer_text)
+            except session.ReviewProtocolError as protocol_error:
+                raise session.ReviewProtocolError(
+                    f"the reviewer answer for commit {commit_sha}"
+                    f" violated the contract: {protocol_error}"
+                ) from protocol_error
+            accepted_findings, commit_refused = enforce_finding_closure(
+                findings=findings,
+                diff_paths=commit_touched_paths(commit_sha=commit_sha),
+            )
+            refused_walk_findings.extend(commit_refused)
+            for refusal in commit_refused:
+                print(f"Warning: {refusal}.")
+        else:
+            accepted_findings = list(birth_findings)
+            if birth_findings:
+                print(
+                    f"Commit {commit_sha[:SHORT_SHA_LENGTH]}: the birth verdict"
+                    f" on the registry carries {len(birth_findings)} finding(s)"
+                    " - the walk stops here (ADR-0021 draft)."
+                )
+            else:
+                print(
+                    f"Commit {commit_sha[:SHORT_SHA_LENGTH]}: clean birth verdict"
+                    " on the registry - no session re-paid."
+                )
         commit_review = CommitReview(
             sha=commit_sha,
             subject=commit_subject_text,
@@ -1597,12 +2105,32 @@ def prepare_incremental_state(
         return [], {}, EXIT_CODE_CRITERIA_UNMET
     if checkpoint_path is None:
         return [], {}, None
-    resume_reviews, fix_cycles = load_checkpoint_store(
-        path=checkpoint_path,
-        pull_request_number=pull_request_number,
-        walk_base_sha=walk_base_sha,
-        commit_shas=commit_shas,
-    )
+    if review_reset_enabled():
+        # Decision 3: the explicit review reset - never silent, never automatic.
+        if checkpoint_path.is_file():
+            checkpoint_path.unlink()
+            post_comment_body(
+                pull_request_number=pull_request_number,
+                comment_text=(
+                    f"{REVIEW_RESET_COMMENT_HEADER}\n\n"
+                    f"Pull request #{pull_request_number}: the checkpoint store"
+                    f" was voided by {REVIEW_RESET_VARIABLE}=1 (explicit reset"
+                    " request). The walk starts over in full. This comment is"
+                    " registry memory: later slot reviews read it."
+                ),
+            )
+            print(f"Review reset: {checkpoint_path.name} voided - full walk.")
+        return [], {}, None
+    try:
+        resume_reviews, fix_cycles = load_checkpoint_store(
+            path=checkpoint_path,
+            pull_request_number=pull_request_number,
+            walk_base_sha=walk_base_sha,
+            commit_shas=commit_shas,
+        )
+    except PrefixRewrittenError as rewritten:
+        print(f"Review refused: {rewritten}", file=sys.stderr)
+        return [], {}, EXIT_CODE_PRECONDITIONS_UNMET
     if resume_reviews:
         print(
             f"Resuming: {len(resume_reviews)} checkpointed commit(s) re-used - no session re-paid."
@@ -1626,38 +2154,10 @@ def handle_stopped_walk(
     """
     if outcome.stopped_review is None or outcome.stopped_index is None:
         return None
-    maximum_fix_cycles = resolve_maximum_fix_cycles()
     parent_sha = (
         outcome.walk[outcome.stopped_index - 1].sha if outcome.stopped_index > 0 else walk_base_sha
     )
-    fix_cycle, cap_exceeded = resolve_fix_cycle(
-        fix_cycles=fix_cycles,
-        parent_sha=parent_sha,
-        maximum_fix_cycles=maximum_fix_cycles,
-    )
-    if checkpoint_path is not None:
-        save_checkpoint_store(
-            path=checkpoint_path,
-            pull_request_number=pull_request_number,
-            walk_base_sha=walk_base_sha,
-            commit_reviews=outcome.commit_reviews,
-            fix_cycles=fix_cycles,
-        )
-    if cap_exceeded:
-        post_comment_body(
-            pull_request_number=pull_request_number,
-            comment_text=render_fix_cycle_cap_comment(
-                pull_request_number=pull_request_number,
-                commit_review=outcome.stopped_review,
-                maximum_fix_cycles=maximum_fix_cycles,
-            ),
-        )
-        print(
-            "Fix-cycle cap exceeded on this commit slot -"
-            " the rewrite strategy must change (issues #139, #154, ADR-0026).",
-            file=sys.stderr,
-        )
-        return EXIT_CODE_CRITERIA_UNMET
+    fix_cycle = next_fix_cycle(fix_cycles=fix_cycles, parent_sha=parent_sha)
     fix_cycles[parent_sha] = fix_cycle
     if checkpoint_path is not None:
         save_checkpoint_store(
@@ -1675,21 +2175,20 @@ def handle_stopped_walk(
             commit_position=outcome.stopped_index,
             total_commits=total_commits,
             fix_cycle=fix_cycle,
-            maximum_fix_cycles=maximum_fix_cycles,
         ),
     )
     return EXIT_CODE_CRITERIA_UNMET
 
 
-def write_review_artifacts(
-    *,
-    commit_reviews: Sequence[CommitReview],
-    goal_findings: Sequence[session.ReviewFinding],
-    composition_findings: Sequence[session.ReviewFinding],
-    refused_findings: Sequence[str],
-    context: ReviewReportContext,
-) -> None:
+def write_review_artifacts(*, report: ReviewReportContext) -> None:
     """Write the report and the comment, then post the comment on the item."""
+    commit_reviews = report.commit_reviews
+    goal_findings = report.goal_findings
+    composition_findings = report.composition_findings
+    refused_findings = report.refused_findings
+    reviewer_model = report.reviewer_model
+    pull_request_number = report.pull_request_number
+    head_sha = report.head_sha
     (REVIEW_DIRECTORY / "review-report.json").write_text(
         json.dumps(
             render_report_payload(
@@ -1697,26 +2196,20 @@ def write_review_artifacts(
                 goal_findings=goal_findings,
                 composition_findings=composition_findings,
                 refused_findings=refused_findings,
-                reviewer_model=context.reviewer_model,
-                pull_request_number=context.pull_request_number,
-                head_sha=context.head_sha,
+                reviewer_model=reviewer_model,
+                pull_request_number=pull_request_number,
+                head_sha=head_sha,
             ),
             indent=2,
         ),
         encoding="utf-8",
     )
     (REVIEW_DIRECTORY / "review-comment.md").write_text(
-        render_review_comment(
-            commit_reviews=commit_reviews,
-            goal_findings=goal_findings,
-            composition_findings=composition_findings,
-            refused_findings=refused_findings,
-            context=context,
-        ),
+        render_review_comment(report=report),
         encoding="utf-8",
     )
     post_review_comment(
-        pull_request_number=context.pull_request_number,
+        pull_request_number=pull_request_number,
         review_directory=REVIEW_DIRECTORY,
     )
 
@@ -1796,7 +2289,21 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             f"Pull request goal: {len(goal_findings)} goal-evidence"
             " finding(s) - the merge driver will refuse."
         )
-    incremental = incremental_review_enabled()
+    assembly = assembly_review_enabled()
+    incremental = incremental_review_enabled() or assembly
+    registry_comments = (
+        fetch_registry_comments(
+            repository_slug=repository_slug,
+            pull_request_number=arguments.pr_number,
+        )
+        if incremental
+        else None
+    )
+    birth_verdicts = (
+        extract_birth_verdicts(comments=registry_comments)
+        if assembly and registry_comments is not None
+        else None
+    )
     checkpoint_path = (
         resolve_checkpoint_path(pull_request_number=arguments.pr_number) if incremental else None
     )
@@ -1826,13 +2333,17 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             decisions=decisions,
             reviewer_model=reviewer_model,
             sessions_root=sessions_root,
-            incremental=incremental,
-            incremental_state=IncrementalWalkState(
-                checkpoint_path=checkpoint_path,
-                pull_request_number=arguments.pr_number,
-                walk_base_sha=walk_base_sha,
-                fix_cycles=fix_cycles,
-                resume_reviews=resume_reviews,
+            walk_inputs=WalkInputs(
+                incremental=incremental,
+                incremental_state=IncrementalWalkState(
+                    checkpoint_path=checkpoint_path,
+                    pull_request_number=arguments.pr_number,
+                    walk_base_sha=walk_base_sha,
+                    fix_cycles=fix_cycles,
+                    resume_reviews=resume_reviews,
+                ),
+                registry_comments=registry_comments,
+                birth_verdicts=birth_verdicts,
             ),
         )
         stop_exit = handle_stopped_walk(
@@ -1854,21 +2365,31 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             reviewer_model=reviewer_model,
             sessions_root=sessions_root,
         )
+        # Decision 2: the Review-Fix class is checked mechanically, and
+        # composition findings that live inside one commit's diff are refused.
+        commit_messages = [commit_message(commit_sha=sha) for sha in commit_shas]
+        trailer_violations = review_fix_trailer_violations(commit_messages=commit_messages)
+        touched = {sha: commit_touched_paths(commit_sha=sha) for sha in commit_shas}
+        composition_findings, single_commit_refused = single_commit_evidence_refusals(
+            findings=composition_findings,
+            commit_touched_paths=touched,
+        )
+        composition_refused = [*composition_refused, *trailer_violations, *single_commit_refused]
     except session.ReviewProtocolError as protocol_error:
         print(f"Error: {protocol_error}.", file=sys.stderr)
         return EXIT_CODE_PROTOCOL_FAILURE
     write_review_artifacts(
-        commit_reviews=commit_reviews,
-        goal_findings=goal_findings,
-        composition_findings=composition_findings,
-        refused_findings=[*walk_outcome.refused_findings, *composition_refused],
-        context=ReviewReportContext(
+        report=ReviewReportContext(
+            commit_reviews=commit_reviews,
+            goal_findings=goal_findings,
+            composition_findings=composition_findings,
+            refused_findings=[*walk_outcome.refused_findings, *composition_refused],
             reviewer_model=reviewer_model,
             profile_note=profile_note,
             pull_request_number=arguments.pr_number,
             head_sha=head_sha,
             walk_base_sha=walk_base_sha,
-        ),
+        )
     )
     return verdict_exit_code(
         commit_reviews=commit_reviews,
@@ -1877,3 +2398,94 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         incremental=incremental,
         checkpoint_path=checkpoint_path,
     )
+
+
+def run_birth_review(*, arguments: argparse.Namespace) -> int:
+    """Entry point of ``review-commit``: the birth verdict of the HEAD.
+
+    The assembly loop calls this once per commit, at creation
+    time (ADR-0026): one isolated reviewer session over the
+    commit's own bundle - the PR goal, the commit's message, its
+    diff - the closure applied, the verdict posted on the pull
+    request. The walk over the assembled branch is a separate,
+    later act: this primitive never writes a checkpoint, never
+    parses a gate line, never merges anything.
+    """
+    repository_slug = resolve_repository_slug()
+    pull_request = fetch_pull_request(
+        repository_slug=repository_slug,
+        pull_request_number=arguments.pr_number,
+    )
+    base_ref_container = pull_request.get("base")
+    base_ref = (
+        base_ref_container.get("ref", "daily") if isinstance(base_ref_container, dict) else "daily"
+    )
+    local_head = run_git(arguments=["rev-parse", "HEAD"]).strip()
+    pending_changes = run_git(arguments=["status", "--porcelain"]).strip()
+    if pending_changes:
+        print(
+            "Birth review refused: the tree is not clean - the"
+            " commit is not assembled yet; finish the commit first"
+            " (exit 3, preconditions unmet).",
+            file=sys.stderr,
+        )
+        return EXIT_CODE_PRECONDITIONS_UNMET
+    goal_text = load_pr_goal(pull_request=pull_request)
+    write_pr_goal(goal_text=goal_text, review_directory=REVIEW_DIRECTORY)
+    reviewer_model, profile_note = resolve_reviewer_model(
+        pull_request=pull_request,
+        base_ref=base_ref,
+    )
+    decisions = collect_decisions()
+    bundle_text = build_commit_bundle(
+        goal_text=goal_text,
+        commit_sha=local_head,
+        commit_message_text=commit_message(commit_sha=local_head),
+        commit_diff_text=commit_diff(commit_sha=local_head),
+        decisions=decisions,
+    )
+    REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    bundle_path = REVIEW_DIRECTORY / f"birth-pr-{arguments.pr_number}.md"
+    bundle_path.write_text(bundle_text, encoding="utf-8")
+    sessions_root = REVIEW_DIRECTORY / f"pr-{arguments.pr_number}"
+    print(
+        f"Birth review of commit {local_head[:SHORT_SHA_LENGTH]} for pull"
+        f" request #{arguments.pr_number}"
+        f" (model `{reviewer_model or 'the CLI default'}`, profile {profile_note})."
+    )
+    try:
+        answer_text = session.run_reviewer_session(
+            model_name=reviewer_model,
+            bundle_path=bundle_path,
+            session_directory=sessions_root / "birth",
+        )
+        findings = session.evaluate_answer(answer_text=answer_text)
+    except session.ReviewProtocolError as protocol_error:
+        print(f"Error: {protocol_error}.", file=sys.stderr)
+        return EXIT_CODE_PROTOCOL_FAILURE
+    accepted_findings, refused_findings = enforce_finding_closure(
+        findings=findings,
+        diff_paths=commit_touched_paths(commit_sha=local_head),
+    )
+    for refusal in refused_findings:
+        print(f"Warning: {refusal}.")
+    commit_review = CommitReview(
+        sha=local_head,
+        subject=commit_subject(commit_sha=local_head),
+        findings=accepted_findings,
+    )
+    post_comment_body(
+        pull_request_number=arguments.pr_number,
+        comment_text=render_birth_verdict_comment(
+            pull_request_number=arguments.pr_number,
+            commit_review=commit_review,
+            refused_findings=refused_findings,
+        ),
+    )
+    print(
+        f"Birth verdict: {len(accepted_findings)} finding(s),"
+        f" {len(refused_findings)} refused by the closure."
+    )
+    if accepted_findings:
+        return EXIT_CODE_CRITERIA_UNMET
+    return EXIT_CODE_SUCCESS

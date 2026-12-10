@@ -2,7 +2,8 @@
 
 The incremental walk is the flag-gated mode of ADR-0021 (draft):
 checkpoint by SHA, resume the prefix, stop at the first commit with
-any finding, cap the fix cycles per slot. The default walk stays
+any finding, count the fix cycles per slot for the record. The
+default walk stays
 byte-for-byte the previous behavior - tested here only at the seam
 where the two modes meet.
 """
@@ -12,7 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from gabarit import review, session
-from gabarit._shared import EXIT_CODE_CRITERIA_UNMET, EXIT_CODE_PROTOCOL_FAILURE
+from gabarit._shared import EXIT_CODE_CRITERIA_UNMET
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -122,8 +123,8 @@ def test_checkpoint_store_starts_over_on_another_pull_request(tmp_path: Path) ->
     assert fix_cycles == {}
 
 
-def test_checkpoint_store_keeps_the_longest_matching_prefix(tmp_path: Path) -> None:
-    """A rewritten suffix keeps the matching ancestors; the cycles do not survive."""
+def test_checkpoint_store_refuses_a_rewritten_suffix_behind_a_match(tmp_path: Path) -> None:
+    """Decision 1: a matching head with a rewritten suffix is a refusal, not a partial re-use."""
     path = _store_path(tmp_path)
     review.save_checkpoint_store(
         path=path,
@@ -136,14 +137,14 @@ def test_checkpoint_store_keeps_the_longest_matching_prefix(tmp_path: Path) -> N
         ],
         fix_cycles={"2" * 40: 1},
     )
-    prefix, fix_cycles = review.load_checkpoint_store(
-        path=path,
-        pull_request_number=PULL_REQUEST_NUMBER,
-        walk_base_sha=WALK_BASE_SHA,
-        commit_shas=["1" * 40, "2" * 40, "9" * 40, "8" * 40],
-    )
-    assert [entry.sha for entry in prefix] == ["1" * 40, "2" * 40]
-    assert fix_cycles == {}
+    with pytest.raises(review.PrefixRewrittenError):
+        review.load_checkpoint_store(
+            path=path,
+            pull_request_number=PULL_REQUEST_NUMBER,
+            walk_base_sha=WALK_BASE_SHA,
+            commit_shas=["1" * 40, "2" * 40, "9" * 40, "8" * 40],
+        )
+    assert path.is_file()
 
 
 def test_checkpoint_store_starts_over_on_an_unreadable_file(tmp_path: Path) -> None:
@@ -204,10 +205,10 @@ def test_checkpoint_store_names_and_removes_a_store_with_a_moved_base(
     assert "stale" in capsys.readouterr().out
 
 
-def test_checkpoint_store_names_and_removes_a_fully_rewritten_walk(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_checkpoint_store_refuses_a_fully_rewritten_walk(
+    tmp_path: Path,
 ) -> None:
-    """A force-push that rewrites every commit: the store is named and removed (issue #159)."""
+    """Decision 1: a rewritten prefix is refused, never dropped (was issue #159 drop)."""
     path = _store_path(tmp_path)
     review.save_checkpoint_store(
         path=path,
@@ -216,15 +217,14 @@ def test_checkpoint_store_names_and_removes_a_fully_rewritten_walk(
         commit_reviews=[_clean_review("1" * 40), _clean_review("2" * 40)],
         fix_cycles={},
     )
-    prefix, _fix_cycles = review.load_checkpoint_store(
-        path=path,
-        pull_request_number=PULL_REQUEST_NUMBER,
-        walk_base_sha=WALK_BASE_SHA,
-        commit_shas=["9" * 40, "8" * 40],
-    )
-    assert prefix == []
-    assert not path.exists()
-    assert "stale" in capsys.readouterr().out
+    with pytest.raises(review.PrefixRewrittenError, match="validated prefix was rewritten"):
+        review.load_checkpoint_store(
+            path=path,
+            pull_request_number=PULL_REQUEST_NUMBER,
+            walk_base_sha=WALK_BASE_SHA,
+            commit_shas=["9" * 40, "8" * 40],
+        )
+    assert path.is_file()  # the store is kept: the refusal names it, never deletes it
 
 
 def test_checkpoint_store_names_and_removes_a_store_of_another_pull_request(
@@ -268,10 +268,10 @@ def test_checkpoint_store_names_and_removes_an_unreadable_store(
     assert "stale" in capsys.readouterr().out
 
 
-def test_checkpoint_store_keeps_the_file_while_a_prefix_still_matches(
+def test_checkpoint_store_refuses_a_partially_rewritten_prefix(
     tmp_path: Path,
 ) -> None:
-    """A rewritten suffix keeps the file: the matching prefix is still re-used (issue #159)."""
+    """Decision 1: even a matching head entry with a rewritten tail refuses."""
     path = _store_path(tmp_path)
     review.save_checkpoint_store(
         path=path,
@@ -280,42 +280,21 @@ def test_checkpoint_store_keeps_the_file_while_a_prefix_still_matches(
         commit_reviews=[_clean_review("1" * 40), _clean_review("2" * 40)],
         fix_cycles={},
     )
-    prefix, _fix_cycles = review.load_checkpoint_store(
-        path=path,
-        pull_request_number=PULL_REQUEST_NUMBER,
-        walk_base_sha=WALK_BASE_SHA,
-        commit_shas=["1" * 40, "9" * 40],
-    )
-    assert [entry.sha for entry in prefix] == ["1" * 40]
-    assert path.exists()
+    with pytest.raises(review.PrefixRewrittenError):
+        review.load_checkpoint_store(
+            path=path,
+            pull_request_number=PULL_REQUEST_NUMBER,
+            walk_base_sha=WALK_BASE_SHA,
+            commit_shas=["1" * 40, "9" * 40],
+        )
+    assert path.is_file()
 
 
-def test_resolve_fix_cycle_counts_the_slot_and_flags_the_cap() -> None:
-    """Three recorded stops cap the slot; the fourth demands a strategy change."""
-    first_cycle, first_capped = review.resolve_fix_cycle(
-        fix_cycles={},
-        parent_sha=WALK_BASE_SHA,
-        maximum_fix_cycles=3,
-    )
-    second_cycle, second_capped = review.resolve_fix_cycle(
-        fix_cycles={WALK_BASE_SHA: 1},
-        parent_sha=WALK_BASE_SHA,
-        maximum_fix_cycles=3,
-    )
-    third_cycle, third_capped = review.resolve_fix_cycle(
-        fix_cycles={WALK_BASE_SHA: 2},
-        parent_sha=WALK_BASE_SHA,
-        maximum_fix_cycles=3,
-    )
-    fourth_cycle, fourth_capped = review.resolve_fix_cycle(
-        fix_cycles={WALK_BASE_SHA: 3},
-        parent_sha=WALK_BASE_SHA,
-        maximum_fix_cycles=3,
-    )
-    assert (first_cycle, first_capped) == (1, False)
-    assert (second_cycle, second_capped) == (2, False)
-    assert (third_cycle, third_capped) == (3, False)
-    assert (fourth_cycle, fourth_capped) == (4, True)
+def test_next_fix_cycle_counts_the_slot_and_never_caps() -> None:
+    """The count follows the slot position and parks nothing (issue #185)."""
+    assert review.next_fix_cycle(fix_cycles={}, parent_sha=WALK_BASE_SHA) == 1
+    assert review.next_fix_cycle(fix_cycles={WALK_BASE_SHA: 1}, parent_sha=WALK_BASE_SHA) == 2
+    assert review.next_fix_cycle(fix_cycles={WALK_BASE_SHA: 9}, parent_sha=WALK_BASE_SHA) == 10
 
 
 def test_render_progress_comment_posts_findings_without_gating_lines() -> None:
@@ -326,10 +305,10 @@ def test_render_progress_comment_posts_findings_without_gating_lines() -> None:
         commit_position=2,
         total_commits=5,
         fix_cycle=1,
-        maximum_fix_cycles=3,
     )
     assert "stopped at commit 3 of 5" in comment
-    assert "Fix cycle 1 of at most 3" in comment
+    assert "Fix cycle 1 for this commit slot" in comment
+    assert "of at most" not in comment
     assert "push (force-with-lease)" in comment
     assert "A trailing blank line." in comment
     assert "## Reviewer agent report" not in comment
@@ -368,18 +347,26 @@ def test_handle_stopped_walk_names_the_full_walk_in_the_comment(
     assert "stopped at commit 1 of 4" in posted[0]
 
 
-def test_render_fix_cycle_cap_comment_demands_a_strategy_change() -> None:
-    """The cap comment names the strategy change and quotes the findings."""
-    comment = review.render_fix_cycle_cap_comment(
-        pull_request_number=PULL_REQUEST_NUMBER,
-        commit_review=_faulty_review("2" * 40),
-        maximum_fix_cycles=3,
+def test_the_registry_still_reads_the_historical_cap_comments() -> None:
+    """A cap comment posted before issue #185 stays readable memory."""
+    faulty = _faulty_review("2" * 40)
+    comment = (
+        "## Review driver progress - fix-cycle cap reached (ADR-0021 draft)\n\n"
+        f"Pull request #90: commit `{faulty.sha[: review.SHORT_SHA_LENGTH]}`"
+        " (faulty subject), commit slot 3 (fix cycle 4), still carries"
+        " findings after 3 fix cycles - the per-slot cap (issues #139,"
+        " #154).\n\n"
+        "### Findings of a commit slot, last review\n\n"
+        "- **Findings**: 1\n\n"
+        "| Location | Rule | Evidence |\n"
+        "| --- | --- | --- |\n"
+        "| gabarit/review.py:10 | D7 | A trailing blank line. |\n"
     )
-    assert "after 3 fix cycles" in comment
-    assert "Rewrite the commit differently" in comment
-    assert "needs-human" not in comment
-    assert "A trailing blank line." in comment
-    assert "## Reviewer agent report" not in comment
+    records = review.extract_slot_reviews(comments=[{"body": comment}], slot_position=2)
+    assert [record.fix_cycle for record in records] == [4]
+    assert records[0].short_sha == faulty.sha[: review.SHORT_SHA_LENGTH]
+    assert len(records[0].findings) == 1
+    assert records[0].findings[0].rule == "D7"
 
 
 def _patch_walk_edges(
@@ -458,12 +445,14 @@ def test_incremental_walk_stops_at_the_first_commit_with_any_finding(
         decisions=[],
         reviewer_model="large",
         sessions_root=tmp_path / "sessions",
-        incremental=True,
-        incremental_state=review.IncrementalWalkState(
-            checkpoint_path=checkpoint_path,
-            pull_request_number=PULL_REQUEST_NUMBER,
-            walk_base_sha=WALK_BASE_SHA,
-            fix_cycles={},
+        walk_inputs=review.WalkInputs(
+            incremental=True,
+            incremental_state=review.IncrementalWalkState(
+                checkpoint_path=checkpoint_path,
+                pull_request_number=PULL_REQUEST_NUMBER,
+                walk_base_sha=WALK_BASE_SHA,
+                fix_cycles={},
+            ),
         ),
     )
     assert calls == ["01", "02"]
@@ -495,12 +484,14 @@ def test_incremental_walk_checkpoints_every_clean_commit(
         decisions=[],
         reviewer_model="large",
         sessions_root=tmp_path / "sessions",
-        incremental=True,
-        incremental_state=review.IncrementalWalkState(
-            checkpoint_path=checkpoint_path,
-            pull_request_number=PULL_REQUEST_NUMBER,
-            walk_base_sha=WALK_BASE_SHA,
-            fix_cycles={},
+        walk_inputs=review.WalkInputs(
+            incremental=True,
+            incremental_state=review.IncrementalWalkState(
+                checkpoint_path=checkpoint_path,
+                pull_request_number=PULL_REQUEST_NUMBER,
+                walk_base_sha=WALK_BASE_SHA,
+                fix_cycles={},
+            ),
         ),
     )
     assert outcome.stopped_index is None
@@ -526,13 +517,15 @@ def test_incremental_walk_resumes_the_checkpointed_prefix(
         decisions=[],
         reviewer_model="large",
         sessions_root=tmp_path / "sessions",
-        incremental=True,
-        incremental_state=review.IncrementalWalkState(
-            checkpoint_path=_store_path(tmp_path),
-            pull_request_number=PULL_REQUEST_NUMBER,
-            walk_base_sha=WALK_BASE_SHA,
-            fix_cycles={},
-            resume_reviews=[_clean_review("1" * 40), _clean_review("2" * 40)],
+        walk_inputs=review.WalkInputs(
+            incremental=True,
+            incremental_state=review.IncrementalWalkState(
+                checkpoint_path=_store_path(tmp_path),
+                pull_request_number=PULL_REQUEST_NUMBER,
+                walk_base_sha=WALK_BASE_SHA,
+                fix_cycles={},
+                resume_reviews=[_clean_review("1" * 40), _clean_review("2" * 40)],
+            ),
         ),
     )
     assert calls == ["03"]
@@ -552,13 +545,15 @@ def test_incremental_walk_re_pays_a_slot_whose_cached_sha_does_not_match(
         decisions=[],
         reviewer_model="large",
         sessions_root=tmp_path / "sessions",
-        incremental=True,
-        incremental_state=review.IncrementalWalkState(
-            checkpoint_path=_store_path(tmp_path),
-            pull_request_number=PULL_REQUEST_NUMBER,
-            walk_base_sha=WALK_BASE_SHA,
-            fix_cycles={},
-            resume_reviews=[_clean_review("0" * 40)],
+        walk_inputs=review.WalkInputs(
+            incremental=True,
+            incremental_state=review.IncrementalWalkState(
+                checkpoint_path=_store_path(tmp_path),
+                pull_request_number=PULL_REQUEST_NUMBER,
+                walk_base_sha=WALK_BASE_SHA,
+                fix_cycles={},
+                resume_reviews=[_clean_review("0" * 40)],
+            ),
         ),
     )
     assert calls == ["01", "02"]
@@ -566,39 +561,207 @@ def test_incremental_walk_re_pays_a_slot_whose_cached_sha_does_not_match(
     assert "stale" in capsys.readouterr().out
 
 
-def test_the_fix_cycle_cap_keeps_three_without_the_variable(
-    monkeypatch: pytest.MonkeyPatch,
+def test_the_registry_round_trips_the_progress_comments() -> None:
+    """The driver parses back exactly what it renders: its own registry."""
+    faulty = _faulty_review("2" * 40)
+    comments = [
+        {"body": "## Reviewer agent report\n\nNot a stop comment."},
+        {
+            "body": review.render_progress_comment(
+                pull_request_number=PULL_REQUEST_NUMBER,
+                commit_review=faulty,
+                commit_position=2,
+                total_commits=5,
+                fix_cycle=1,
+            )
+        },
+    ]
+    records = review.extract_slot_reviews(comments=comments, slot_position=2)
+    assert [record.fix_cycle for record in records] == [1]
+    for record in records:
+        assert record.short_sha == faulty.sha[: review.SHORT_SHA_LENGTH]
+        assert len(record.findings) == 1
+        assert record.findings[0].file == "gabarit/review.py"
+        assert record.findings[0].line == 10
+        assert record.findings[0].rule == "D7"
+        assert record.findings[0].evidence == "A trailing blank line."
+    assert review.extract_slot_reviews(comments=comments, slot_position=0) == []
+    assert review.extract_slot_reviews(comments=[], slot_position=2) == []
+
+
+def test_the_registry_unescapes_pipe_cells() -> None:
+    """A rendered pipe in a cell parses back as the pipe it escapes."""
+    commit_review = review.CommitReview(
+        sha="2" * 40,
+        subject="feat: one idea",
+        findings=[
+            session.ReviewFinding(
+                file="gabarit/review.py",
+                line=10,
+                rule="D7",
+                evidence="a | b.",
+            )
+        ],
+    )
+    comment = {
+        "body": review.render_progress_comment(
+            pull_request_number=PULL_REQUEST_NUMBER,
+            commit_review=commit_review,
+            commit_position=0,
+            total_commits=1,
+            fix_cycle=1,
+        )
+    }
+    records = review.extract_slot_reviews(comments=[comment], slot_position=0)
+    assert len(records) == 1
+    assert records[0].findings[0].evidence == "a | b."
+
+
+def test_render_slot_memory_freezes_the_records_verbatim() -> None:
+    """The memory section quotes the records and instructs the reviewer."""
+    faulty = _faulty_review("2" * 40)
+    record = review.parse_slot_stop_comment(
+        comment_body=review.render_progress_comment(
+            pull_request_number=PULL_REQUEST_NUMBER,
+            commit_review=faulty,
+            commit_position=0,
+            total_commits=1,
+            fix_cycle=1,
+        ),
+        slot_position=0,
+    )
+    assert record is not None
+    memory = review.render_slot_memory(slot_records=[record])
+    assert memory is not None
+    assert f"## {review.MEMORY_SECTION_TITLE}" in memory
+    assert "Fix cycle 1" in memory
+    assert "- `gabarit/review.py:10` - `D7` - A trailing blank line." in memory
+    assert "Judge the current attempt on the diff under review" in memory
+    assert review.render_slot_memory(slot_records=[]) is None
+
+
+def test_the_walk_feeds_the_slot_memory_into_the_bundle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """No variable: the cap stays the default three (issue #154)."""
-    monkeypatch.delenv(review.FIX_CYCLE_CAP_VARIABLE, raising=False)
-    resolved = review.resolve_maximum_fix_cycles()
-    assert resolved == review.DEFAULT_MAXIMUM_FIX_CYCLES == 3
+    """A slot with registry history reviews with its memory in the bundle."""
+    _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    bundles: list[str] = []
+
+    def capture_session(*, model_name: str, bundle_path: Path, session_directory: Path) -> str:
+        bundles.append(bundle_path.read_text(encoding="utf-8"))
+        return "answer-01"
+
+    monkeypatch.setattr(session, "run_reviewer_session", capture_session)
+    stop_comment = {
+        "body": review.render_progress_comment(
+            pull_request_number=PULL_REQUEST_NUMBER,
+            commit_review=_faulty_review("9" * 40),
+            commit_position=0,
+            total_commits=1,
+            fix_cycle=1,
+        )
+    }
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=["1" * 40],
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+        walk_inputs=review.WalkInputs(
+            registry_comments=[stop_comment],
+        ),
+    )
+    assert outcome.stopped_index is None
+    assert len(bundles) == 1
+    assert f"## {review.MEMORY_SECTION_TITLE}" in bundles[0]
+    assert "Fix cycle 1" in bundles[0]
 
 
-def test_the_fix_cycle_cap_treats_an_empty_value_as_absent(
-    monkeypatch: pytest.MonkeyPatch,
+def test_assembly_review_reads_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GABARIT_ASSEMBLY_REVIEW gates the assembly mode, default off."""
+    monkeypatch.delenv(review.ASSEMBLY_REVIEW_VARIABLE, raising=False)
+    assert review.assembly_review_enabled() is False
+    monkeypatch.setenv(review.ASSEMBLY_REVIEW_VARIABLE, "1")
+    assert review.assembly_review_enabled() is True
+
+
+def test_the_assembly_walk_reuses_a_clean_birth_verdict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """An empty variable keeps the default three, like an absent one (issue #154)."""
-    monkeypatch.setenv(review.FIX_CYCLE_CAP_VARIABLE, "")
-    assert review.resolve_maximum_fix_cycles() == review.DEFAULT_MAXIMUM_FIX_CYCLES == 3
+    """A clean birth verdict checkpoints its commit - no session re-paid."""
+    calls = _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=["1" * 40, "2" * 40],
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+        walk_inputs=review.WalkInputs(
+            incremental=True,
+            incremental_state=review.IncrementalWalkState(
+                checkpoint_path=_store_path(tmp_path),
+                pull_request_number=PULL_REQUEST_NUMBER,
+                walk_base_sha=WALK_BASE_SHA,
+                fix_cycles={},
+            ),
+            birth_verdicts={"1" * 40: []},
+        ),
+    )
+    assert calls == ["02"]
+    assert outcome.stopped_index is None
+    assert [entry.sha for entry in outcome.commit_reviews] == ["1" * 40, "2" * 40]
+    assert outcome.commit_reviews[0].findings == []
 
 
-def test_the_fix_cycle_cap_reads_an_explicit_value(
-    monkeypatch: pytest.MonkeyPatch,
+def test_the_assembly_walk_stops_on_a_birth_verdict_with_findings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """An explicit integer overrides the default for this run (issue #154)."""
-    monkeypatch.setenv(review.FIX_CYCLE_CAP_VARIABLE, "7")
-    assert review.resolve_maximum_fix_cycles() == 7
+    """A birth verdict carrying findings stops the walk with them."""
+    calls = _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    finding = session.ReviewFinding(
+        file="gabarit/review.py",
+        line=10,
+        rule="D7",
+        evidence="A trailing blank line.",
+    )
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=["1" * 40, "2" * 40],
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+        walk_inputs=review.WalkInputs(
+            incremental=True,
+            incremental_state=review.IncrementalWalkState(
+                checkpoint_path=_store_path(tmp_path),
+                pull_request_number=PULL_REQUEST_NUMBER,
+                walk_base_sha=WALK_BASE_SHA,
+                fix_cycles={},
+            ),
+            birth_verdicts={"2" * 40: [finding]},
+        ),
+    )
+    assert calls == ["01"]
+    assert outcome.stopped_index == 1
+    assert outcome.stopped_review is not None
+    assert outcome.stopped_review.sha == "2" * 40
+    assert outcome.stopped_review.findings == [finding]
 
 
-def test_the_fix_cycle_cap_fails_closed_on_an_invalid_value(
-    monkeypatch: pytest.MonkeyPatch,
+def test_the_walk_ignores_birth_verdicts_without_the_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Junk in the variable fails closed: exit 2, never a silent clamp (issue #154)."""
-    monkeypatch.setenv(review.FIX_CYCLE_CAP_VARIABLE, "many")
-    with pytest.raises(SystemExit) as excinfo:
-        review.resolve_maximum_fix_cycles()
-    assert excinfo.value.code == EXIT_CODE_PROTOCOL_FAILURE
+    """Without verdicts passed down, every commit pays its session."""
+    calls = _patch_walk_edges(monkeypatch, tmp_path, faulty_positions=set())
+    outcome = review.run_commit_walk(
+        goal_text="GOAL",
+        commit_shas=["1" * 40],
+        decisions=[],
+        reviewer_model="large",
+        sessions_root=tmp_path / "sessions",
+    )
+    assert calls == ["01"]
+    assert outcome.stopped_index is None
 
 
 def test_the_walk_refuses_a_finding_that_cites_no_rule(
@@ -628,3 +791,161 @@ def test_the_walk_refuses_a_finding_that_cites_no_rule(
     assert outcome.stopped_index is None
     assert all(not entry.findings for entry in outcome.commit_reviews)
     assert len(outcome.refused_findings) == 2
+
+
+def _write_store(tmp_path: Path, shas: list[str]) -> Path:
+    """Write a valid checkpoint store whose prefix is the given SHAs."""
+    path = _store_path(tmp_path)
+    review.save_checkpoint_store(
+        path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_reviews=[_clean_review(sha) for sha in shas],
+        fix_cycles={},
+    )
+    return path
+
+
+def test_a_rewritten_prefix_is_refused_with_exit_3_and_pays_no_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Decision 1: a store whose prefix is not the exact ancestry refuses (exit 3)."""
+    path = _write_store(tmp_path, ["1" * 40, "2" * 40])
+
+    def forbidden_session(**kwargs: object) -> str:
+        raise AssertionError("no reviewer session may be paid on a rewritten prefix")
+
+    monkeypatch.setattr(session, "run_reviewer_session", forbidden_session)
+    _, _, early_exit = review.prepare_incremental_state(
+        incremental=True,
+        goal_findings=[],
+        checkpoint_path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_shas=["9" * 40, "8" * 40, "7" * 40],  # the prefix was rewritten
+    )
+    assert early_exit == review.EXIT_CODE_PRECONDITIONS_UNMET
+    assert path.is_file()  # the store is not silently dropped
+
+
+def test_a_matching_prefix_resumes_with_no_session_repaid(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Decision 1: the exact prefix resumes - clean, no refusal."""
+    path = _write_store(tmp_path, ["1" * 40, "2" * 40])
+
+    def forbidden_session(**kwargs: object) -> str:
+        raise AssertionError("the prefix must be re-used, not re-paid")
+
+    monkeypatch.setattr(session, "run_reviewer_session", forbidden_session)
+    prefix, _, early_exit = review.prepare_incremental_state(
+        incremental=True,
+        goal_findings=[],
+        checkpoint_path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_shas=["1" * 40, "2" * 40, "3" * 40],
+    )
+    assert early_exit is None
+    assert [entry.sha for entry in prefix] == ["1" * 40, "2" * 40]
+
+
+def test_an_unreadable_store_still_drops_loudly(tmp_path: Path) -> None:
+    """Decision 1 regression: unreadable store keeps the issue-#159 loud drop."""
+    path = _store_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json", encoding="utf-8")
+    prefix, fix_cycles = review.load_checkpoint_store(
+        path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_shas=["1" * 40],
+    )
+    assert prefix == [] and fix_cycles == {}
+    assert not path.exists()  # named and removed, never confusing a later run
+
+
+def test_the_reset_flag_voids_the_store_and_posts_the_reset_comment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Decision 3: GABARIT_REVIEW_RESET=1 deletes the store and posts the header."""
+    path = _write_store(tmp_path, ["1" * 40])
+    posted: list[str] = []
+    monkeypatch.setattr(
+        review,
+        "post_comment_body",
+        lambda *, pull_request_number, comment_text: posted.append(comment_text),
+    )
+    monkeypatch.setenv(review.REVIEW_RESET_VARIABLE, "1")
+    prefix, _, early_exit = review.prepare_incremental_state(
+        incremental=True,
+        goal_findings=[],
+        checkpoint_path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_shas=["1" * 40],
+    )
+    assert early_exit is None and prefix == []
+    assert not path.exists()
+    assert len(posted) == 1
+    assert posted[0].startswith(review.REVIEW_RESET_COMMENT_HEADER)
+
+
+def test_an_unset_reset_flag_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Decision 3: fail-closed - absent or unrecognized flag is OFF."""
+    path = _write_store(tmp_path, ["1" * 40])
+    monkeypatch.delenv(review.REVIEW_RESET_VARIABLE, raising=False)
+    monkeypatch.setattr(review, "post_comment_body", lambda **kwargs: None)
+    prefix, _, early_exit = review.prepare_incremental_state(
+        incremental=True,
+        goal_findings=[],
+        checkpoint_path=path,
+        pull_request_number=PULL_REQUEST_NUMBER,
+        walk_base_sha=WALK_BASE_SHA,
+        commit_shas=["1" * 40],
+    )
+    assert early_exit is None and len(prefix) == 1 and path.exists()
+    monkeypatch.setenv(review.REVIEW_RESET_VARIABLE, "banana")
+    assert review.review_reset_enabled() is False
+
+
+def test_review_fix_trailer_is_at_most_one_and_last() -> None:
+    """Decision 2: the Review-Fix class is enforced mechanically."""
+    assert review.review_fix_trailer_violations(commit_messages=["feat: a", "fix: b"]) == []
+    assert (
+        review.review_fix_trailer_violations(
+            commit_messages=["feat: a", "fix: b\n\nReview-Fix: report#3 finding 2"]
+        )
+        == []
+    )
+    assert (
+        len(
+            review.review_fix_trailer_violations(
+                commit_messages=["feat: a\n\nReview-Fix: x", "fix: b\n\nReview-Fix: y"]
+            )
+        )
+        == 1
+    )
+    assert (
+        len(
+            review.review_fix_trailer_violations(
+                commit_messages=["feat: a\n\nReview-Fix: x", "fix: b"]
+            )
+        )
+        == 1
+    )
+
+
+def test_single_commit_evidence_composition_findings_are_refused() -> None:
+    """Decision 2: a composition finding inside one commit's diff is refused."""
+    finding = session.ReviewFinding(
+        file="gabarit/review.py", line=10, rule="D5", evidence="single-commit evidence"
+    )
+    kept, refused = review.single_commit_evidence_refusals(
+        findings=[finding],
+        commit_touched_paths={"1" * 40: ["gabarit/review.py"], "2" * 40: ["gabarit/loop.py"]},
+    )
+    assert kept == []
+    assert len(refused) == 1 and "slot finding" in refused[0]
