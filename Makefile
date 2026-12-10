@@ -9,7 +9,7 @@ DAY_TAG := daily-$(shell date +%F)
 PARENT ?= ..
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint format typecheck imports test check security build \
+.PHONY: help install lint format typecheck imports test check check-fast gates security build \
         english-only adr-sequence audit-cards labels day-start smoke-test mutate notify review merge-pr \
         sync-main verify-protection probe-merge night day day-pool night-pool clean
 
@@ -49,6 +49,12 @@ test: ## Run the full test suite with the coverage floor (ADR-0004).
 	$(UV) run pytest
 
 check: english-only adr-sequence lint typecheck imports test ## Full quality gate: run before reporting work.
+
+gates: ## Run every activated gate through the local runner (issue #191).
+	$(GABARIT) gates
+
+check-fast: ## Run the fast tier of the local machine gate (issue #191).
+	$(GABARIT) gates --tier fast
 
 security: ## Secret scan of the whole history (gitleaks, ADR-0004).
 	gitleaks git --no-banner --redact .

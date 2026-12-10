@@ -36,7 +36,11 @@ gates:
     enabled: true
   - id: pytest-coverage-floor
     flavor: python
-    enabled: true
+    enabled: false
+    reason: The floor applies to an instance's product code; the
+      template's drivers carry the gate's spirit through their suites
+      and the mutation score instead (ADR-0004 amendment of
+      2026-12-09, issue #181). Coverage stays reported on every run.
   - id: gitleaks
     flavor: agnostic
     enabled: true
@@ -60,5 +64,8 @@ gates:
       is the next repository to bootstrap (ADR-0010). Enabling this gate
       is the first work item after it exists.
   - id: root-inventory
+    flavor: agnostic
+    enabled: true
+  - id: conflict-markers
     flavor: agnostic
     enabled: true
