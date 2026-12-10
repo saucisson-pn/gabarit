@@ -1,5 +1,5 @@
 [project]
-name = "notify"
+name = "gabarit-template"
 version = "0.1.0"
 description = "Opinionated Python project template for AI-agent-driven development."
 readme = "README.md"
@@ -7,19 +7,9 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Alban Linard" }]
 requires-python = ">=3.15"
-dependencies = [
-    "httpx>=0.29.0",
-    "pydantic>=2.14.4",
-    "pydantic-settings>=2.16.3",
-    "structlog>=25.1",
-]
-
-[project.scripts]
-notify = "notify.main:main"
 
 [dependency-groups]
 dev = [
-    "hypothesis>=6.170.27",
     "import-linter>=2.17",
     "mutmut>=3.9.0",
     "mypy>=2.4",
@@ -30,18 +20,14 @@ dev = [
     "saucisson-gabarit",
 ]
 
-[build-system]
-requires = ["hatchling>=1.33.0"]
-build-backend = "hatchling.build"
-
-[tool.hatch.build.targets.wheel]
-# ADR-0001: the notify tool lives in tools/ - an instance's product
-# code lives in its own directory, not in this template.
-packages = ["tools/notify/src/notify"]
+# The root carries no build system (ADR-0018 amendment): the template
+# ships no product code and no application any more, so the root is a
+# virtual uv project - resolved and locked, never built or installed.
+# The only buildable workspace member is `saucisson-gabarit`.
 
 [tool.uv.workspace]
 # ADR-0018: the template tooling ships as the `saucisson-gabarit`
-# workspace member (tools/gabarit); `notify` stays the worked example.
+# workspace member (tools/gabarit).
 members = ["tools/gabarit"]
 
 [tool.uv.sources]
@@ -57,8 +43,6 @@ saucisson-gabarit = { workspace = true }
 target-version = "py315"
 line-length = 100
 src = [
-    "tools/notify/src",
-    "tools/notify/tests",
     "tools/gabarit/src",
     "tools/gabarit/tests",
 ]
@@ -95,17 +79,6 @@ ignore = [
 [tool.ruff.lint.mccabe]
 max-complexity = 10
 
-# On Python 3.15 (PEP 649) annotations are deferred by default, so
-# annotation-only imports can live in TYPE_CHECKING blocks at zero
-# runtime cost - EXCEPT where the class introspects its own fields at
-# definition time: pydantic models and settings need their annotation
-# imports at runtime, hence the exemption below (ADR-0003).
-[tool.ruff.lint.flake8-type-checking]
-runtime-evaluated-base-classes = [
-    "pydantic.BaseModel",
-    "pydantic_settings.BaseSettings",
-]
-
 [tool.ruff.lint.pylint]
 max-args = 8
 
@@ -113,23 +86,12 @@ max-args = 8
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-# CLI entry points legitimately write to stdout (ADR-0003: console output is
-# presentation, logging is narration - they are different channels).
-# S101: the narrowing assertion in select_dispatcher is the mypy-canonical
-# pattern for Optional narrowing after an early return.
-"tools/notify/src/notify/main.py" = ["T201", "S101"]
 # The package drivers (ADR-0018) carry the console-argv exemptions:
 # stdout is the interface; the git/uv argv is fixed literals on a
 # trusted machine.
 "tools/gabarit/src/*" = ["T201", "S603", "S607"]
-# The package's tests (ADR-0018) get the same test exemptions as every
-# other test tree.
+# The package's tests (ADR-0018) get the standard test exemptions.
 "tools/gabarit/tests/*" = [
-    "S101",     # asserts are the point of tests
-    "D",        # docstrings optional in tests
-    "PLR2004",  # magic values are fine in test scenarios
-]
-"tools/notify/tests/*" = [
     "S101",     # asserts are the point of tests
     "D",        # docstrings optional in tests
     "PLR2004",  # magic values are fine in test scenarios
@@ -148,7 +110,6 @@ disallow_any_generics = true
 disallow_any_explicit = true
 warn_return_any = true
 warn_unreachable = true
-plugins = ["pydantic.mypy"]
 
 # Escape hatch for untyped third-party integrations: an override MUST carry a
 # comment pointing to the issue or ADR that justifies it (ADR-0003).
@@ -156,49 +117,47 @@ plugins = ["pydantic.mypy"]
 # module = "someuntypedlib.*"
 # disallow_any_explicit = false
 
-[tool.pydantic-mypy]
-# pydantic 2.14's mypy plugin only recognizes the two options below; the former
-# warn_required_dynamic_attributes and warn_untyped_fields no longer exist.
-init_forbid_extra = true
-init_typed = true
-
 # ---------------------------------------------------------------------------
 # import-linter: the onion dependency rule, verified mechanically (ADR-0002).
 # ---------------------------------------------------------------------------
 [tool.importlinter]
-root_packages = ["notify"]
+root_packages = ["gabarit"]
 
 [[tool.importlinter.contracts]]
 name = "Onion layers - dependencies point inward only"
 type = "layers"
 layers = [
-    "notify.main",
-    "notify.infrastructure",
-    "notify.services",
-    "notify.models",
+    "gabarit.__main__",
+    "gabarit.pool",
+    "gabarit.loop",
+    "gabarit.pipeline",
+    "gabarit.review",
+    "gabarit.sync_main",
+    """gabarit.adr_sequence \
+    | gabarit.audit_cards | gabarit.english | gabarit.labels \
+    | gabarit.license_gate | gabarit.merge | gabarit.probe \
+    | gabarit.protection | gabarit.rebase_first | gabarit.session""",
+    "gabarit.sessions",
+    "gabarit._shared",
 ]
 
 # ---------------------------------------------------------------------------
-# pytest and coverage (ADR-0004): 90% minimum, no silent skips.
+# pytest and coverage (ADR-0004, as amended): branch coverage is reported,
+# the floor itself applies to an instance's product code - the drivers are
+# verified by their suites and the mutation score.
 # ---------------------------------------------------------------------------
 [tool.pytest.ini_options]
-# The package's tests live in tools/gabarit/tests/ (ADR-0018) and run
-# in the same gate as the tools' tests - a test the runner never
-# collects is theater.
+# The driver package's tests live in tools/gabarit/tests/ (ADR-0018) - a
+# test the runner never collects is theater.
 testpaths = [
-    "tools/notify/tests",
     "tools/gabarit/tests",
 ]
-addopts = "--strict-markers --cov=notify --cov-branch --cov-report=term-missing --cov-fail-under=90"
-markers = [
-    "integration: exercises adapter boundaries through injected fakes (http, filesystem).",
-    "property: hypothesis-based invariant tests (ADR-0004).",
-]
+addopts = "--strict-markers --cov=gabarit --cov-branch --cov-report=term-missing"
 filterwarnings = ["error"]
 
 [tool.coverage.run]
 branch = true
-source = ["notify"]
+source = ["gabarit"]
 
 [tool.coverage.report]
 show_missing = true
@@ -212,4 +171,4 @@ exclude_lines = [
 # mutmut (ADR-0004): run on `daily` at end of day, before the human review.
 # ---------------------------------------------------------------------------
 [tool.mutmut]
-paths_to_mutate = ["tools/notify/src/notify/"]
+paths_to_mutate = ["tools/gabarit/src/gabarit/"]
