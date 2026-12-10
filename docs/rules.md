@@ -230,7 +230,9 @@ pruning pass, it is never graded down (ADR-0026).
 ### 5. Tests
 
 - [ ] Every new behavior is covered by an assertion that **fails if the
-      behavior regresses** (not just "executes without crashing").
+      behavior regresses** (not just "executes without crashing"). Under
+      R8 the review bundle excludes tests, so this item is judged on the
+      bundle-visible files only - code and documents, never tests.
 - [ ] Narration contract asserted: the service's key log events are pinned
       by tests.
 - [ ] Domain logic has property tests (the suite's `property` tier).

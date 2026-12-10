@@ -354,7 +354,8 @@ ports-and-adapters ceremony.
   global goal and the commit order as the frame; each commit is read
   against its own message, a declared contract (message matches
   content, one idea, the anchor test of any behavior change in the
-  same commit); the walk closes with one composition pass over the
+  same commit - under R8 the anchor test is judged on the files visible
+  in the review bundle, code and documents, never tests); the walk closes with one composition pass over the
   whole sequence (goal reached, no commit undoes what another set).
   Per-commit greenness (compile plus fast front on every commit) is
   a driver gate in the `make probe-merge` family of N5, not reviewer
@@ -396,7 +397,9 @@ ports-and-adapters ceremony.
   in its message, which the reviewer judges like any other claim.
   Test files (`tests/` trees) do not count toward either budget: the
   review covers code and documents only, never tests, so anchor tests
-  never inflate the size of the commit that carries them.
+  never inflate the size of the commit that carries them, and the
+  anchor-test rule itself applies only to bundle-visible files (code
+  and documents).
   Review locality is the one constraint the whole chain depends on (H3).
 
 ---
@@ -521,7 +524,9 @@ Every item binary, `file:line` evidence on every no:
       present (I3).
 - [ ] Commit walk: each commit's message matches its diff and states
       one idea; any behavior change carries its anchor test in the same
-      commit; no commit depends on a later one to be green (H5, I3).
+      commit - under R8, judged on the bundle-visible files only (code
+      and documents, never tests); no commit depends on a later one to
+      be green (H5, I3).
 - [ ] No `any` escape, cast corridor, or ignored diagnostic without
       an inline justification (C1, C4).
 - [ ] No shell chain in the diff masks a failure: every step's exit
