@@ -995,3 +995,31 @@ def test_the_gate_record_enters_only_when_it_attests_the_head(
     assert review.read_gate_record_for_head(head_sha="abc123") is None
     record_path.unlink()
     assert review.read_gate_record_for_head(head_sha="abc123") is None
+
+
+def test_the_reviewer_session_command_trusts_the_project(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The headless reviewer runs with --trust so the project's .vibe
+    config (model aliases) is honored in programmatic mode; the cwd is
+    inside the repository, and without trust the config is ignored."""
+    captured: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> object:
+        captured.append(command)
+        answer = json.dumps([{"role": "assistant", "content": "clean"}])
+        return type("Completed", (), {"returncode": 0, "stdout": answer, "stderr": ""})()
+
+    monkeypatch.setattr("gabarit.session.subprocess.run", fake_run)
+    bundle = tmp_path / "bundle.md"
+    bundle.write_text("bundle", encoding="utf-8")
+    session.run_headless_session(
+        model_name="large-medium",
+        bundle_path=bundle,
+        system_prompt_text="system",
+        prompt_text="prompt",
+        session_directory=tmp_path / "session",
+    )
+    assert captured, "the reviewer session never spawned"
+    assert session.SESSION_TRUST_FLAG == "--trust"
+    assert session.SESSION_TRUST_FLAG in captured[0]

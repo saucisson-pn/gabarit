@@ -48,6 +48,8 @@ REVIEWER_MAX_TOKENS_VARIABLE = "REVIEWER_MAX_TOKENS"
 # verdict: the findings are unchanged.
 MAXIMUM_SESSION_TURNS = 32
 
+SESSION_TRUST_FLAG = "--trust"
+
 BUNDLE_FILE_NAME = "bundle.md"
 SYSTEM_PROMPT_FILE_NAME = "system-prompt.md"
 PROMPT_FILE_NAME = "prompt.md"
@@ -282,14 +284,18 @@ def run_headless_session(
 
     The session runs in the given directory of the repository
     workdir, which holds only the bundle and the two prompt files
-    - isolation by construction: no repository, no project
-    configuration, no session history. TMPDIR points inside the
-    same directory, so the CLI's own scratch stays in the workdir
-    too (auditable after a session that dies mid-run, swept
-    by `make clean` like every review artifact) instead of the
-    system temp directory. The session cannot spend approval
-    prompts either: programmatic mode denies any tool call that
-    would need one, so the review answers from the bundle alone.
+    - isolation by construction: no repository, no session history.
+    The directory sits inside the repository, so the CLI discovers
+    the project config upward from the cwd; ``--trust`` makes
+    programmatic mode honor it (the model aliases of
+    ``.vibe/config.toml`` must resolve for ``--model`` to work).
+    TMPDIR points inside the same directory, so the CLI's own
+    scratch stays in the workdir too (auditable after a session
+    that dies mid-run, swept by `make clean` like every review
+    artifact) instead of the system temp directory. The session
+    cannot spend approval prompts either: programmatic mode denies
+    any tool call that would need one, so the review answers from
+    the bundle alone.
     """
     session_directory.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(bundle_path, session_directory / BUNDLE_FILE_NAME)
@@ -297,6 +303,7 @@ def run_headless_session(
     (session_directory / PROMPT_FILE_NAME).write_text(prompt_text, encoding="utf-8")
     command = [
         REVIEWER_CLI_COMMAND,
+        SESSION_TRUST_FLAG,
         "--prompt-file",
         str(session_directory / PROMPT_FILE_NAME),
         "--system-prompt-file",
