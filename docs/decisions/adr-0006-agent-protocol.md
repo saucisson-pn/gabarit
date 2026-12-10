@@ -48,10 +48,10 @@ never resumes.
 - **Runtime profile** (`.vibe/config.toml`, version-controlled,
   escalation-listed): `smart-approve`, `outside_workdir = "deny"`
   (reads/writes/commands outside the repository are refused, not
-  asked), `[tools.bash]` in `ask` mode with an explicit allowlist
-  (read-only classics, git including push, the toolchain, make, `gh`)
-  and a
-  minimal denylist. Trust the folder once, after reviewing the file.
+  asked), `[tools.bash]` in `ask` mode with a minimal denylist
+  (the only hard blocks: under the default `auto-approve` agent an
+  allowlist is inert, and the denylist REPLACES the built-in
+  interactive-commands list). Trust the folder once, after reviewing the file.
   On WSL2, clone inside the Linux filesystem, never `/mnt/c`.
 - **Active CI wait**: `gh pr checks <N> --watch --fail-fast` blocks
   until CI concludes on the head (exit 0 green, nonzero red or

@@ -20,12 +20,14 @@ needs both prices (to be meaningful) and aliases (to be portable).
 
 ## Decision
 
-- **Two model presets, aliases as the shared vocabulary.**
-  `.vibe/config.toml` declares `[[models]]` presets with aliases `large`
-  (Mistral Large 4) and `small` (Mistral Small 4), each with `input_price`,
-  `cached_input_price` (when the model has one) and `output_price` in USD
-  per million tokens. Scripts, routing tables and agents refer to the
-  aliases, never to provider model IDs.
+- **Effort-bound model presets, aliases as the shared vocabulary.**
+  `.vibe/config.toml` declares `[[models]]` presets, one per thinking
+  effort: `large-high`, `large-medium`, `large-low` (Mistral Large 4 at
+  thinking high/medium/low) and `small-high`, `small-none` (Mistral
+  Small 4 at high/off), each with `input_price`, `cached_input_price`
+  (when the model has one) and `output_price` in USD per million tokens.
+  Scripts, routing tables and agents refer to the aliases, never to
+  provider model IDs.
 - **Prices are data with a refresh duty.** They are mirrored from
   https://docs.mistral.ai/inference/pricing with the retrieval date in a
   comment beside them. A price change at the source is a routine commit

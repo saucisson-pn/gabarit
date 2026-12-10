@@ -1,6 +1,23 @@
-# Owner decision of 2026-12-05 (issue #123 review arbitration): the
-# verification stack runs under the auto-approve policy instead of an
-# allowlist entry - a policy name here sets default_approval_policy.
+# ---------------------------------------------------------------------------
+# Session defaults. Owner decision of 2026-12-05 (issue #123 review
+# arbitration): the verification stack runs under the auto-approve policy
+# instead of allowlist entries - a policy name in default_agent sets
+# default_approval_policy, so every session starts as if --agent=auto-approve
+# had been passed on the command line.
+#
+# Trust cannot live here by design: it gates whether this .vibe/ directory is
+# loaded at all. Persist it once per checkout (trust dialog or
+# /trusted-folders, stored in ~/.vibe/trusted_folders.toml), or keep --trust
+# on headless invocations - it trusts for the invocation only, and
+# programmatic mode never prompts.
+#
+# Under auto-approve the bash allowlist is inert (the policy approves what is
+# not denied) and this file carries none, so ask-mode sessions fall back to
+# the built-in read-only default list. The denylist is the only rule that
+# still refuses - and it REPLACES the default interactive-commands list, so
+# the entries below are the only hard blocks on this machine.
+# ---------------------------------------------------------------------------
+
 default_agent = "auto-approve"
 outside_workdir = "deny"
 applied_migrations = [
@@ -9,125 +26,72 @@ applied_migrations = [
 
 [tools.bash]
 permission = "ask"
-allowlist = [
-    "awk",
-    "basename",
-    "cat",
-    "comm",
-    "cp",
-    "cut",
-    "date",
-    "diff",
-    "dirname",
-    "docker build",
-    "docker images",
-    "docker inspect",
-    "docker logs",
-    "docker ps",
-    "docker tag",
-    "du",
-    "file",
-    "find",
-    "fmt",
-    "fold",
-    "gh",
-    # The unattended loop's pull-request write path: approved by the
-    # permission rules, never by classifier judgment (issue #28,
-    # ADR-0006, ADR-0007).
-    "gh pr create",
-    "git add",
-    "git branch",
-    "git checkout",
-    "git commit",
-    "git diff",
-    "git fetch",
-    "git log",
-    "git push",
-    "git rebase",
-    "git show",
-    "git stash",
-    "git status",
-    "git switch",
-    "git tag",
-    "gitleaks",
-    "grep",
-    "head",
-    "join",
-    "less",
-    "ls",
-    "make",
-    "md5sum",
-    "mkdir",
-    "mktemp",
-    "more",
-    "mv",
-    "mypy",
-    "nl",
-    "od",
-    "paste",
-    "pre-commit run",
-    "pwd",
-    "pytest",
-    "python",
-    "python3",
-    "readlink",
-    "rg",
-    "ruff",
-    "sed",
-    "sha1sum",
-    "sha256sum",
-    "shasum",
-    "sort",
-    "stat",
-    "sum",
-    "tac",
-    "tail",
-    "tee",
-    "touch",
-    "tr",
-    "uname",
-    "uniq",
-    "uv build",
-    "uv export",
-    "uv lock",
-    "uv run",
-    "uv sync",
-    "uv tree",
-    "uvx",
-    "wc",
-    "which",
-]
 denylist = [
     "sudo",
     "rm -rf /",
 ]
 
 # ---------------------------------------------------------------------------
-# Model presets (ADR-0014): the shared vocabulary of the routing tables and
-# the session cost exports. Aliases are data: scripts and .vibe/routing.toml
-# refer to `large` and `small`, never to a provider model ID.
+# Model presets (ADR-0014). One preset binds one provider model to one
+# thinking effort, so a profile can no longer name an effort its model
+# rejects (issues #111, #112): the invalid pairing is unrepresentable.
+# Aliases are data: routing.toml and the session cost exports refer to
+# presets, never to provider model IDs.
+#
+# Effort vocabulary per provider docs (retrieved 2026-12-10):
+#   mistral-large-latest  accepts low, medium, high (omitted = high)
+#   mistral-small-latest  accepts none, high ("low" crashes the session)
 #
 # Prices are USD per million tokens, mirrored from
-# https://docs.mistral.ai/inference/pricing (retrieved 2026-12-01). They are
-# data with a refresh duty, not law: Mistral's pricing page is the source,
-# and a price change there is a routine edit here, not an ADR.
-#
-# The `name` values must match the provider's current model IDs: verify them
-# against the CLI's model list (`/model`) on the machine before the first
-# run (ADR-0014, verification step).
+# https://docs.mistral.ai/inference/pricing (retrieved 2026-12-01 - refresh
+# duty, not law). Effort changes token counts, not these rates; Small 4
+# publishes no cached rate.
 # ---------------------------------------------------------------------------
 
 [[models]]
-name = "mistral-large-latest"
-alias = "large"
-display_name = "Mistral Large 4"
+name = "mistral-large-4-0"
+provider = "mistral"
+alias = "large-high"
+display_name = "Mistral Large 4 (thinking high)"
+thinking = "high"
+input_price = 0.7
+cached_input_price = 0.07
+output_price = 2.1
+
+[[models]]
+name = "mistral-large-4-0"
+provider = "mistral"
+alias = "large-medium"
+display_name = "Mistral Large 4 (thinking medium)"
+thinking = "medium"
+input_price = 0.7
+cached_input_price = 0.07
+output_price = 2.1
+
+[[models]]
+name = "mistral-large-4-0"
+provider = "mistral"
+alias = "large-low"
+display_name = "Mistral Large 4 (thinking low)"
+thinking = "low"
 input_price = 0.7
 cached_input_price = 0.07
 output_price = 2.1
 
 [[models]]
 name = "mistral-small-latest"
-alias = "small"
-display_name = "Mistral Small 4"
+provider = "mistral"
+alias = "small-high"
+display_name = "Mistral Small 4 (thinking high)"
+thinking = "high"
+input_price = 0.15
+output_price = 0.6
+
+[[models]]
+name = "mistral-small-latest"
+provider = "mistral"
+alias = "small-none"
+display_name = "Mistral Small 4 (thinking none)"
+thinking = "off"
 input_price = 0.15
 output_price = 0.6

@@ -5,18 +5,16 @@
 # lists (and may add profiles) in its instance adaptation ADR.
 
 [profiles.core]
-model = "large"
-thinking = "high"
+model = "large-high"
 
 [profiles.balanced]
-model = "large"
-thinking = "medium"
+model = "large-medium"
 
 [profiles.mechanical]
-# "none", not "low": mistral-small-latest accepts no reasoning effort
-# between none and high - "low" crashes the session at start.
-model = "small"
-thinking = "none"
+model = "small-none"
+
+# "off" (alias small-none), not "low": mistral-small-latest accepts no
+# reasoning effort between off and high - "low" crashes the session.
 
 [night]
 # Hard labels force the hard profile: a one-way floor, never downgraded.
@@ -36,10 +34,13 @@ mechanical_labels = ["area:devops", "area:content", "type:harness"]
 default_profile = "balanced"
 
 [review]
-# The review is the merge gate: hard labels or hard paths force the core
+# The review is the merge gate: hard labels or hard paths force the review
 # profile, and only a pull request whose EVERY touched path matches the
-# mechanical patterns reviews on the cheap profile - doubt stays core.
-core_profile = "core"
+# mechanical patterns reviews on the cheap profile - doubt stays on the
+# review profile. The review profile is balanced (large-medium): the
+# 2026-12 benchmark on a full review commit found large-medium reports the
+# same findings as large-high in about a third of the wall time.
+core_profile = "balanced"
 mechanical_profile = "mechanical"
 hard_labels = [
     "area:kernel",
