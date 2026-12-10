@@ -1,7 +1,9 @@
-# ADR-0008: Agent-era engineering rules and the night-acceptance loop
+# ADR-0008: Agent-era engineering rules and the unattended loop
 
 - Status: accepted
 - Date: 2026-11-25
+- Amended 2026-12-09 (owner directive, chat, issue #183): the
+  night-acceptance loop is renamed the unattended loop.
 
 ## Context
 
@@ -10,8 +12,8 @@ often than by humans, while writing, migrating and refactoring became
 cheap. The existing documents say what the code must look like
 (`docs/rules.md`, ADR-0002 to ADR-0004) and how the agent team works
 (`docs/protocol.md`, ADR-0005 to ADR-0007); none of them states which
-practices that economics rewards. The night loop also lacks a
-structured channel for human acceptance: its verdicts land at the
+practices that economics rewards. The unattended loop also lacks
+a structured channel for human acceptance: its verdicts land at the
 owner as diffs, while what the owner actually verifies is the
 product, by using it.
 
@@ -23,7 +25,7 @@ product, by using it.
    and inflates every session's context load.
 2. One new constitutional document - `docs/engineering-rules.md` -
    recording the economics, the derived core rules, the per-language
-   profiles, review checklist additions and the night-acceptance
+   profiles, review checklist additions and the unattended
    loop, cross-referenced from both existing documents. Chosen:
    self-contained, quotable by the reviewer, minimal edits elsewhere.
 3. Wait and codify rule by rule as each is debated. Rejected: the
@@ -34,7 +36,7 @@ product, by using it.
 - Adopt `docs/engineering-rules.md` as a constitutional document. It
   governs wherever it overlaps `docs/rules.md` or
   `docs/protocol.md`.
-- Its Part IV night-acceptance rules take effect as written, with two
+- Its Part IV acceptance rules take effect as written, with two
   explicit exceptions: the automated daily-to-main merge option (N5)
   is **not** activated by this ADR - it amends the human-only merge of
   ADR-0005 and stays a separate, explicit acceptance; and the shared

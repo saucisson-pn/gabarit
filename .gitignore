@@ -23,11 +23,14 @@ htmlcov/
 # Reviewer working directory (ADR-0006) - bundles, diffs, reports, context.
 .review/
 
-# Unattended loop trace (ADR-0007) - verbose worklists, anti-spin decisions.
-.night/
+# Unattended loop state (ADR-0007) - trace, prompts, consumed references.
+.loop/
 
-# Attended day loop state (ADR-0015) - trace, prompts, consumed references.
-.day/
+# Pipeline trace (ADR-0025) - log and rework session prompts.
+.pipeline/
+
+# Local machine gate run record (issue #191) - the last run's testimony.
+.gates/
 
 # uv lock is COMMITTED (ADR-0001) - never ignore it.
 

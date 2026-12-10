@@ -3,7 +3,7 @@
 This document records the engineering and protocol rules for
 agent-led repositories: the economics that motivate them, the
 language-agnostic core, the per-language profiles, the review
-checklist additions, and the night loop. It is constitutional
+checklist additions, and the unattended loop. It is constitutional
 (ADR-0008): every change requires human acceptance. Where it overlaps
 `docs/rules.md` or `docs/protocol.md`, this document governs.
 
@@ -86,10 +86,12 @@ ports-and-adapters ceremony.
   records (worklog, PRs, issues) are the continuity, not the context.
 - **A4.** The morning directive is human property. Agents never edit
   it.
-- **A5.** Budgets: 3 attempts per issue across the whole
-  develop-review loop; third failure labels `blocked` +
-  `needs-human` and moves on. Answered `needs-human` issues take
-  priority over new work. Urgent escalation is a full stop of merges.
+- **A5.** No work budgets (owner directive of 2026-12-09, chat,
+  issue #183): no attempt count, no time or turn limit, no rework or
+  fix-cycle cap - a session runs to its natural end, and an
+  unfinishable item is the honest `blocked` + `needs-human` ending.
+  Answered `needs-human` issues take priority over new work. Urgent
+  escalation is a full stop of merges.
 - **A6.** Honesty rules: report evidence actually run and say so when
   not; never weaken a test, rule, threshold or check to pass it;
   never guess an acceptance criterion (no criteria = blocked); full
@@ -316,7 +318,7 @@ ports-and-adapters ceremony.
   `gates.yaml` at the repository root declares the instance's
   environments and, per gate, its enable state, flavor and
   parameters. Disabling a gate requires an ADR reference and stays
-  visible in the day report with its reason. Gate flavors are per
+  visible in the loop's records with its reason. Gate flavors are per
   environment (python, react, rust, or agnostic); the shared data
   formats (allowlists, pin and lock manifests, verdict and report
   shapes) are specified once in `docs/gates.md` and consumed by
@@ -368,7 +370,7 @@ ports-and-adapters ceremony.
   rewritten, and `main` is never rewritten either.
 - **I2.** Long-lived branches are wrong. Agents resolving textual
   conflicts well does not buy semantic reviewability of an
-  accumulated diff. The day cycle (small PRs, rebase-only, fresh
+  accumulated diff. The working cycle (small PRs, rebase-only, fresh
   sessions) is trunk discipline; feature flags, not feature branches,
   are the activation mechanism.
 - **I3.** Commit semantics: an agent's scratch iterations are squashed
@@ -392,6 +394,9 @@ ports-and-adapters ceremony.
   invalidates the reviewed head (issue #41) - and a commit that
   genuinely cannot split declares a `Size-Exception: <reason>` trailer
   in its message, which the reviewer judges like any other claim.
+  Test files (`tests/` trees) do not count toward either budget: the
+  review covers code and documents only, never tests, so anchor tests
+  never inflate the size of the commit that carries them.
   Review locality is the one constraint the whole chain depends on (H3).
 
 ---
@@ -526,9 +531,9 @@ Every item binary, `file:line` evidence on every no:
 
 ---
 
-## Part IV - Night loop
+## Part IV - The unattended loop
 
-Unattended (`make night`) execution is the throughput mode; the
+Unattended (`make loop`) execution is the throughput mode; the
 morning is a short, by-usage acceptance session. The rules below make
 an interrupted run leave progress rather than debris, and make the
 human verdict land in the repository as data.
@@ -538,8 +543,8 @@ PR; the merge into `daily` is allowed with the ADR in `draft` status
 and the feature behind a flag, default off. Human validation (a
 morning action, minutes) enables the flag on usage; ADR acceptance
 follows the G2 admission rule (ADR-0011): the seven-day draft
-window and the respected-in-code reviewer verdict. Constitutional files are still never edited by agents; drafts
-add no such risk.
+window and the respected-in-code reviewer verdict. Constitutional
+files are still never edited by agents; drafts add no such risk.
 
 **N2 - Dependency admission by argued evidence, not by list.** No
 pre-populated package allowlist: a maintained list silently delegates
@@ -558,7 +563,7 @@ and the vulnerability audit rejects every known CVE in the locked
 graph. Dependency bots target the integration branch only, grouped,
 with auto-merge for dev minor bumps.
 
-**N3 - Imperfect proposals + verification.** A night run ends with a
+**N3 - Imperfect proposals + verification.** A loop run ends with a
 morning verification package, not a "done" claim: (a) `daily`
 deployed to the staging URL, candidate flags on there only; (b) human
 test scenarios for what shipped (see N8); (c) a per-PR report (worklog
@@ -591,7 +596,7 @@ visible where the work already lives (open needs-human issues, pull
 requests awaiting review, ADR drafts awaiting acceptance, staging
 flags awaiting verdict) - on the record, no report driver. Capacity
 rule: if the
-queue exceeds its threshold, the night loop switches to maintenance
+queue exceeds its threshold, the loop switches to maintenance
 tasks (docs, benches, allowlist bumps) instead of generating more
 pending validation. Nothing stagnates invisibly.
 
@@ -652,16 +657,16 @@ gate pattern applied to acceptance data):
 ```
 
 The `build_sha` binding prevents stale verdicts on superseded builds.
-The day driver commits the ledger back into the repository: human
+The loop driver commits the ledger back into the repository: human
 acceptance becomes an auditable repository artifact, not a
 server-side database to back up.
 
-*8.5 Feedback into the flow* (the day driver syncs verdicts): PR
+*8.5 Feedback into the flow* (the loop driver syncs verdicts): PR
 comment + `validated`/`refused` label; a rejection opens a follow-up
 issue with the owner's comment as body, placed at the front of the N7
 human queue; when the scenario was gated by a draft-ADR flag (N1), a
 validation enables the flag in production. The queue, the verdict
-history, and the merge-to-verdict latency - the night loop's health
+history, and the merge-to-verdict latency - the loop's health
 metric - read off the record itself: GitHub labels, review comments,
 merge dates. No report driver.
 
@@ -669,7 +674,7 @@ merge dates. No report driver.
 sync - no boards, no metrics dashboards. The console never re-tests
 what CI already attests. Endpoints are owner-only, never public (P4
 boundary: the ledger is acceptance data). Capacity note: the owner is
-the throughput ceiling of a denser loop - if a night produces eight
+the throughput ceiling of a denser loop - if a loop pass produces eight
 scenarios, the morning queue is eight validations; that is the
 contract, and the ledger is what makes the ceiling measurable.
 

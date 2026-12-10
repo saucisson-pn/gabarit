@@ -41,6 +41,9 @@ jobs:
       - name: Sync the locked environment
         run: uv sync --locked
 
+      - name: Local gates runner (fast tier, issue #191)
+        run: uv run gabarit gates --tier fast
+
       - name: Build the package (wheel and sdist, ADR-0018)
         run: uv build --package saucisson-gabarit
 
@@ -57,12 +60,12 @@ jobs:
         run: uv run ruff format --check .
 
       - name: mypy strict
-        run: uv run mypy tools/notify/src tools/notify/tests tools/gabarit/src tools/gabarit/tests
+        run: uv run mypy tools/gabarit/src tools/gabarit/tests
 
       - name: import-linter onion contract
         run: uv run lint-imports
 
-      - name: pytest with coverage floor
+      - name: pytest with branch coverage
         run: uv run pytest
 
   security:

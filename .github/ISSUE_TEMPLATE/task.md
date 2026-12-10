@@ -12,7 +12,7 @@ discussion, incident, or ADR if any.
 ## Acceptance criteria
 
 <!-- Mandatory: an issue without criteria is blocked at triage
-     (docs/protocol.md) and cannot enter the day loop. -->
+     (docs/protocol.md) and cannot enter the loop. -->
 
 - [ ] Criterion 1 - observable, checkable, binary
 - [ ] Criterion 2
@@ -20,8 +20,8 @@ discussion, incident, or ADR if any.
 ## Depends on
 
 Optional: items this task cannot land before, one per line,
-machine-readable, exactly this shape (the triage gate and the night
-loop parse it; an open dependency parks the issue):
+machine-readable, exactly this shape (the triage gate parses it;
+an open dependency parks the issue):
 
 `Depends on: #12`
 

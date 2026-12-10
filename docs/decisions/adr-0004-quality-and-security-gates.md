@@ -34,6 +34,18 @@ execution, not verification.
   domain invariants; the checklist demands a test that fails if the
   behavior regresses, not one that merely runs it. (mutmut,
   Hypothesis here.)
+- Amendment (owner directive of 2026-12-09, chat, issue #181): the
+  coverage floor is scoped to an instance's product code. The
+  template's own run keeps branch coverage reported for the drivers,
+  with no floor: the floor was defined for product code, the drivers
+  are glue around `git` and `gh`, and their verification is the
+  suites plus the mutation score (mutmut now targets the package).
+  The property tier rode on the notify tool's invariants; the tool
+  is retired, so the template has no property tests and Hypothesis
+  leaves the dev group - the tier returns with the first instance
+  whose product code has invariants to pin. The gate manifest
+  (`gates.yaml`) disables the floor gate for this repository with
+  this record as the reason.
 
 ## Consequences
 

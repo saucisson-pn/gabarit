@@ -67,6 +67,10 @@ instances pin and bump.
   carries into this record unchanged: an instance runs no release
   machinery, a build is its commit SHA, and an external milestone
   is a plain git tag the human creates.
+- Amendment (owner directive of 2026-12-09, chat, issue #181): the
+  notify worked example is retired; `saucisson-gabarit` is the
+  workspace's only member and only buildable project, and the root
+  project is virtual (ADR-0001 amendment).
 
 ## Consequences
 

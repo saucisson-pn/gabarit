@@ -10,9 +10,8 @@ and merge drivers) and the **tools**, no product code: your coding
 agent (Vibe Code or any other) creates the product code per instance,
 in the language of your choice, under the same rules. All development
 artifacts are in **English**: code, comments, documents, commit
-messages. Alongside the protocol ships the **`notify` tool**
-(`tools/notify/`): the contact channel of the agent protocol, and the
-worked example of every rule.
+messages. All agent-to-human contact flows through GitHub: issues,
+labels, and the comments of the pull requests themselves.
 
 ## Quick start
 
@@ -20,34 +19,26 @@ worked example of every rule.
 uv sync                 # exact environment from the committed lockfile
 make check              # the full quality gate (the Python tools)
 uv run gabarit --help   # the driver command: one subcommand per make target
-uv run notify smoke    # prove the notification pipeline is alive
 ```
 
 The **`gabarit` command** (the `saucisson-gabarit` package, ADR-0018) is
 the only invocation surface of the drivers: `uv run gabarit
-<subcommand>` - `review`, `merge-pr`, `probe-merge`, `night`, `day`,
-... - with the make targets as thin sugar over it. A module path is
-implementation, not interface; the documentation never cites one.
-
-To receive Discord notifications:
-
-```console
-cp .env.example .env
-# edit .env: DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
-uv run notify send --severity question --message "Need a decision on X." --issue-identifier "PR-42"
-```
+<subcommand>` - `review`, `pipeline`, `merge-pr`, `probe-merge`,
+`loop`, ... - with the make targets as thin sugar over it. A module
+path is implementation, not interface; the documentation never cites
+one.
 
 ## What is in the box
 
 | Area              | Where                                                        |
 | ------------------ | ------------------------------------------------------------ |
 | Constitution      | `AGENTS.md` - the short contract every session re-reads      |
-| Working protocol  | `docs/protocol.md` - day/night cycles, merge gates, escalation |
+| Working protocol  | `docs/protocol.md` - the work loop, branch model, merge gates, escalation |
 | Code rules        | `docs/rules.md` - architecture, style, review checklist, reviewer contract |
 | Decisions         | `docs/decisions/` - the template's ADRs (0001-0099); project ADRs start at 0100 |
 | Day audit         | `docs/worklog/` - one hand-written file per record          |
 | Agent runtime     | `.vibe/` permissions profile - ADR-0006                      |
-| Human contact     | the `notify` tool in `tools/notify/` - ADR-0006               |
+| Human contact     | GitHub: issues, labels and pull request comments - ADR-0006  |
 | Drivers           | `tools/gabarit/` - the `saucisson-gabarit` package; one subcommand per make target - ADR-0001, ADR-0018 |
 | Gates manifest    | `gates.yaml` + `docs/gates.md` - activation, catalog, formats - ADR-0012 |
 | Root inventory    | `allowed-root.txt` - the tracked top-level whitelist - ADR-0012 |
@@ -56,16 +47,15 @@ uv run notify send --severity question --message "Need a decision on X." --issue
 
 ```text
 AGENTS.md                the constitution (re-read every session)
-docs/protocol.md         day cycle, branch model, developer and escalation contracts
+docs/protocol.md         the work loop, branch model, developer and escalation contracts
 docs/rules.md            architecture and style rules, review checklist, reviewer contract
 docs/decisions/          the ADRs and their process
 docs/worklog/            the human's audit trail (agents never read it)
-tools/gabarit/            the drivers package: review, merge-pr, probe-merge, night, ... (ADR-0018)
-tools/notify/            the notification tool (reference application)
+tools/gabarit/            the drivers package: review, pipeline, merge-pr, loop, ... (ADR-0018)
 tools/gates/             per-environment gate flavors (react ships first, ADR-0012)
 gates.yaml               the gate activation manifest (ADR-0012)
 allowed-root.txt         the tracked top-level whitelist (ADR-0012)
-.vibe/                   the agent runtime profile and the night prompts
+.vibe/                   the agent runtime profile and the session prompts
 ```
 
 An instance's product code is created per instance, in the language's
@@ -108,12 +98,11 @@ architecture and style rules (ADR-0001).
    its commit SHA, and an external milestone is a plain git tag the
    human creates.
 8. Replace `YOUR_GITHUB_USERNAME` in `.github/CODEOWNERS`.
-9. Set `DISCORD_WEBHOOK_URL` in the CI/CD secrets or `.env`.
-10. Install the Vibe CLI on the working machine and sign in
+9. Install the Vibe CLI on the working machine and sign in
    (ADR-0006): `make review` runs the reviewer as a headless local
    session on the plan's included usage, no API key needed. Install
    the `gh` CLI and authenticate it (`gh auth login`): the merge,
-   review and night drivers speak to GitHub through it, with no
+   review and loop drivers speak to GitHub through it, with no
    token of their own. `REVIEWER_MODEL` and `REVIEWER_MAX_TOKENS` in
    `.env` tune the session.
 

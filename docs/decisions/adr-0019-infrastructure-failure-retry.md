@@ -1,6 +1,8 @@
 # ADR-0019: One automatic retry when a session dies of a provider-side failure
 
-- Status: draft (draft window per ADR-0011; opened 2026-12-05)
+- Status: draft (draft window per ADR-0011; opened 2026-12-05;
+  amended 2026-12-09 for the unified loop - owner directive, chat,
+  issue #186)
 - Reversal cost: low - the retry is one flag (`GABARIT_INFRA_RETRY`,
   default off) over the loop glue; turning the flag off restores the
   ADR-0015 rule exactly. Removing the machinery later is one revert
@@ -52,6 +54,12 @@ from a work verdict.
   carry references. The auto-discovered night mode has no reference
   to re-queue - its claim label plus the morning audit already cover
   a crashed session - and is unchanged.
+- Amendment (owner directive of 2026-12-09, chat, issues #179 and
+  #186): the paths named above are gone - the unified loop
+  (`make loop`, ADR-0007 as amended) is the one path that carries
+  references, and the retry applies to its references. The cap
+  persists in `.loop/retried-references.json`; the `.day/` path and
+  the night's in-memory shape died with the loops that owned them.
 - An infrastructure failure is exactly: the session's cost export
   names `infrastructure_failure` as its stop reason, OR the session
   exited nonzero without writing any export. A session that produced

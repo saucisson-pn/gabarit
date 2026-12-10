@@ -2,6 +2,9 @@
 
 - Status: accepted
 - Date: 2026-11-06
+- Amended 2026-12-09 (owner directives, chat, issues #181 and #183):
+  the contact channel is GitHub-only and the work budgets are
+  removed.
 
 ## Context
 
@@ -53,8 +56,23 @@ never resumes.
 - **Active CI wait**: `gh pr checks <N> --watch --fail-fast` blocks
   until CI concludes on the head (exit 0 green, nonzero red or
   pending), following the CURRENT head on re-push. Ending a session
-  "waiting for CI" is forbidden; the watch stays inside the session's
-  time budget (`NIGHT_TIME_LIMIT_SECONDS`).
+  "waiting for CI" is forbidden; the watch runs to CI's conclusion
+  (the session time budget is removed - owner directive of
+  2026-12-09, issue #183).
+- **Contact channel, superseded 2026-12-09** (owner directive of
+  2026-12-09, chat, issues #181 and #183): the `notify send` clause
+  above is retired with the tool (PR #182). GitHub is the whole
+  channel: a structured comment on the item plus the `needs-human`
+  label is both the durable record and the doorbell; the urgency is
+  declared in the comment itself, and a declared urgency stops the
+  merges until answered.
+- **Budgets, superseded 2026-12-09** (owner directive of 2026-12-09,
+  chat, issue #183): the 3-attempt budget above is removed, and
+  with it every work limit - no session time budget, no turn count,
+  no rework or fix-cycle cap. The single surviving bound is the
+  reviewer session's reasoning-turn limit: a review is a bounded
+  judgment task. A session that cannot finish ends in the honest
+  blocked state; nothing spends a budget anymore.
 
 ## Consequences
 

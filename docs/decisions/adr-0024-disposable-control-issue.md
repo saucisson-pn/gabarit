@@ -1,6 +1,7 @@
 # ADR-0024: The control issue is disposable loop state - re-resolved every pass, retired by stop
 
-- Status: proposed (draft window per ADR-0011; opened 2026-12-08)
+- Status: proposed (draft window per ADR-0011; opened 2026-12-08);
+  amended 2026-12-09 for the unified loop (issue #183)
 - Reversal cost: low - the change is one resolver rename with
   parking semantics, one refresh helper, one retire helper and
   the pass loop that calls them, their tests, this record and a
@@ -75,6 +76,12 @@ a retired issue's.
   issue retires that issue and resets its queue: the instance
   opens a fresh issue on its next pass, nothing is excluded,
   and the other instances are untouched.
+- **Amendment 2026-12-09 - the unified loop** (issue #183): the
+  disposable control issue governs the unified loop's `loop-control`
+  issue - `make loop`, settings `LOOP_ONCE` and `LOOP_WATERLINE`
+  (ADR-0007 as amended). The re-resolve-every-pass rule and the
+  stop-retirement semantics are exactly the ones this record
+  defines.
 
 ## Consequences
 

@@ -42,6 +42,21 @@ runtime permission profile allowlists precisely because they are code.
   subcommands run in the barest image; the GitHub transport is the
   `gh` CLI called over subprocess). One exit-code contract: 0 success, 1 criteria
   unmet (nothing written), 2 protocol failure.
+- Amendment (owner directive of 2026-12-09, chat, issue #181): the
+  `notify` tool is retired - all agent-to-human contact flows through
+  GitHub (issues, labels, pull request comments). `tools/` holds the
+  drivers package and the gate flavors, and nothing else; the root
+  project is virtual (no build system, no console script, no project
+  dependencies - uv resolves and locks it, never builds or installs
+  it), and the Python chain here is uv, Ruff, mypy, pytest,
+  import-linter, with hatchling building the `saucisson-gabarit`
+  member alone (ADR-0018).
+- Amendment (owner directive of 2026-12-09, chat, issue #183; recorded
+  by the second residue sweep, issue #189): the third driver is the
+  unified unattended loop of ADR-0007 - the "night loop" name died
+  with the convergence - and the drivers' invocation is the `gabarit`
+  CLI (ADR-0018); `python -m scripts` and the `scripts/` package are
+  retired names.
 
 ## Consequences
 
