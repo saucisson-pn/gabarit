@@ -30,7 +30,7 @@ helper, fail closed (ADR-0001).
 """
 
 from gabarit._shared import run_git
-from gabarit.night import read_flag_setting
+from gabarit.sessions import read_flag_setting
 
 REBASE_FIRST_VARIABLE = "GABARIT_REBASE_FIRST"
 SHORT_SHA_LENGTH = 12

@@ -2,36 +2,30 @@
 
 Several gabarit instances live as sibling checkouts under one parent
 directory (this repository plus its product instances: infrastructure,
-layered-data, ...). The pool runs ONE attended day agent across all of
-them: `make day-pool` from any instance visits every instance in turn
-and runs `make day` there with ``DAY_ONCE=1``, so at most one session
-runs at any time, over the whole pool - the sequential rotation is the
-single-agent guarantee, no lock needed.
+layered-data, ...). The pool runs ONE loop agent across all of them:
+`make loop-pool` from any instance visits every instance in turn and
+runs `make loop` there with ``LOOP_ONCE=1``, so at most one item is
+worked at any time, over the whole pool - the sequential rotation is
+the single-agent guarantee, no lock needed.
 
-The pool is pure composition (ADR-0015's day loop keeps the whole
-directive protocol): it never calls ``gh``, never reads a control
-issue, never posts a verdict. The alternation stays a human act - the
-human references ``#N`` on the control issue of the repository they
-want worked, in comment order, and each pool pass works at most one
+The pool is pure composition (the loop keeps the whole directive
+protocol): it never calls ``gh``, never reads a control issue, never
+posts a verdict. The alternation stays a human act - the human
+references ``#N`` on the control issue of the repository they want
+worked, in comment order, and each pool pass works at most one
 reference per instance. A ``stop`` comment on an instance's control
 issue excludes that instance for the rest of the pool run: the pool
-pins ``DAY_WATERLINE`` to its own start time, so the stop stays fresh
-pass after pass (the day loop's waterline rule).
+pins ``LOOP_WATERLINE`` to its own start time, so the stop stays fresh
+pass after pass (the loop's waterline rule).
 
 An instance is a subdirectory of the parent whose Makefile exposes the
-``day:`` and ``night:`` targets (discovery, alphabetical); a narrower
-or reordered rotation comes from ``POOL_ROTATION`` (comma-separated
-directory names, fail-closed on a name that is not an instance).
+``loop:`` target (discovery, alphabetical); a narrower or reordered
+rotation comes from ``POOL_ROTATION`` (comma-separated directory
+names, fail-closed on a name that is not an instance).
 
-The pool's own trace lands in ``.day/pool.log`` (override:
+The pool's own trace lands in ``.loop/pool.log`` (override:
 ``POOL_LOG_FILE``); between two idle passes it waits
 ``POOL_POLL_SECONDS`` (default 120).
-
-``night-pool`` runs every instance's ``make night`` in sequence - the
-night is finite, no poll. The environment passes through with
-``ISSUES`` and ``MILESTONES`` pinned empty: the pool runs
-auto-discovery only. An instance that needs an explicit night
-directive runs it by hand.
 """
 
 from __future__ import annotations
@@ -51,12 +45,12 @@ from gabarit._shared import (
     EXIT_CODE_SUCCESS,
     REPOSITORY_ROOT,
 )
-from gabarit.day import (
-    DAY_ONCE_VARIABLE,
-    DAY_WATERLINE_VARIABLE,
+from gabarit.loop import (
+    LOOP_ONCE_VARIABLE,
+    LOOP_WATERLINE_VARIABLE,
 )
-from gabarit.night import (
-    NightJournal,
+from gabarit.sessions import (
+    SessionJournal,
     read_flag_setting,
     read_integer_setting,
 )
@@ -68,11 +62,9 @@ POOL_ROTATION_VARIABLE = "POOL_ROTATION"
 POOL_POLL_SECONDS_VARIABLE = "POOL_POLL_SECONDS"
 DEFAULT_POOL_POLL_SECONDS = 120
 POOL_LOG_FILE_VARIABLE = "POOL_LOG_FILE"
-DEFAULT_POOL_LOG_FILE_NAME = ".day/pool.log"
-DAY_POOL_COMMAND = "day-pool"
-NIGHT_POOL_COMMAND = "night-pool"
-DAY_TARGET_NAME = "day"
-NIGHT_TARGET_NAME = "night"
+DEFAULT_POOL_LOG_FILE_NAME = ".loop/pool.log"
+LOOP_POOL_COMMAND = "loop-pool"
+LOOP_TARGET_NAME = "loop"
 # ADR-0020 (draft): the pool ships behind this flag, default OFF
 # (engineering-rules N1) until the draft ADR is accepted.
 POOL_VARIABLE = "GABARIT_POOL"
@@ -83,24 +75,21 @@ def pool_enabled() -> bool:
     return read_flag_setting(variable_name=POOL_VARIABLE)
 
 
-DAY_TARGET_PATTERN = re.compile(r"^day:", re.MULTILINE)
-NIGHT_TARGET_PATTERN = re.compile(r"^night:", re.MULTILINE)
+LOOP_TARGET_PATTERN = re.compile(r"^loop:", re.MULTILINE)
 MAKEFILE_NAME = "Makefile"
 
 
 def has_pool_targets(*, repository: Path) -> bool:
-    """True when the directory's Makefile exposes the day and night targets."""
+    """True when the directory's Makefile exposes the loop target."""
     makefile = repository / MAKEFILE_NAME
     if not makefile.is_file():
         return False
     makefile_text = makefile.read_text(encoding="utf-8")
-    return bool(DAY_TARGET_PATTERN.search(makefile_text)) and bool(
-        NIGHT_TARGET_PATTERN.search(makefile_text)
-    )
+    return bool(LOOP_TARGET_PATTERN.search(makefile_text))
 
 
 def discover_pool_repositories(*, parent: Path) -> list[Path]:
-    """List the sibling instances: subdirectories whose Makefile has both targets."""
+    """List the sibling instances: subdirectories whose Makefile has the loop target."""
     return [
         entry
         for entry in sorted(parent.iterdir())
@@ -124,8 +113,8 @@ def resolve_pool_repositories(*, parent: Path) -> list[Path] | None:
         if not has_pool_targets(repository=candidate):
             print(
                 f"Error: {POOL_ROTATION_VARIABLE} names {name!r}, which is not"
-                f" a pool instance under {parent} (no Makefile with the day and"
-                " night targets).",
+                f" a pool instance under {parent} (no Makefile with the"
+                " loop target).",
                 file=sys.stderr,
             )
             return None
@@ -153,13 +142,13 @@ def run_make_target(*, repository: Path, target: str, environment: dict[str, str
     return completed_process.returncode
 
 
-def resolve_rotation_or_fail(*, parent: Path, journal: NightJournal) -> list[Path] | None:
+def resolve_rotation_or_fail(*, parent: Path, journal: SessionJournal) -> list[Path] | None:
     """Resolve the rotation once, log it; ``None`` means the pool cannot start."""
     repositories = resolve_pool_repositories(parent=parent)
     if not repositories:
         print(
             f"Error: no pool instance found under {parent} - a subdirectory"
-            " counts when its Makefile exposes the day and night targets"
+            " counts when its Makefile exposes the loop target"
             f" ({POOL_ROTATION_VARIABLE} names must all be instances).",
             file=sys.stderr,
         )
@@ -170,8 +159,8 @@ def resolve_rotation_or_fail(*, parent: Path, journal: NightJournal) -> list[Pat
     return repositories
 
 
-def run_day_pool(*, parent: Path, journal: NightJournal) -> int:
-    """Rotate the instances forever: one day pass each, sleep only when idle."""
+def run_loop_pool(*, parent: Path, journal: SessionJournal) -> int:
+    """Rotate the instances forever: one loop pass each, sleep only when idle."""
     repositories = resolve_rotation_or_fail(parent=parent, journal=journal)
     if repositories is None:
         return EXIT_CODE_PROTOCOL_FAILURE
@@ -181,71 +170,40 @@ def run_day_pool(*, parent: Path, journal: NightJournal) -> int:
     )
     pool_started_at = datetime.now(UTC).isoformat()
     worked_per_repository: dict[Path, int] = dict.fromkeys(repositories, 0)
-    journal.log(text=f"day pool started: waterline {pool_started_at}, poll {poll_seconds}s")
+    journal.log(text=f"loop pool started: waterline {pool_started_at}, poll {poll_seconds}s")
     try:
         while True:
             worked_this_pass = 0
             for repository in repositories:
                 return_code = run_make_target(
                     repository=repository,
-                    target=DAY_TARGET_NAME,
+                    target=LOOP_TARGET_NAME,
                     environment={
-                        DAY_ONCE_VARIABLE: "1",
-                        DAY_WATERLINE_VARIABLE: pool_started_at,
+                        LOOP_ONCE_VARIABLE: "1",
+                        LOOP_WATERLINE_VARIABLE: pool_started_at,
                     },
                 )
                 if return_code == EXIT_CODE_SUCCESS:
                     worked_per_repository[repository] += 1
                     worked_this_pass += 1
-                    journal.log(text=f"{repository.name}: day pass worked one reference")
+                    journal.log(text=f"{repository.name}: loop pass worked one item")
                 elif return_code == EXIT_CODE_CRITERIA_UNMET:
                     journal.log(
-                        text=f"{repository.name}: day pass idle (stopped or nothing to work)"
+                        text=f"{repository.name}: loop pass idle (stopped or nothing to work)"
                     )
                 else:
                     journal.log(
-                        text=(f"{repository.name}: day pass failed closed (exit {return_code})")
+                        text=(f"{repository.name}: loop pass failed closed (exit {return_code})")
                     )
             if worked_this_pass == 0:
                 time.sleep(poll_seconds)
     except KeyboardInterrupt:
-        print("\nDay pool interrupted - here is where the day stands:")
-    print("\n=== Day pool summary ===")
+        print("\nLoop pool interrupted - here is where the pool stands:")
+    print("\n=== Loop pool summary ===")
     for repository, worked in worked_per_repository.items():
-        print(f"- {repository.name}: {worked} reference(s) worked")
+        print(f"- {repository.name}: {worked} item(s) worked")
     total_worked = sum(worked_per_repository.values())
-    journal.log(text=f"day pool finished: {total_worked} reference(s) worked")
-    return EXIT_CODE_SUCCESS
-
-
-def run_night_pool(*, parent: Path, journal: NightJournal) -> int:
-    """Run every instance's night in sequence; a failure fails closed per instance."""
-    repositories = resolve_rotation_or_fail(parent=parent, journal=journal)
-    if repositories is None:
-        return EXIT_CODE_PROTOCOL_FAILURE
-    journal.log(text="night pool started: auto-discovery only (ISSUES pinned empty)")
-    failed_names: list[str] = []
-    for repository in repositories:
-        return_code = run_make_target(
-            repository=repository,
-            target=NIGHT_TARGET_NAME,
-            environment={"ISSUES": "", "MILESTONES": ""},
-        )
-        if return_code == EXIT_CODE_SUCCESS:
-            journal.log(text=f"{repository.name}: night finished")
-        else:
-            failed_names.append(repository.name)
-            journal.log(text=f"{repository.name}: night failed closed (exit {return_code})")
-    print("\n=== Night pool summary ===")
-    for repository in repositories:
-        verdict = "failed" if repository.name in failed_names else "finished"
-        print(f"- {repository.name}: night {verdict}")
-    journal.log(
-        text=f"night pool finished: {len(failed_names)} failure(s)"
-        f" over {len(repositories)} instance(s)"
-    )
-    if failed_names:
-        return EXIT_CODE_PROTOCOL_FAILURE
+    journal.log(text=f"loop pool finished: {total_worked} item(s) worked")
     return EXIT_CODE_SUCCESS
 
 
@@ -262,42 +220,25 @@ def refuse_when_disabled() -> bool:
 
 
 def run(*, arguments: argparse.Namespace) -> int:
-    """Entry point for ``day-pool``: one agent, every instance, until Ctrl-C."""
+    """Entry point for ``loop-pool``: one agent, every instance, until Ctrl-C."""
     if refuse_when_disabled():
         return EXIT_CODE_PROTOCOL_FAILURE
-    journal = NightJournal(log_file=resolve_pool_log_file_path())
+    journal = SessionJournal(log_file=resolve_pool_log_file_path())
     print(f"Verbose trace: {journal.log_file}")
-    return run_day_pool(parent=arguments.parent, journal=journal)
-
-
-def run_night(*, arguments: argparse.Namespace) -> int:
-    """Entry point for ``night-pool``: every instance's night, in sequence."""
-    if refuse_when_disabled():
-        return EXIT_CODE_PROTOCOL_FAILURE
-    journal = NightJournal(log_file=resolve_pool_log_file_path())
-    print(f"Verbose trace: {journal.log_file}")
-    return run_night_pool(parent=arguments.parent, journal=journal)
+    return run_loop_pool(parent=arguments.parent, journal=journal)
 
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    """Register the pool subcommands: ``day-pool`` and ``night-pool``."""
-    for command, help_text, runner in (
-        (
-            DAY_POOL_COMMAND,
-            "Run ONE day agent across the sibling instances (ADR-0015 once mode).",
-            run,
-        ),
-        (
-            NIGHT_POOL_COMMAND,
-            "Run every sibling instance's night in sequence (auto-discovery only).",
-            run_night,
-        ),
-    ):
-        subparser = subparsers.add_parser(command, help=help_text, description=help_text)
-        subparser.add_argument(
-            "--parent",
-            type=Path,
-            default=REPOSITORY_ROOT.parent,
-            help="The parent directory of the sibling instances (default: the checkout's parent).",
-        )
-        subparser.set_defaults(runner=runner)
+    """Register the pool subcommand: ``loop-pool``."""
+    subparser = subparsers.add_parser(
+        LOOP_POOL_COMMAND,
+        help="Run ONE loop agent across the sibling instances (once mode per instance).",
+        description=("Run ONE loop agent across the sibling instances (once mode per instance)."),
+    )
+    subparser.add_argument(
+        "--parent",
+        type=Path,
+        default=REPOSITORY_ROOT.parent,
+        help="The parent directory of the sibling instances (default: the checkout's parent).",
+    )
+    subparser.set_defaults(runner=run)
