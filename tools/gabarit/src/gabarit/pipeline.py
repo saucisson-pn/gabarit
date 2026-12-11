@@ -46,6 +46,7 @@ from gabarit._shared import (
     EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
     REPOSITORY_ROOT,
+    bot_pull_request_reason,
     fetch_pull_request,
     parse_backing_issue_number,
     resolve_repository_slug,
@@ -67,9 +68,6 @@ DAILY_BRANCH_NAME = "daily"
 NEEDS_HUMAN_LABEL_NAME = "needs-human"
 REVIEW_PRECONDITIONS_UNMET = 3  # the review driver's own code, re-stated for the cycle logic
 SHORT_SHA_DISPLAY_LENGTH = 12  # display width of a SHA in messages
-DEPENDABOT_AUTHOR_MARKER = "dependabot"
-GABARIT_UPDATE_BRANCH_PREFIXES = ("gabarit/", "gabarit-sync/", "sync/gabarit/")
-BOT_PR_REVIEW_SKIP_LABEL = "skip-review"
 
 
 def render_pull_request_section(
@@ -165,31 +163,17 @@ def evaluate_admission(*, pull_request: dict[str, object]) -> str | None:
     return None
 
 
-def pull_request_author_login(*, pull_request: dict[str, object]) -> str:
-    """The pull request author's login, empty when unreadable."""
-    user = pull_request.get("user")
-    login = user.get("login") if isinstance(user, dict) else None
-    return login if isinstance(login, str) else ""
-
-
 def review_skip_reason(*, pull_request: dict[str, object]) -> str | None:
     """Why this pull request needs no review walk; None means: review it.
 
-    Dependabot pull requests (dependency maintenance, ADR-0013) and
-    gabarit-update pull requests (template syncs, ADR-0018) are
-    mechanical: the bot authored them, the change surface is the
-    lockfile and the pin, and a per-commit reviewer session adds cost
-    without signal. They still land through CI and the merge driver -
+    The shared bot-PR detection (ADR-0005 amendment, owner directive
+    2026-12-11): Dependabot and gabarit-update pull requests are
+    mechanical - the bot authored them, the change surface is the
+    lockfile and the pin - so a per-commit reviewer session adds cost
+    without signal. They still land through CI and the merge driver;
     only the review walk is skipped.
     """
-    author_login = pull_request_author_login(pull_request=pull_request)
-    if DEPENDABOT_AUTHOR_MARKER in author_login.lower():
-        return f"authored by {author_login} (Dependabot dependency maintenance, ADR-0013)"
-    head_container = pull_request.get("head")
-    head_ref = head_container.get("ref") if isinstance(head_container, dict) else None
-    if isinstance(head_ref, str) and head_ref.startswith(GABARIT_UPDATE_BRANCH_PREFIXES):
-        return f"head branch `{head_ref}` is a gabarit template update (ADR-0018)"
-    return None
+    return bot_pull_request_reason(pull_request=pull_request)
 
 
 def load_rework_template(*, template_path: Path | None = None) -> str:

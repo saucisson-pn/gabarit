@@ -72,3 +72,18 @@ proposals) and an audit trail that does not tax every session.
   list" criterion stays with the agent's honesty; one merge
   boundary per day means a red morning can cost a day - the
   revert-first protocol and the daily tag make recovery mechanical.
+
+## Amendment (owner directive of 2026-12-11, chat, issue #198): the bot-PR review-free merge class
+
+Alongside the ADR-0010 pin sync, one more review-free merge class
+exists: bot pull requests - Dependabot dependency maintenance
+(ADR-0013) and gabarit template updates (ADR-0018), detected by author
+login and head-branch prefix in the shared `bot_pull_request_reason`
+helper. Their change surface is mechanical (the lockfile, the pin),
+so a per-commit reviewer walk adds cost without signal: they merge on
+green CI without a review report. Every other codified criterion
+still applies to them - base `daily`, open, not draft, mergeable, all
+check runs green, and a fast-forward of `daily` (ADR-0016). Detection
+is fail-closed: an unreadable author or head branch is never a bot
+PR, so it gets the full review. The merge driver implements the
+class check; the pipeline skips the review walk for it.

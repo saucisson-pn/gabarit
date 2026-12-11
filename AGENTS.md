@@ -40,17 +40,24 @@ If you are unsure which role this session assigns you, stop and ask.
 - `main` is merged by the **human only**. `daily` receives agent work:
   the developer agent merges each reviewed pull request into `daily`
   via the merge driver (`make merge-pr`). There is no other agent merge
-  path. The single auto-merge exception is the platform pin sync
+  path. The auto-merge exceptions are the platform pin sync
   (ADR-0010): a pull request touching only the pin, the lock globs
   and the blob manifest merges without review once the driver has
   verified every changed blob against the platform registry at the
-  pin - the human arbitrated upstream, propagation is mechanical.
+  pin - the human arbitrated upstream, propagation is mechanical -
+  and the bot pull requests (ADR-0005 amendment, owner directive
+  2026-12-11): Dependabot and gabarit template-update pull requests
+  merge on green CI without a review report.
 - One issue at a time, one branch per issue (`feat/<issue>` or
   `fix/<issue>` from `daily`), pull requests under ~500 lines.
 - The open Dependabot pull requests are items like any other
   (ADR-0013): there is no auto-discovery anymore, so a reference on
   the control issue is the human's explicit decision to work one -
-  oldest first is the sensible default.
+  oldest first is the sensible default. Bot pull requests (Dependabot,
+  gabarit template updates) are the review-free merge class of the
+  ADR-0005 amendment (owner directive 2026-12-11): they merge on
+  green CI without a review report - their change surface is
+  mechanical (lockfile, pin).
 - One session context per pull request: after each item, clear the
   session (`/clear` in the Vibe Code CLI, a new session elsewhere);
   the loop's process boundary does it by construction. The residue
@@ -111,7 +118,9 @@ Merging a pull request into `daily` (you do it, via `make merge-pr`)
 requires ALL of:
 
 1. CI green on the PR head,
-2. the review report contains **zero BLOCKING findings**,
+2. the review report contains **zero BLOCKING findings** (bot pull
+   requests - Dependabot, gabarit template updates - are exempt per
+   the ADR-0005 amendment of 2026-12-11: green CI suffices for them),
 3. the change is not on the escalation list - with the one sanctioned
    exception stated where it applies: a new draft ADR numbered from
    0100, drafted inside the pull request with its index entry, is not

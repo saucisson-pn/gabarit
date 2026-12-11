@@ -23,6 +23,15 @@ The reviewer session never merges: it writes the report; this driver
 reads it. ``main`` is never merged here - that stays a human action
 (ADR-0016: the coverage-proven sync runs in ``gabarit/sync_main.py``,
 and only on an explicit human order).
+
+One review-free merge class exists (ADR-0005 amendment, owner
+directive 2026-12-11): bot pull requests - Dependabot dependency
+maintenance (ADR-0013) and gabarit template updates (ADR-0018) - merge
+on green CI without a review report, because their change surface is
+mechanical (lockfile, pin). Every other criterion still applies to
+them: base ``daily``, open, mergeable, all check runs green, and a
+fast-forward of ``daily``. Detection is fail-closed: an unreadable
+author or head branch is never a bot PR.
 """
 
 import json
@@ -35,6 +44,7 @@ from gabarit._shared import (
     EXIT_CODE_CRITERIA_UNMET,
     EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
+    bot_pull_request_reason,
     extract_head_ref,
     extract_head_sha,
     fetch_check_runs,
@@ -344,11 +354,18 @@ def check_runs_allow_merge(*, check_runs: Sequence[dict[str, object]]) -> str | 
 
 def evaluate_merge_criteria(  # noqa: PLR0911 - one return per codified criterion (ADR-0005)
     *,
-    report: dict[str, object],
+    report: dict[str, object] | None,
     pull_request: dict[str, object],
     check_runs: Sequence[dict[str, object]],
 ) -> tuple[bool, str]:
-    """Apply the codified merge criteria (ADR-0005); return (ok, reason)."""
+    """Apply the codified merge criteria (ADR-0005); return (ok, reason).
+
+    ``report`` is None exactly for the review-free bot-PR merge class
+    (ADR-0005 amendment, owner directive 2026-12-11: Dependabot and
+    gabarit-update pull requests merge on green CI without a review
+    report): the finding-count criterion does not apply to them, every
+    other criterion does.
+    """
     base_ref = extract_base_ref(pull_request=pull_request)
     if base_ref != BASE_BRANCH_NAME:
         return False, (
@@ -356,14 +373,15 @@ def evaluate_merge_criteria(  # noqa: PLR0911 - one return per codified criterio
             f", not `{BASE_BRANCH_NAME}` - agent tooling merges into"
             " `daily` only (A1: no agent ever merges `main`)"
         )
-    finding_count = report.get("finding_count")
-    if finding_count is None:
-        return False, "the review report has no finding_count - rerun the review"
-    if finding_count != 0:
-        return False, (
-            f"the review report still has {finding_count} finding(s)"
-            " - iterate until the review is clean (ADR-0026)"
-        )
+    if report is not None:
+        finding_count = report.get("finding_count")
+        if finding_count is None:
+            return False, "the review report has no finding_count - rerun the review"
+        if finding_count != 0:
+            return False, (
+                f"the review report still has {finding_count} finding(s)"
+                " - iterate until the review is clean (ADR-0026)"
+            )
     if pull_request.get("state") != "open":
         return False, "the pull request is not open"
     if pull_request.get("draft") is True:
@@ -427,32 +445,41 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 def run(*, arguments: argparse.Namespace) -> int:
     """Entry point: criteria checked, pull request merged, branch deleted."""
     repository_slug = resolve_repository_slug()
-    report = load_review_report(report_file=arguments.report_file)
     pull_request = fetch_pull_request(
         repository_slug=repository_slug,
         pull_request_number=arguments.pr_number,
     )
     head_sha = extract_head_sha(pull_request=pull_request)
     head_ref = extract_head_ref(pull_request=pull_request)
-    context = load_review_context(context_file=arguments.context_file)
-    check_review_context(
-        context=context,
-        pull_request_number=arguments.pr_number,
-        head_sha=head_sha,
-    )
-    check_report_binding(
-        report=report,
-        pull_request_number=arguments.pr_number,
-        head_sha=head_sha,
-    )
-    posted_comments = fetch_pull_request_comments(
-        repository_slug=repository_slug,
-        pull_request_number=arguments.pr_number,
-    )
-    check_posted_report(
-        comments=posted_comments,
-        head_sha=head_sha,
-    )
+    bot_reason = bot_pull_request_reason(pull_request=pull_request)
+    report: dict[str, object] | None = None
+    if bot_reason is not None:
+        print(
+            f"Bot pull request ({bot_reason}) - the review-free merge class"
+            " of ADR-0005 (amended 2026-12-11): no review report required;"
+            " CI green, mergeable and fast-forward still are."
+        )
+    else:
+        report = load_review_report(report_file=arguments.report_file)
+        context = load_review_context(context_file=arguments.context_file)
+        check_review_context(
+            context=context,
+            pull_request_number=arguments.pr_number,
+            head_sha=head_sha,
+        )
+        check_report_binding(
+            report=report,
+            pull_request_number=arguments.pr_number,
+            head_sha=head_sha,
+        )
+        posted_comments = fetch_pull_request_comments(
+            repository_slug=repository_slug,
+            pull_request_number=arguments.pr_number,
+        )
+        check_posted_report(
+            comments=posted_comments,
+            head_sha=head_sha,
+        )
     check_runs = fetch_check_runs(
         repository_slug=repository_slug,
         head_sha=head_sha,

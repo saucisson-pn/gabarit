@@ -6,7 +6,11 @@ from typing import TYPE_CHECKING
 import pytest
 
 from gabarit import merge
-from gabarit._shared import EXIT_CODE_CRITERIA_UNMET, EXIT_CODE_PROTOCOL_FAILURE
+from gabarit._shared import (
+    EXIT_CODE_CRITERIA_UNMET,
+    EXIT_CODE_PROTOCOL_FAILURE,
+    bot_pull_request_reason,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -437,3 +441,54 @@ def test_push_head_onto_daily_pushes_the_reviewed_sha(
     monkeypatch.setattr(merge, "try_git", fake_try_git)
     merge.push_head_onto_daily(head_sha="abc123")
     assert pushed == [["push", "origin", "abc123:refs/heads/daily"]]
+
+
+def test_criteria_accept_a_bot_pull_request_without_a_report() -> None:
+    """ADR-0005 amendment: a bot PR needs no review report, only the other criteria."""
+    accepted, reason = merge.evaluate_merge_criteria(
+        report=None,
+        pull_request=_clean_pull_request(),
+        check_runs=_green_check_runs(),
+    )
+    assert accepted
+    assert "criteria satisfied" in reason
+
+
+def test_criteria_still_refuse_a_bot_pull_request_on_a_foreign_base() -> None:
+    """The bot exception never waives the base-branch criterion (A1)."""
+    pull_request = _clean_pull_request()
+    pull_request["base"] = {"ref": "main"}
+    accepted, reason = merge.evaluate_merge_criteria(
+        report=None,
+        pull_request=pull_request,
+        check_runs=_green_check_runs(),
+    )
+    assert not accepted
+    assert "targets `main`" in reason
+
+
+def test_criteria_still_refuse_a_bot_pull_request_on_red_ci() -> None:
+    """The bot exception never waives the green-CI criterion."""
+    accepted, reason = merge.evaluate_merge_criteria(
+        report=None,
+        pull_request=_clean_pull_request(),
+        check_runs=[{"name": "quality gate", "status": "completed", "conclusion": "failure"}],
+    )
+    assert not accepted
+    assert "did not succeed" in reason
+
+
+def test_bot_detection_names_dependabot_and_gabarit_prs() -> None:
+    """The shared helper detects both bot classes, fail-closed otherwise."""
+    dependabot_pr = _clean_pull_request()
+    dependabot_pr["user"] = {"login": "dependabot[bot]"}
+    dependabot_pr["head"] = {"ref": "dependabot/uv/daily/non-major-77a443fdd2"}
+    assert "dependabot" in (bot_pull_request_reason(pull_request=dependabot_pr) or "").lower()
+    gabarit_pr = _clean_pull_request()
+    gabarit_pr["head"] = {"ref": "gabarit-sync/2026-12-11"}
+    assert "gabarit" in (bot_pull_request_reason(pull_request=gabarit_pr) or "").lower()
+    human_pr = _clean_pull_request()
+    human_pr["user"] = {"login": "alban"}
+    human_pr["head"] = {"ref": "feat/198-demo"}
+    assert bot_pull_request_reason(pull_request=human_pr) is None
+    assert bot_pull_request_reason(pull_request={}) is None

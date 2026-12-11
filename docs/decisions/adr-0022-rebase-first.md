@@ -61,6 +61,20 @@ instruction, and an instruction cannot enforce.
   #144) already carries the instruction; the protocol edit follows
   the human's acceptance of this record.
 
+## Amendment (owner directive of 2026-12-11, chat, issue #198)
+
+The owner directed the rebase-first behavior to be unconditional and
+active, superseding option 4 ("refuse unconditionally: rejected"):
+the review driver now starts every walk with a fetch of the remote
+base ref and a rebase of the branch under review onto its tip
+(`rebase_onto_base` in `gabarit/review.py`), before any precondition
+check. The rebase is a no-op when the branch is current; when it
+rewrites commits the local HEAD moves and the existing
+head-matches-pushed precondition refuses the review (exit 3), so the
+rebased branch is pushed and CI re-run before any reviewer session
+is paid. The `GABARIT_REBASE_FIRST` refusal guard stays for
+consumers that still want the flag-gated check.
+
 ## Consequences
 
 - A stale base stops costing a whole review walk: one fetch and two

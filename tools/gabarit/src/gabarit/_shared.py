@@ -213,6 +213,35 @@ def extract_head_ref(*, pull_request: dict[str, object]) -> str:
     return head_container.get("ref", "") if isinstance(head_container, dict) else ""
 
 
+DEPENDABOT_AUTHOR_MARKER = "dependabot"
+GABARIT_UPDATE_BRANCH_PREFIXES = ("gabarit/", "gabarit-sync/", "sync/gabarit/")
+
+
+def extract_author_login(*, pull_request: dict[str, object]) -> str:
+    """Return the pull request author's login, empty when unreadable."""
+    user = pull_request.get("user")
+    login = user.get("login") if isinstance(user, dict) else None
+    return login if isinstance(login, str) else ""
+
+
+def bot_pull_request_reason(*, pull_request: dict[str, object]) -> str | None:
+    """Why this pull request is a mechanical bot PR; None means: review it.
+
+    The review-free merge class (ADR-0005 amendment, owner directive
+    2026-12-11): Dependabot pull requests (dependency maintenance,
+    ADR-0013) and gabarit template-update pull requests (ADR-0018).
+    Detection is fail-closed: an unreadable author or head ref is
+    never a bot PR, so it gets the full review.
+    """
+    author_login = extract_author_login(pull_request=pull_request)
+    if DEPENDABOT_AUTHOR_MARKER in author_login.lower():
+        return f"authored by {author_login} (Dependabot dependency maintenance, ADR-0013)"
+    head_ref = extract_head_ref(pull_request=pull_request)
+    if head_ref.startswith(GABARIT_UPDATE_BRANCH_PREFIXES):
+        return f"head branch `{head_ref}` is a gabarit template update (ADR-0018)"
+    return None
+
+
 @dataclass(frozen=True)
 class ModelProfile:
     """One routing profile: a model alias and a thinking level (ADR-0014)."""
