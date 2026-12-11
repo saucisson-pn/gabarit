@@ -67,6 +67,9 @@ DAILY_BRANCH_NAME = "daily"
 NEEDS_HUMAN_LABEL_NAME = "needs-human"
 REVIEW_PRECONDITIONS_UNMET = 3  # the review driver's own code, re-stated for the cycle logic
 SHORT_SHA_DISPLAY_LENGTH = 12  # display width of a SHA in messages
+DEPENDABOT_AUTHOR_MARKER = "dependabot"
+GABARIT_UPDATE_BRANCH_PREFIXES = ("gabarit/", "gabarit-sync/", "sync/gabarit/")
+BOT_PR_REVIEW_SKIP_LABEL = "skip-review"
 
 
 def render_pull_request_section(
@@ -159,6 +162,33 @@ def evaluate_admission(*, pull_request: dict[str, object]) -> str | None:
         )
     if not head_lives_in_this_repository(pull_request=pull_request):
         return "the head branch does not live in this repository - a fork is never worked"
+    return None
+
+
+def pull_request_author_login(*, pull_request: dict[str, object]) -> str:
+    """The pull request author's login, empty when unreadable."""
+    user = pull_request.get("user")
+    login = user.get("login") if isinstance(user, dict) else None
+    return login if isinstance(login, str) else ""
+
+
+def review_skip_reason(*, pull_request: dict[str, object]) -> str | None:
+    """Why this pull request needs no review walk; None means: review it.
+
+    Dependabot pull requests (dependency maintenance, ADR-0013) and
+    gabarit-update pull requests (template syncs, ADR-0018) are
+    mechanical: the bot authored them, the change surface is the
+    lockfile and the pin, and a per-commit reviewer session adds cost
+    without signal. They still land through CI and the merge driver -
+    only the review walk is skipped.
+    """
+    author_login = pull_request_author_login(pull_request=pull_request)
+    if DEPENDABOT_AUTHOR_MARKER in author_login.lower():
+        return f"authored by {author_login} (Dependabot dependency maintenance, ADR-0013)"
+    head_container = pull_request.get("head")
+    head_ref = head_container.get("ref") if isinstance(head_container, dict) else None
+    if isinstance(head_ref, str) and head_ref.startswith(GABARIT_UPDATE_BRANCH_PREFIXES):
+        return f"head branch `{head_ref}` is a gabarit template update (ADR-0018)"
     return None
 
 
@@ -446,38 +476,38 @@ def _wait_for_head_checks(
     return None
 
 
-def process_pull_request(
+def _skip_review_and_merge(
+    *,
+    pr_number: int,
+    skip_reason: str,
+    journal: SessionJournal,
+    stage: Callable[[str], None],
+) -> PipelineOutcome:
+    """A bot pull request (Dependabot, gabarit update): CI then merge, no walk.
+
+    The review walk is skipped for mechanical pull requests - the bot
+    authored them, the change surface is the lockfile and the pin -
+    but the pull request still lands through the same merge driver,
+    after its CI concludes green.
+    """
+    journal.log(text=f"pull request {pr_number}: review skipped: {skip_reason}")
+    stage(f"review skipped ({skip_reason})")
+    outcome = _wait_for_head_checks(pr_number=pr_number, stage=stage)
+    if outcome is not None:
+        return outcome
+    return _merge_after_clean_walk(pr_number=pr_number, journal=journal, stage=stage)
+
+
+def _review_rework_cycle(
     *,
     pr_number: int,
     pull_request: dict[str, object],
     journal: SessionJournal,
     heartbeat_seconds: int,
-    template_path: Path | None = None,
-    on_stage: Callable[[str], None] | None = None,
+    template_path: Path | None,
+    stage: Callable[[str], None],
 ) -> PipelineOutcome:
-    """Run one pull request through the review-rework-merge cycle.
-
-    The cycle is unbounded: the walk re-runs until it is clean or a
-    failure parks the pull request, never on a count (owner directive
-    of 2026-12-09, issue #185). Every end state is a verdict, never
-    an exception: a parked pull request with its reason on the record
-    is the honest state (ADR-0025). ``on_stage`` is the caller's
-    progress mirror - the loop posts each stage transition on its
-    control issue; None means no mirror.
-    """
-
-    def stage(stage_text: str) -> None:
-        """Report one stage transition when a mirror is attached."""
-        if on_stage is not None:
-            on_stage(stage_text)
-
-    refusal_reason = evaluate_admission(pull_request=pull_request)
-    if refusal_reason is not None:
-        journal.log(text=f"pull request {pr_number}: parked: {refusal_reason}")
-        return park(
-            exit_code=EXIT_CODE_CRITERIA_UNMET,
-            verdict_lines=[f"Admission refused: {refusal_reason}."],
-        )
+    """The unbounded review-rework loop; parks on failure, never on a count."""
     cycle_index = 0
     while True:
         stage(f"review walk {cycle_index + 1}")
@@ -513,6 +543,56 @@ def process_pull_request(
                 " needs-human; a blocker is reported, never routed around.",
             ],
         )
+
+
+def process_pull_request(
+    *,
+    pr_number: int,
+    pull_request: dict[str, object],
+    journal: SessionJournal,
+    heartbeat_seconds: int,
+    template_path: Path | None = None,
+    on_stage: Callable[[str], None] | None = None,
+) -> PipelineOutcome:
+    """Run one pull request through the review-rework-merge cycle.
+
+    The cycle is unbounded: the walk re-runs until it is clean or a
+    failure parks the pull request, never on a count (owner directive
+    of 2026-12-09, issue #185). Every end state is a verdict, never
+    an exception: a parked pull request with its reason on the record
+    is the honest state (ADR-0025). ``on_stage`` is the caller's
+    progress mirror - the loop posts each stage transition on its
+    control issue; None means no mirror.
+    """
+
+    def stage(stage_text: str) -> None:
+        """Report one stage transition when a mirror is attached."""
+        if on_stage is not None:
+            on_stage(stage_text)
+
+    refusal_reason = evaluate_admission(pull_request=pull_request)
+    if refusal_reason is not None:
+        journal.log(text=f"pull request {pr_number}: parked: {refusal_reason}")
+        return park(
+            exit_code=EXIT_CODE_CRITERIA_UNMET,
+            verdict_lines=[f"Admission refused: {refusal_reason}."],
+        )
+    skip_reason = review_skip_reason(pull_request=pull_request)
+    if skip_reason is not None:
+        return _skip_review_and_merge(
+            pr_number=pr_number,
+            skip_reason=skip_reason,
+            journal=journal,
+            stage=stage,
+        )
+    return _review_rework_cycle(
+        pr_number=pr_number,
+        pull_request=pull_request,
+        journal=journal,
+        heartbeat_seconds=heartbeat_seconds,
+        template_path=template_path,
+        stage=stage,
+    )
 
 
 def render_verdict_comment(*, pr_number: int, outcome: PipelineOutcome) -> str:

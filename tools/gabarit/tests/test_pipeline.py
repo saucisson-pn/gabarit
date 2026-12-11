@@ -534,3 +534,83 @@ def test_the_pipeline_allows_a_push_with_no_store(tmp_path: Path) -> None:
         )
         is None
     )
+
+
+def test_review_skip_reason_is_none_for_a_human_pull_request() -> None:
+    """A human-authored feature pull request gets the full review walk."""
+    assert pipeline.review_skip_reason(pull_request=_admitted_pull_request()) is None
+
+
+def test_review_skip_reason_names_dependabot_prs() -> None:
+    """A dependabot-authored pull request skips the review walk."""
+    pull_request = _admitted_pull_request()
+    pull_request["user"] = {"login": "dependabot[bot]"}
+    pull_request["head"] = {
+        "ref": "dependabot/uv/daily/non-major-77a443fdd2",
+        "repo": {"full_name": "saucisson-pn/gabarit"},
+    }
+    reason = pipeline.review_skip_reason(pull_request=pull_request)
+    assert reason is not None
+    assert "dependabot" in reason.lower()
+
+
+def test_review_skip_reason_names_gabarit_update_prs() -> None:
+    """A gabarit template-sync branch skips the review walk."""
+    pull_request = _admitted_pull_request()
+    pull_request["head"] = {
+        "ref": "gabarit-sync/2026-12-10",
+        "repo": {"full_name": "saucisson-pn/gabarit"},
+    }
+    reason = pipeline.review_skip_reason(pull_request=pull_request)
+    assert reason is not None
+    assert "gabarit" in reason.lower()
+
+
+def test_a_dependabot_pr_merges_without_a_review_walk(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A bot pull request waits for CI then lands - no reviewer session is paid."""
+
+    def unreachable_review(*, arguments: object) -> int:
+        raise AssertionError("a dependabot pull request never pays a review walk")
+
+    monkeypatch.setattr(review, "run_review", unreachable_review)
+    monkeypatch.setattr(pipeline, "wait_for_checks", lambda *, pr_number: EXIT_CODE_SUCCESS)
+    monkeypatch.setattr(pipeline, "run_merge_driver", lambda *, pr_number: EXIT_CODE_SUCCESS)
+    stages: list[str] = []
+    pull_request = _admitted_pull_request()
+    pull_request["user"] = {"login": "dependabot[bot]"}
+    outcome = pipeline.process_pull_request(
+        pr_number=90,
+        pull_request=pull_request,
+        journal=_journal(tmp_path),
+        heartbeat_seconds=0,
+        on_stage=stages.append,
+    )
+    assert outcome.merged
+    assert any("review skipped" in stage for stage in stages)
+
+
+def test_a_gabarit_update_pr_merges_without_a_review_walk(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A gabarit template-sync pull request also skips the review walk."""
+
+    def unreachable_review(*, arguments: object) -> int:
+        raise AssertionError("a gabarit update never pays a review walk")
+
+    monkeypatch.setattr(review, "run_review", unreachable_review)
+    monkeypatch.setattr(pipeline, "wait_for_checks", lambda *, pr_number: EXIT_CODE_SUCCESS)
+    monkeypatch.setattr(pipeline, "run_merge_driver", lambda *, pr_number: EXIT_CODE_SUCCESS)
+    pull_request = _admitted_pull_request()
+    pull_request["head"] = {
+        "ref": "gabarit/sync-2026-12-10",
+        "repo": {"full_name": "saucisson-pn/gabarit"},
+    }
+    outcome = pipeline.process_pull_request(
+        pr_number=90,
+        pull_request=pull_request,
+        journal=_journal(tmp_path),
+        heartbeat_seconds=0,
+    )
+    assert outcome.merged

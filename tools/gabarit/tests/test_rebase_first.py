@@ -80,7 +80,11 @@ def test_the_guard_refuses_the_review_before_any_session(
     }
     monkeypatch.setattr(review, "resolve_repository_slug", lambda: "saucisson-pn/gabarit")
     monkeypatch.setattr(review, "fetch_pull_request", lambda **kwargs: pull_request)
-    monkeypatch.setattr(review, "run_git", _QueueGit(outputs=["abc123", "", "", "1111\n2222\n"]))
+    monkeypatch.setattr(
+        review,
+        "run_git",
+        _QueueGit(outputs=["", "", "abc123", "", "", "1111\n2222\n"]),
+    )
     monkeypatch.setattr(
         review,
         "fetch_check_runs",
@@ -96,3 +100,37 @@ def test_the_guard_refuses_the_review_before_any_session(
     assert exit_code == 3
     captured = capsys.readouterr()
     assert "Review refused: the branch is based on aaaaaaaaaaaa" in captured.err
+
+
+def test_the_review_flow_fetches_and_rebases_before_any_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The review driver's first act is fetch origin/daily + rebase onto it."""
+    calls: list[list[str]] = []
+
+    def fake_git(*, arguments: Sequence[str]) -> str:
+        calls.append(list(arguments))
+        if arguments == ["rev-parse", "HEAD"]:
+            return "abc123"
+        if arguments == ["status", "--porcelain"]:
+            return ""
+        return ""
+
+    pull_request: dict[str, object] = {
+        "head": {"sha": "abc123"},
+        "base": {"ref": "daily"},
+        "title": "one change",
+        "body": "",
+    }
+    monkeypatch.setattr(review, "resolve_repository_slug", lambda: "saucisson-pn/gabarit")
+    monkeypatch.setattr(review, "fetch_pull_request", lambda **kwargs: pull_request)
+    monkeypatch.setattr(review, "run_git", fake_git)
+    monkeypatch.setattr(
+        review,
+        "fetch_check_runs",
+        lambda **kwargs: [{"name": "gate", "status": "completed", "conclusion": "success"}],
+    )
+    monkeypatch.setattr(review, "list_commit_shas", lambda *, base_ref: [])
+    review.run_review(arguments=argparse.Namespace(pr_number=7))
+    assert calls[0] == ["fetch", "--quiet", "origin", "daily"]
+    assert calls[1] == ["rebase", "origin/daily"]

@@ -2237,6 +2237,21 @@ def verdict_exit_code(
     return EXIT_CODE_SUCCESS
 
 
+def rebase_onto_base(*, base_ref: str) -> None:
+    """Fetch the base ref and rebase the current branch onto its tip.
+
+    The review flow starts here: a branch left on a stale base wastes
+    the whole walk (ADR-0022). The fetch is always fresh - a stale
+    remote-tracking ref would hide the very staleness this fixes -
+    and the rebase is a no-op when the branch is already current.
+    When the rebase rewrites commits, the local HEAD changes and the
+    head-matches-pushed precondition below refuses the review (exit
+    3): push the rebased branch, wait for CI, re-run.
+    """
+    run_git(arguments=["fetch", "--quiet", "origin", base_ref])
+    run_git(arguments=["rebase", f"origin/{base_ref}"])
+
+
 def run_review(*, arguments: argparse.Namespace) -> int:
     """Entry point: pull request number in, aggregated verdict out."""
     repository_slug = resolve_repository_slug()
@@ -2249,6 +2264,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     base_ref = (
         base_ref_container.get("ref", "daily") if isinstance(base_ref_container, dict) else "daily"
     )
+    rebase_onto_base(base_ref=base_ref)
     refusal_reason = review_preconditions_refusal(
         head_sha=head_sha,
         local_head=run_git(arguments=["rev-parse", "HEAD"]).strip(),
