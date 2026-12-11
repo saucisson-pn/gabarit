@@ -50,6 +50,11 @@ If you are unsure which role this session assigns you, stop and ask.
   merge on green CI without a review report.
 - One issue at a time, one branch per issue (`feat/<issue>` or
   `fix/<issue>` from `daily`), pull requests under ~500 lines.
+  Commits are the review grain: one reviewer session per commit, so a
+  big squashed commit is split into several meaningful smaller ones
+  before review - never excused as one oversized commit. Test files
+  (`tests/` trees) do not count toward the line budgets: the reviewer
+  never sees them (R8).
 - The open Dependabot pull requests are items like any other
   (ADR-0013): there is no auto-discovery anymore, so a reference on
   the control issue is the human's explicit decision to work one -

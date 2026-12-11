@@ -129,6 +129,7 @@ from gabarit._shared import (
     EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
     REPOSITORY_ROOT,
+    TEST_PATH_EXCLUDE,
     ModelProfile,
     extract_head_sha,
     fetch_check_runs,
@@ -506,9 +507,6 @@ def commit_subject(*, commit_sha: str) -> str:
 def commit_message(*, commit_sha: str) -> str:
     """Return the commit's full message: the claim the reviewer judges."""
     return run_git(arguments=["show", "-s", "--format=%B", commit_sha]).strip()
-
-
-TEST_PATH_EXCLUDE = ":(exclude)**/tests/**"
 
 
 def commit_diff(*, commit_sha: str) -> str:

@@ -7,7 +7,11 @@ from typing import TYPE_CHECKING
 import pytest
 
 from gabarit import probe
-from gabarit._shared import EXIT_CODE_CRITERIA_UNMET, EXIT_CODE_SUCCESS
+from gabarit._shared import (
+    EXIT_CODE_CRITERIA_UNMET,
+    EXIT_CODE_SUCCESS,
+    TEST_PATH_EXCLUDE,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -65,6 +69,21 @@ def test_commit_changed_lines_sums_numstat_and_skips_binary(
     assert probe.commit_changed_lines(commit="aaa") == 1083
 
 
+def test_commit_changed_lines_excludes_test_trees(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count carries the tests pathspec: the reviewer never sees tests (R8)."""
+    captured: list[list[str]] = []
+
+    def fake_run_git(*, arguments: list[str]) -> str:
+        captured.append(arguments)
+        return "10\t2\tgabarit/day.py\n"
+
+    monkeypatch.setattr(probe, "run_git", fake_run_git)
+    assert probe.commit_changed_lines(commit="aaa") == 12
+    assert TEST_PATH_EXCLUDE in captured[0]
+
+
 def test_declares_size_exception_reads_the_trailer(monkeypatch: pytest.MonkeyPatch) -> None:
     """A trailer with a reason declares the exception; prose does not."""
     messages = {
@@ -109,7 +128,7 @@ def test_check_commit_size_refuses_an_undeclared_oversized_commit(
     with pytest.raises(SystemExit) as exit_information:
         probe.check_commit_size(commit="aaa")
     assert exit_information.value.code == EXIT_CODE_CRITERIA_UNMET
-    assert "re-split the history" in capsys.readouterr().err
+    assert "re-carved into several meaningful smaller commits" in capsys.readouterr().err
 
 
 def test_probe_single_commit_passes_when_every_front_is_green(

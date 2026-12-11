@@ -402,6 +402,11 @@ ports-and-adapters ceremony.
   invalidates the reviewed head (issue #41) - and a commit that
   genuinely cannot split declares a `Size-Exception: <reason>` trailer
   in its message, which the reviewer judges like any other claim.
+  The exception covers one genuinely indivisible idea only: a big
+  SQUASHED commit - a diary of several ideas squashed into one - is
+  never excused, it is split into several meaningful smaller commits
+  before any review runs, because one reviewer session over a huge
+  squashed diff is exactly the failure the budget exists to prevent.
   Test files (`tests/` trees) do not count toward either budget: the
   review covers code and documents only, never tests, so anchor tests
   never inflate the size of the commit that carries them, and the

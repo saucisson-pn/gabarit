@@ -271,9 +271,15 @@ pruning pass, it is never graded down (ADR-0026).
       pull request body via `gh pr edit <N> --body-file ...` (the
       only body-update path).
 - [ ] Every commit under ~500 changed lines, or its message declares
-      a `Size-Exception: <reason>` trailer the evidence supports.
+      a `Size-Exception: <reason>` trailer the evidence supports -
+      and the exception covers one genuinely indivisible idea only:
+      a big squashed commit is a finding, not an exception. It must be
+      split into several meaningful smaller commits before the review
+      runs, because one reviewer session over a huge squashed diff is
+      not a tractable review.
       Test files (`tests/` trees) do not count toward the budget:
-      the review covers code and documents only, never tests.
+      the review covers code and documents only, never tests, so the
+      count covers exactly the diff the reviewer session reads.
 - [ ] Errors: typed domain errors, causes preserved, nothing swallowed.
 - [ ] Conventional Commit message matching the actual change.
 - [ ] Review-Fix commits (single `Review-Fix:` trailer, last commit of
