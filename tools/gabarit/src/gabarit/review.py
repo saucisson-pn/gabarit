@@ -354,22 +354,29 @@ def review_preconditions_refusal(
     The rebase-first guard (``GABARIT_REBASE_FIRST``, draft ADR-0022) is
     one of these preconditions: a stale base is refused before any
     reviewer session is paid.
+
+    CI in flight is NOT a refusal: the review walk runs in parallel with
+    running checks (queued/pending/in_progress are accepted), because the
+    hard gate is the merge driver - ``merge-pr`` still requires every
+    check run completed with conclusion ``success`` AND a clean review
+    report. Only a check run that completed without success refuses the
+    review here.
     """
     if head_sha != local_head:
         return (
             f"the pull request head {head_sha} is not the local HEAD"
-            f" {local_head} - push, wait for CI, then re-run `make review`"
+            f" {local_head} - push, then re-run `make review`"
         )
     if pending_changes:
-        return (
-            "uncommitted changes are present - commit, push, wait for CI, then re-run `make review`"
-        )
+        return "uncommitted changes are present - commit, push, then re-run `make review`"
     if not check_runs:
         return "no CI check runs on the head yet - wait for CI, then re-run `make review`"
     for check_run in check_runs:
         name = str(check_run.get("name", "unnamed check"))
         if check_run.get("status") != "completed":
-            return f"CI check {name} is still running - wait for CI, then re-run `make review`"
+            # CI still running: the review proceeds in parallel; the merge
+            # gate (merge.py check_runs_allow_merge) still demands green.
+            continue
         if check_run.get("conclusion") != "success":
             return f"CI check {name} did not succeed - fix CI first, then re-run `make review`"
     return rebase_first_refusal(base_ref=base_ref)

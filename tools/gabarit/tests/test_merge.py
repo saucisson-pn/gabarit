@@ -167,6 +167,31 @@ def test_criteria_refuse_absent_check_runs() -> None:
     assert "no CI check runs" in reason
 
 
+@pytest.mark.parametrize("ci_green", [True, False])
+@pytest.mark.parametrize("review_clean", [True, False])
+def test_criteria_merge_gate_is_the_conjunction_of_ci_and_review(
+    *, ci_green: bool, review_clean: bool
+) -> None:
+    """The hard gate: BOTH green CI AND a clean review are required.
+
+    All four combinations pinned: only (green CI, clean review) merges;
+    red CI with a clean review refuses, green CI with standing findings
+    refuses, and both red refuses.
+    """
+    check_runs: list[dict[str, object]] = (
+        _green_check_runs()
+        if ci_green
+        else [{"name": "quality gate", "status": "completed", "conclusion": "failure"}]
+    )
+    report: dict[str, object] = _clean_report() if review_clean else {"finding_count": 1}
+    accepted, _reason = merge.evaluate_merge_criteria(
+        report=report,
+        pull_request=_clean_pull_request(),
+        check_runs=check_runs,
+    )
+    assert accepted is (ci_green and review_clean)
+
+
 def test_review_context_accepts_this_pull_request_and_head() -> None:
     """The context matches the pull request and the current head."""
     merge.check_review_context(
