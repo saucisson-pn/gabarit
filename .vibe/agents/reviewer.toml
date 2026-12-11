@@ -10,7 +10,10 @@
 agent_type = "agent"
 display_name = "Reviewer"
 description = "Read-only reviewer: seeks counterexamples, never edits code, never merges."
-active_model = "large"
+# An alias of .vibe/config.toml (ADR-0014), never a provider model ID.
+# large-medium = the review profile "balanced" of .vibe/routing.toml, the
+# same model the scripted reviewer of `make review` runs on.
+active_model = "large-medium"
 disabled_tools = ["edit", "write_file"]
 
 [tools.bash]
