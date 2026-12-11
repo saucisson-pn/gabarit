@@ -36,10 +36,17 @@ references.
 - Version updates run weekly, grouped into one non-major batch per
   ecosystem (uv, github-actions), and target `daily` - dependency
   pull requests follow the branch model like any other pull request.
-- Major updates stay ungrouped: individual pull requests, handled
-  per the escalation list.
-- Agents never bump dependencies themselves - the bot owns that
-  job (ADR-0001, unchanged).
+- Major updates stay ungrouped: individual pull requests.
+- Amendment (owner directive of 2026-12-11, chat, issue #202):
+  agents MAY upgrade an existing dependency's version themselves -
+  patch, minor or major - to stay up-to-date; the bot still owns the
+  scheduled maintenance batches. Every agent-driven upgrade is gated
+  by the mechanical checks CI runs on every pull request: the license
+  gate over the locked graph (`gabarit license-gate` against
+  `license-allowlist.txt`), the vulnerability audit
+  (`pip-audit --strict` on the exported locked graph), the committed
+  `uv.lock`, and green CI. A NEW dependency is unchanged: it
+  escalates (N2 argued evidence, or the versioned allowlist).
 - This supersedes the maintenance clause of ADR-0001. Both stale
   clauses - maintenance, and the release clause ended by ADR-0009
   - are de-staled in ADR-0001 itself: the template may edit its
@@ -54,7 +61,9 @@ references.
   here once:
   no per-update-type automerge (patches no longer merge themselves
   on green CI - every Dependabot pull request goes through the
-  normal path, CI green then the merge driver); no `needs-human`
+  merge driver on green CI; per the ADR-0005 amendment of
+  2026-12-11 it skips the review walk as a bot pull request);
+  no `needs-human`
   label on majors (Dependabot labels are per-configuration, not
   per-update-type - a major pull request is recognizable by its
   shape: one dependency, a major version jump); Dependabot security

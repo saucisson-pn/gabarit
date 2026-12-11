@@ -255,7 +255,10 @@ pruning pass, it is never graded down (ADR-0026).
 - [ ] No new dependency without an approved escalation, where the
       versioned allowlist of `docs/engineering-rules.md` (N2) counts
       as approval; until the allowlist file exists, everything
-      escalates.
+      escalates. Upgrading an existing dependency (patch, minor or
+      major) needs no escalation (owner directive 2026-12-11,
+      issue #202) but must pass the license gate and
+      `pip-audit --strict` on the locked graph in CI.
 - [ ] The worklog entry (`docs/worklog/<date>-pr-<N>.md`) is present
       in the pull request's file list - any commit on the branch
       carries it - and its title is coherent with the change; for a

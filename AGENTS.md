@@ -176,8 +176,13 @@ Never decide alone, at any severity - comment the structured request
 and label `needs-human` first:
 
 - anything security-relevant; any secret;
-- new dependencies and major version bumps, except a dependency on
-  the versioned allowlist of `docs/engineering-rules.md` (N2);
+- a NEW dependency, except one on the versioned allowlist of
+  `docs/engineering-rules.md` (N2). Upgrading an EXISTING dependency
+  is normal agent work at any bump size - patch, minor or major
+  (owner directive 2026-12-11, issue #202) - gated by the mechanical
+  checks CI runs on every pull request: the license gate over the
+  locked graph, `pip-audit --strict` on the exported graph, the
+  committed `uv.lock`, green CI;
 - architecture changes, schema or data migrations;
 - any shared-platform domain while its registry decision is pending
   (ADR-0010): only an adapter boundary behind an existing interface

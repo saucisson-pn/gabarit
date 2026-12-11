@@ -456,7 +456,12 @@ These changes are **never** decided by agents, at any severity - they
 are `needs-human` escalations at minimum, before any code is written:
 
 - anything security-relevant (auth, secrets handling, permissions),
-- a new dependency, or a major version bump of an existing one,
+- a new dependency (N2 argued evidence / the versioned allowlist).
+  Upgrading an existing dependency - patch, minor or major - is
+  normal agent work (owner directive 2026-12-11, issue #202),
+  gated by the checks CI runs on every pull request: the license
+  gate over the locked graph, `pip-audit --strict`, the committed
+  `uv.lock`, green CI,
 - an architecture change (layer boundaries, new layers, ports reshuffle),
 - a schema or data migration,
 - any constitutional file: `AGENTS.md`, `docs/protocol.md`,
