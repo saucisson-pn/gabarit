@@ -494,9 +494,7 @@ def parse_report(*, answer_text: str) -> list[ReviewFinding]:
     try:
         report_container: object = json.loads(answer_text)
     except json.JSONDecodeError as json_error:
-        raise non_json_answer_error(
-            f"the answer is not valid JSON: {json_error}"
-        ) from json_error
+        raise non_json_answer_error(f"the answer is not valid JSON: {json_error}") from json_error
     if not isinstance(report_container, dict):
         raise ReviewProtocolError("the report is not an object")
     findings_container: object = report_container.get("findings")
@@ -530,9 +528,7 @@ def parse_composition_report(*, answer_text: str) -> tuple[list[ReviewFinding], 
     try:
         report_container: object = json.loads(answer_text)
     except json.JSONDecodeError as json_error:
-        raise non_json_answer_error(
-            f"the answer is not valid JSON: {json_error}"
-        ) from json_error
+        raise non_json_answer_error(f"the answer is not valid JSON: {json_error}") from json_error
     if not isinstance(report_container, dict):
         raise ReviewProtocolError("the report is not an object")
     findings_container: object = report_container.get("findings")

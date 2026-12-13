@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from gabarit import review, session
+from gabarit import probe, review, session
 from gabarit._shared import EXIT_CODE_CRITERIA_UNMET, EXIT_CODE_SUCCESS, ModelProfile
 
 if TYPE_CHECKING:
@@ -809,7 +809,7 @@ def _patch_birth_edges(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[
         }.get(tuple(arguments), ""),
     )
     monkeypatch.setattr(review, "commit_subject", lambda *, commit_sha: "feat: one idea")
-    monkeypatch.setattr(review.probe, "commit_changed_lines", lambda *, commit: 0)
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 0)
     monkeypatch.setattr(
         review,
         "commit_message",
@@ -1087,7 +1087,7 @@ def test_commit_size_refusal_allows_a_commit_within_the_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A commit inside R8's budget neither warns nor refuses."""
-    monkeypatch.setattr(review.probe, "commit_changed_lines", lambda *, commit: 500)
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 500)
     monkeypatch.setattr(review, "commit_subject", lambda *, commit_sha: "one idea")
     assert review.commit_size_refusal(commit_shas=["a" * 40]) is None
 
@@ -1096,7 +1096,7 @@ def test_commit_size_refusal_warns_over_the_budget(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Over R8's budget the walk proceeds, the warning on the record."""
-    monkeypatch.setattr(review.probe, "commit_changed_lines", lambda *, commit: 700)
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 700)
     monkeypatch.setattr(review, "commit_subject", lambda *, commit_sha: "one idea")
     assert review.commit_size_refusal(commit_shas=["a" * 40]) is None
     assert "Size-Exception" in capsys.readouterr().out
@@ -1106,7 +1106,7 @@ def test_commit_size_refusal_refuses_over_twice_the_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Over twice R8's budget the review is refused before any session."""
-    monkeypatch.setattr(review.probe, "commit_changed_lines", lambda *, commit: 1001)
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 1001)
     monkeypatch.setattr(review, "commit_subject", lambda *, commit_sha: "one idea")
     reason = review.commit_size_refusal(commit_shas=["a" * 40])
     assert reason is not None

@@ -2339,22 +2339,20 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         ),
         base_ref=base_ref,
     )
-    if refusal_reason is not None:
-        print(f"Review refused: {refusal_reason}.", file=sys.stderr)
-        return EXIT_CODE_PRECONDITIONS_UNMET
-    commit_shas = list_commit_shas(base_ref=base_ref)
-    if not commit_shas:
+    commit_shas = list_commit_shas(base_ref=base_ref) if refusal_reason is None else []
+    if not commit_shas and refusal_reason is None:
         print(
             "Review refused: the branch has no commits over its base - the"
             " pull request is empty (rebase it, or close it).",
             file=sys.stderr,
         )
         return EXIT_CODE_CRITERIA_UNMET
-    walk_base_sha = run_git(arguments=["rev-parse", f"origin/{base_ref}"]).strip()
-    size_refusal = commit_size_refusal(commit_shas=commit_shas)
-    if size_refusal is not None:
-        print(f"Review refused: {size_refusal}.", file=sys.stderr)
+    size_refusal = commit_size_refusal(commit_shas=commit_shas) if commit_shas else None
+    refusal = refusal_reason if refusal_reason is not None else size_refusal
+    if refusal is not None:
+        print(f"Review refused: {refusal}.", file=sys.stderr)
         return EXIT_CODE_PRECONDITIONS_UNMET
+    walk_base_sha = run_git(arguments=["rev-parse", f"origin/{base_ref}"]).strip()
     goal_text = load_pr_goal(pull_request=pull_request)
     write_pr_goal(goal_text=goal_text, review_directory=REVIEW_DIRECTORY)
     reviewer_model, profile_note = resolve_reviewer_model(

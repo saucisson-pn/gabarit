@@ -448,7 +448,7 @@ def test_run_headless_session_keeps_the_answer_for_the_audit(
         return subprocess.CompletedProcess(
             args=[],
             returncode=0,
-            stdout='[{"role": "assistant", "content": "{\"findings\": []}"}]',
+            stdout='[{"role": "assistant", "content": "{\\"findings\\": []}"}]',
             stderr="",
         )
 
