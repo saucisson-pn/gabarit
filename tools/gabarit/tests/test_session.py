@@ -7,6 +7,7 @@ import pytest
 
 from gabarit import session
 from gabarit.session import (
+    NonJsonAnswerError,
     ReviewFinding,
     ReviewProtocolError,
     Supersession,
@@ -397,3 +398,145 @@ def test_run_headless_session_keeps_its_scratch_inside_the_workdir(
     assert bundle_copy_path.read_text(encoding="utf-8") == "the bundle"
     assert (session_directory / session.PROMPT_FILE_NAME).exists()
     assert (session_directory / session.SYSTEM_PROMPT_FILE_NAME).exists()
+
+
+def test_non_json_answer_error_is_a_protocol_error() -> None:
+    """The non-JSON failure stays a contract violation: fail closed."""
+    assert issubclass(NonJsonAnswerError, ReviewProtocolError)
+
+
+def test_non_json_failures_carry_the_oversized_commit_explanation() -> None:
+    """Every non-JSON failure explains the usual cause and the remedy.
+
+    A developer agent that only sees "protocol failure" cannot know
+    that the dominant cause is a commit too large for the reviewer
+    session (engineering-rules R8): the message says it, with the
+    remedy (split the commit, re-run make review) and the audit
+    artifacts it can read.
+    """
+    with pytest.raises(NonJsonAnswerError) as caught:
+        session.narrow_json_answer(answer_text="prose without any object")
+    message = str(caught.value)
+    assert "too large" in message
+    assert "R8" in message
+    assert "make review" in message
+
+
+def test_extract_answer_text_explains_a_session_without_an_answer() -> None:
+    """A session that never produced an answer names the likely cause."""
+    with pytest.raises(NonJsonAnswerError) as caught:
+        session.extract_answer_text(raw_session_output="not a message list")
+    assert "too large" in str(caught.value)
+
+
+def test_run_headless_session_keeps_the_answer_for_the_audit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The extracted answer sits beside the bundle (answer.txt)."""
+    bundle_path = tmp_path / "bundle.md"
+    bundle_path.write_text("the bundle", encoding="utf-8")
+
+    def fake_run(
+        command: Sequence[str],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        capture_output: bool,
+        text: bool,
+        check: bool,
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout='[{"role": "assistant", "content": "{\"findings\": []}"}]',
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    session_directory = tmp_path / "pr-1" / "commit-01"
+    answer_text = session.run_headless_session(
+        model_name="",
+        bundle_path=bundle_path,
+        system_prompt_text="system prompt",
+        prompt_text="prompt",
+        session_directory=session_directory,
+    )
+    assert answer_text == '{"findings": []}'
+    assert (
+        session_directory / session.RAW_ANSWER_FILE_NAME
+    ).read_text(encoding="utf-8") == '{"findings": []}'
+
+
+def test_run_headless_session_keeps_the_raw_output_when_extraction_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A session output that is not JSON stays beside the bundle."""
+    bundle_path = tmp_path / "bundle.md"
+    bundle_path.write_text("the bundle", encoding="utf-8")
+
+    def fake_run(
+        command: Sequence[str],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        capture_output: bool,
+        text: bool,
+        check: bool,
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="the session died mid-prose, no messages",
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    session_directory = tmp_path / "pr-1" / "commit-01"
+    with pytest.raises(NonJsonAnswerError) as caught:
+        session.run_headless_session(
+            model_name="",
+            bundle_path=bundle_path,
+            system_prompt_text="system prompt",
+            prompt_text="prompt",
+            session_directory=session_directory,
+        )
+    assert "too large" in str(caught.value)
+    assert (
+        session_directory / session.RAW_SESSION_OUTPUT_FILE_NAME
+    ).read_text(encoding="utf-8") == "the session died mid-prose, no messages"
+
+
+def test_run_headless_session_keeps_the_raw_output_when_the_cli_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A nonzero CLI exit keeps its raw output and carries the explanation."""
+    bundle_path = tmp_path / "bundle.md"
+    bundle_path.write_text("the bundle", encoding="utf-8")
+
+    def fake_run(
+        command: Sequence[str],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        capture_output: bool,
+        text: bool,
+        check: bool,
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=[], returncode=1, stdout="partial output", stderr="boom"
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    session_directory = tmp_path / "pr-1" / "commit-01"
+    with pytest.raises(SystemExit) as caught:
+        session.run_headless_session(
+            model_name="",
+            bundle_path=bundle_path,
+            system_prompt_text="system prompt",
+            prompt_text="prompt",
+            session_directory=session_directory,
+        )
+    assert caught.value.code == session.EXIT_CODE_PROTOCOL_FAILURE
+    assert (
+        session_directory / session.RAW_SESSION_OUTPUT_FILE_NAME
+    ).read_text(encoding="utf-8") == "partial output"

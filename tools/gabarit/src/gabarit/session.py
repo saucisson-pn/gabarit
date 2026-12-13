@@ -12,7 +12,11 @@ enforced by construction: the session sees no repository, no
 AGENTS.md and no session history - only the bundle (ADR-0006). Each
 session answers with a JSON report; this module recomputes every
 count locally, fails closed on anything it cannot verify, and is
-internal to the review driver (no CLI subcommand).
+internal to the review driver (no CLI subcommand). A session that
+ends without a JSON answer is a protocol failure carrying a standing
+explanation: the usual cause is a commit too large for the session
+budget (engineering-rules R8), and the driver says so, because a
+developer agent that only sees the exit code cannot know it.
 
 The composition pass is the only session that sees the sequence: it
 judges the goal at the head state, whether one commit undoes what
@@ -53,12 +57,57 @@ SESSION_TRUST_FLAG = "--trust"
 BUNDLE_FILE_NAME = "bundle.md"
 SYSTEM_PROMPT_FILE_NAME = "system-prompt.md"
 PROMPT_FILE_NAME = "prompt.md"
+RAW_ANSWER_FILE_NAME = "answer.txt"
+RAW_SESSION_OUTPUT_FILE_NAME = "session-output.txt"
+
+# The standing explanation attached to every non-JSON reviewer
+# failure (the session output is not JSON, the session wrote no
+# answer, or the answer is not JSON). The dominant cause is a commit
+# too large for the session budget (engineering-rules R8): the
+# session must read its whole bundle before answering, and one that
+# spends its turns paging a multi-thousand-line diff answers in
+# prose, or ends before writing any answer at all. A developer agent
+# that only sees "protocol failure" cannot know this, so every raise
+# and every session-exit error carries the explanation.
+NON_JSON_ANSWER_EXPLANATION = (
+    "This usually means the commit under review is too large for the"
+    " reviewer session, not that the model is flaky: the session must"
+    " read its whole bundle (rules, decisions, pull request goal,"
+    " commit message, diff) before answering, a Size-Exception commit"
+    " (engineering-rules R8) can carry a multi-thousand-line diff, and"
+    f" the session ends after at most {MAXIMUM_SESSION_TURNS} turns - it then"
+    " answers in prose, or ends before writing any answer at all."
+    " Check the failing commit's size (git show --stat <sha>), split"
+    " an oversized commit into one-idea commits within the R8 budget,"
+    " then re-run `make review`. The session's working directory under"
+    " .review/ keeps the bundle and the prompts, the extracted answer"
+    f" in `{RAW_ANSWER_FILE_NAME}` when there is one, and the raw output"
+    f" in `{RAW_SESSION_OUTPUT_FILE_NAME}` when there is none."
+)
 
 EXIT_CODE_PROTOCOL_FAILURE = 2
 
 
 class ReviewProtocolError(RuntimeError):
     """The reviewer answer violated the report contract."""
+
+
+class NonJsonAnswerError(ReviewProtocolError):
+    """The reviewer session ended without a JSON answer.
+
+    Usually a commit too large for the session budget (engineering-
+    rules R8), not a flaky model: the session must read its whole
+    bundle before answering, and one that spends its turns paging a
+    multi-thousand-line diff answers in prose, or ends before
+    writing any answer at all. Every raise carries the standing
+    explanation, because a developer agent that only sees "protocol
+    failure" cannot know this.
+    """
+
+
+def non_json_answer_error(message: str) -> NonJsonAnswerError:
+    """One non-JSON failure carrying the standing explanation."""
+    return NonJsonAnswerError(f"{message}. {NON_JSON_ANSWER_EXPLANATION}")
 
 
 @dataclass(frozen=True)
@@ -326,14 +375,25 @@ def run_headless_session(
         check=False,
     )
     if completed_process.returncode != 0:  # 0: the CLI finished the run
+        raw_output_path = session_directory / RAW_SESSION_OUTPUT_FILE_NAME
+        raw_output_path.write_text(completed_process.stdout, encoding="utf-8")
         print(
             f"Error: the reviewer session exited with code"
             f" {completed_process.returncode} (not started, runtime failure,"
-            f" or the turn limit reached): {completed_process.stderr.strip()}",
+            f" or the turn limit reached): {completed_process.stderr.strip()}."
+            f" {NON_JSON_ANSWER_EXPLANATION}",
             file=sys.stderr,
         )
         raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)
-    return extract_answer_text(raw_session_output=completed_process.stdout)
+    try:
+        answer_text = extract_answer_text(raw_session_output=completed_process.stdout)
+    except ReviewProtocolError:
+        (session_directory / RAW_SESSION_OUTPUT_FILE_NAME).write_text(
+            completed_process.stdout, encoding="utf-8"
+        )
+        raise
+    (session_directory / RAW_ANSWER_FILE_NAME).write_text(answer_text, encoding="utf-8")
+    return answer_text
 
 
 def extract_answer_text(*, raw_session_output: str) -> str:
@@ -346,11 +406,11 @@ def extract_answer_text(*, raw_session_output: str) -> str:
     try:
         session_messages: object = json.loads(raw_session_output)
     except json.JSONDecodeError as json_error:
-        raise ReviewProtocolError(
+        raise non_json_answer_error(
             f"the session output is not valid JSON: {json_error}"
         ) from json_error
     if not isinstance(session_messages, list):
-        raise ReviewProtocolError("the session output is not a message list")
+        raise non_json_answer_error("the session output is not a message list")
     for message_container in reversed(session_messages):
         if not isinstance(message_container, dict):
             continue
@@ -363,7 +423,7 @@ def extract_answer_text(*, raw_session_output: str) -> str:
             answer_text = joined_block_text(blocks=content_parts(blocks=content_container))
             if answer_text is not None:
                 return answer_text
-    raise ReviewProtocolError("the session output has no assistant answer")
+    raise non_json_answer_error("the session output has no assistant answer")
 
 
 def content_parts(*, blocks: object) -> list[dict[str, object]]:
@@ -400,7 +460,7 @@ def narrow_json_answer(*, answer_text: str) -> str:
         opening_brace = cleaned_text.find("{")
         closing_brace = cleaned_text.rfind("}")
         if opening_brace == -1 or closing_brace <= opening_brace:
-            raise ReviewProtocolError("the answer contains no JSON object") from None
+            raise non_json_answer_error("the answer contains no JSON object") from None
         cleaned_text = cleaned_text[opening_brace : closing_brace + 1]
     return cleaned_text
 
@@ -434,7 +494,9 @@ def parse_report(*, answer_text: str) -> list[ReviewFinding]:
     try:
         report_container: object = json.loads(answer_text)
     except json.JSONDecodeError as json_error:
-        raise ReviewProtocolError(f"the answer is not valid JSON: {json_error}") from json_error
+        raise non_json_answer_error(
+            f"the answer is not valid JSON: {json_error}"
+        ) from json_error
     if not isinstance(report_container, dict):
         raise ReviewProtocolError("the report is not an object")
     findings_container: object = report_container.get("findings")
@@ -468,7 +530,9 @@ def parse_composition_report(*, answer_text: str) -> tuple[list[ReviewFinding], 
     try:
         report_container: object = json.loads(answer_text)
     except json.JSONDecodeError as json_error:
-        raise ReviewProtocolError(f"the answer is not valid JSON: {json_error}") from json_error
+        raise non_json_answer_error(
+            f"the answer is not valid JSON: {json_error}"
+        ) from json_error
     if not isinstance(report_container, dict):
         raise ReviewProtocolError("the report is not an object")
     findings_container: object = report_container.get("findings")
