@@ -462,9 +462,9 @@ def test_run_headless_session_keeps_the_answer_for_the_audit(
         session_directory=session_directory,
     )
     assert answer_text == '{"findings": []}'
-    assert (
-        session_directory / session.RAW_ANSWER_FILE_NAME
-    ).read_text(encoding="utf-8") == '{"findings": []}'
+    assert (session_directory / session.RAW_ANSWER_FILE_NAME).read_text(
+        encoding="utf-8"
+    ) == '{"findings": []}'
 
 
 def test_run_headless_session_keeps_the_raw_output_when_extraction_fails(
@@ -501,9 +501,9 @@ def test_run_headless_session_keeps_the_raw_output_when_extraction_fails(
             session_directory=session_directory,
         )
     assert "too large" in str(caught.value)
-    assert (
-        session_directory / session.RAW_SESSION_OUTPUT_FILE_NAME
-    ).read_text(encoding="utf-8") == "the session died mid-prose, no messages"
+    assert (session_directory / session.RAW_SESSION_OUTPUT_FILE_NAME).read_text(
+        encoding="utf-8"
+    ) == "the session died mid-prose, no messages"
 
 
 def test_run_headless_session_keeps_the_raw_output_when_the_cli_fails(
@@ -537,6 +537,6 @@ def test_run_headless_session_keeps_the_raw_output_when_the_cli_fails(
             session_directory=session_directory,
         )
     assert caught.value.code == session.EXIT_CODE_PROTOCOL_FAILURE
-    assert (
-        session_directory / session.RAW_SESSION_OUTPUT_FILE_NAME
-    ).read_text(encoding="utf-8") == "partial output"
+    assert (session_directory / session.RAW_SESSION_OUTPUT_FILE_NAME).read_text(
+        encoding="utf-8"
+    ) == "partial output"
