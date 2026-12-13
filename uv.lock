@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.15"
 
 [manifest]
@@ -552,7 +552,7 @@ wheels = [
 
 [[package]]
 name = "saucisson-gabarit"
-version = "0.10.0"
+version = "0.10.1"
 source = { editable = "tools/gabarit" }
 
 [[package]]
