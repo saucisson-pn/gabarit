@@ -53,6 +53,11 @@ EXIT_CODE_SUCCESS = 0
 EXIT_CODE_CRITERIA_UNMET = 1
 EXIT_CODE_PROTOCOL_FAILURE = 2
 
+# Test trees never reach the reviewer (R8): the review covers code and
+# documents only, so every size count and every diff shown to a session
+# excludes them with this pathspec.
+TEST_PATH_EXCLUDE = ":(exclude)**/tests/**"
+
 
 def load_environment_file() -> None:
     """Read KEY=VALUE pairs from .env into the environment if unset.

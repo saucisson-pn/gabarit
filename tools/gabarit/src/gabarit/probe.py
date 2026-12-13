@@ -17,7 +17,11 @@ per-commit budget of R8 (issue #48): a commit over
 worktree, BEFORE any review - re-splitting the history after a review
 invalidates the reviewed head (issue #41), so the budget gates at the
 door. The trailer is the auditable escape for a genuinely indivisible
-idea; the reviewer session judges whether the exception is honest.
+single idea, never for a squashed multi-idea commit: that one is
+re-carved into several meaningful smaller commits first, and the
+reviewer session judges any declared exception's honesty. Test trees
+never count toward the budget: the reviewer never sees them (R8), so
+the count covers the same paths the review session reads.
 
 Nothing outside the worktree moves: no branch is touched, no push
 happens, ``main`` and ``daily`` are never written. The probe reports
@@ -36,6 +40,7 @@ from gabarit._shared import (
     EXIT_CODE_CRITERIA_UNMET,
     EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
+    TEST_PATH_EXCLUDE,
     run_git,
     try_git,
 )
@@ -132,15 +137,29 @@ def commit_message_text(*, commit: str) -> str:
 
 
 def commit_changed_lines(*, commit: str) -> int:
-    """Return one commit's changed lines: additions plus deletions.
+    """Return one commit's reviewable changed lines: additions plus deletions.
 
-    The count comes from numstat, the same lines the PR budget of R8
-    counts. Binary files carry no line counts (numstat prints ``-``)
-    and are skipped - a stated limitation of the gate, never a
-    silent one: a binary payload smuggled past the budget is covered
-    by the declared exception the reviewer judges, not by this count.
+    The count comes from numstat over the same paths the reviewer
+    session sees: test trees are excluded (R8), because the review
+    covers code and documents only, never tests - so the budget counts
+    exactly the diff the one reviewer session per commit will read.
+    Binary files carry no line counts (numstat prints ``-``) and are
+    skipped - a stated limitation of the gate, never a silent one: a
+    binary payload smuggled past the budget is covered by the declared
+    exception the reviewer judges, not by this count.
     """
-    output = run_git(arguments=["diff-tree", "--no-commit-id", "--numstat", "-r", commit])
+    output = run_git(
+        arguments=[
+            "diff-tree",
+            "--no-commit-id",
+            "--numstat",
+            "-r",
+            commit,
+            "--",
+            ".",
+            TEST_PATH_EXCLUDE,
+        ]
+    )
     changed_lines = 0
     for line in output.splitlines():
         fields = line.split("\t")
@@ -171,10 +190,14 @@ def check_commit_size(*, commit: str) -> None:
     """Refuse an oversized commit without a declared exception (R8).
 
     One reviewer session per commit (H5) is only as good as the grain
-    of the commits it receives: a session over a huge diff dilutes the
-    attention budget the whole chain spends. The refusal fires BEFORE
-    any review because re-splitting the history after one invalidates
-    the reviewed head (issue #41) - the budget gates at the door.
+    of the commits it receives: a session over a huge squashed diff
+    dilutes the attention budget the whole chain spends. The refusal
+    fires BEFORE any review because re-splitting the history after
+    one invalidates the reviewed head (issue #41) - the budget gates at
+    the door. An oversized commit that is a squashed diary of several
+    ideas is never excused: it is re-carved into several meaningful
+    smaller commits first. The `Size-Exception` trailer is only for one
+    genuinely indivisible idea.
     """
     changed_lines = commit_changed_lines(commit=commit)
     if changed_lines <= SIZE_BUDGET_LINES:
@@ -190,10 +213,10 @@ def check_commit_size(*, commit: str) -> None:
         f"Probe refused: commit {commit[:COMMIT_SHA_LENGTH]}"
         f" {commit_subject(commit=commit)} changes {changed_lines} lines,"
         f" over the {SIZE_BUDGET_LINES}-line per-commit budget (R8) -"
-        " re-split the history into smaller one-idea commits now, before"
-        " any review; or, if the idea genuinely cannot split, declare a"
-        f" `{SIZE_EXCEPTION_TRAILER} <reason>` trailer in the commit"
-        " message and let the reviewer judge it.",
+        " a squashed multi-idea commit is re-carved into several"
+        " meaningful smaller commits now, before any review; the"
+        f" `{SIZE_EXCEPTION_TRAILER} <reason>` trailer is only for one"
+        " genuinely indivisible idea, and the reviewer judges it.",
         file=sys.stderr,
     )
     raise SystemExit(EXIT_CODE_CRITERIA_UNMET)

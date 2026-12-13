@@ -86,6 +86,15 @@ unmet) - the merge lands only a fast-forward of the reviewed head
 (ADR-0016), so a stale base wastes the whole walk, and the rebase
 that follows voids every SHA of the coverage record.
 
+Before any reviewer session is paid, the walk measures every commit
+against R8's per-commit size budget (the probe's own count:
+additions plus deletions, tests excluded): over the budget the walk
+warns - the Size-Exception trailer is the auditable escape - and
+over twice the budget the review is refused outright, because a
+reviewer session over a multi-thousand-line diff is the dominant
+source of non-JSON answers (it pages the bundle and runs out of
+turns before writing one).
+
 Every count is recomputed locally (never trusted from a session);
 the aggregated report (one section per commit, the composition pass,
 and totals) is what
@@ -106,10 +115,10 @@ pull request (ADR-0014): hard labels or hard paths force the core
 profile, only an all-mechanical change surface reviews on the cheap
 profile, and ``REVIEWER_MODEL`` keeps the last word; the chosen model
 is printed, posted, and recorded in the report and the review context.
-Exit codes: 0 zero findings, 1
-at least one finding, 2 protocol failure, 3 preconditions unmet
-(the head was not pushed or CI had not concluded on it - not a
-verdict, not an attempt).
+Exit codes: 0 zero findings, 1 at least one finding, 2 protocol
+failure, 3 preconditions unmet (the head was not pushed, CI had not
+concluded on it, or a commit is over twice R8's per-commit size
+budget - not a verdict, not an attempt).
 
 Stdlib only, even for the GitHub transport: ``gh`` is called over
 subprocess, never an HTTP client (ADR-0001).
@@ -123,12 +132,13 @@ import sys
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, cast
 
-from gabarit import rebase_first, session
+from gabarit import probe, rebase_first, session
 from gabarit._shared import (
     EXIT_CODE_CRITERIA_UNMET,
     EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
     REPOSITORY_ROOT,
+    TEST_PATH_EXCLUDE,
     ModelProfile,
     extract_head_sha,
     fetch_check_runs,
@@ -181,6 +191,19 @@ COMMENT_REGISTRY_PAGE_SIZE = 100  # one page of stop comments is a long fix hist
 MEMORY_SECTION_TITLE = "PREVIOUS REVIEWS OF THIS SLOT (FROZEN BY THE DRIVER)"
 BIRTH_VERDICT_HEADER = "## Reviewer agent birth verdict (one commit, ADR-0026)"
 FINDING_TABLE_CELL_COUNT = 3  # a verdict table row is location | rule | evidence
+# The per-commit size edge gates the review at the door (R8): a
+# commit over R8's budget is the dominant cause of a reviewer
+# session that ends without a JSON answer - the session pages the
+# bundle and runs out of turns - so every commit is measured BEFORE
+# any session is paid. Over the budget (the probe's own edge) the
+# walk proceeds with a warning: the Size-Exception trailer is the
+# auditable escape and the reviewer session judges its honesty.
+# Over twice the budget the review is refused outright: a session
+# over a multi-thousand-line diff answers in prose or not at all,
+# whatever the trailer says, and the remedy is the same - split the
+# commit.
+SIZE_WARNING_LINES = probe.SIZE_BUDGET_LINES
+SIZE_REFUSAL_LINES = 2 * probe.SIZE_BUDGET_LINES
 
 
 @dataclass(frozen=True)
@@ -353,22 +376,29 @@ def review_preconditions_refusal(
     The rebase-first guard (``GABARIT_REBASE_FIRST``, draft ADR-0022) is
     one of these preconditions: a stale base is refused before any
     reviewer session is paid.
+
+    CI in flight is NOT a refusal: the review walk runs in parallel with
+    running checks (queued/pending/in_progress are accepted), because the
+    hard gate is the merge driver - ``merge-pr`` still requires every
+    check run completed with conclusion ``success`` AND a clean review
+    report. Only a check run that completed without success refuses the
+    review here.
     """
     if head_sha != local_head:
         return (
             f"the pull request head {head_sha} is not the local HEAD"
-            f" {local_head} - push, wait for CI, then re-run `make review`"
+            f" {local_head} - push, then re-run `make review`"
         )
     if pending_changes:
-        return (
-            "uncommitted changes are present - commit, push, wait for CI, then re-run `make review`"
-        )
+        return "uncommitted changes are present - commit, push, then re-run `make review`"
     if not check_runs:
         return "no CI check runs on the head yet - wait for CI, then re-run `make review`"
     for check_run in check_runs:
         name = str(check_run.get("name", "unnamed check"))
         if check_run.get("status") != "completed":
-            return f"CI check {name} is still running - wait for CI, then re-run `make review`"
+            # CI still running: the review proceeds in parallel; the merge
+            # gate (merge.py check_runs_allow_merge) still demands green.
+            continue
         if check_run.get("conclusion") != "success":
             return f"CI check {name} did not succeed - fix CI first, then re-run `make review`"
     return rebase_first_refusal(base_ref=base_ref)
@@ -383,6 +413,43 @@ def rebase_first_refusal(*, base_ref: str) -> str | None:
     if not rebase_first.rebase_first_enabled():
         return None
     return rebase_first.stale_base_refusal(base_ref=base_ref)
+
+
+def commit_size_refusal(*, commit_shas: Sequence[str]) -> str | None:
+    """Measure every commit before any session runs; warn, then refuse.
+
+    Over R8's per-commit budget the walk proceeds with a warning (the
+    Size-Exception trailer is the auditable escape, and the reviewer
+    session judges its honesty); over twice the budget the review is
+    refused before any reviewer session is paid, with the same remedy
+    either way: split the commit. The count is the probe's own -
+    additions plus deletions, tests excluded - so a commit that
+    passes here is a commit the reviewer session can actually read
+    within its turn budget.
+    """
+    for commit_sha in commit_shas:
+        changed_lines = probe.commit_changed_lines(commit=commit_sha)
+        subject = commit_subject(commit_sha=commit_sha)
+        if changed_lines > SIZE_REFUSAL_LINES:
+            return (
+                f"commit {commit_sha[:SHORT_SHA_LENGTH]} ({subject}) changes"
+                f" {changed_lines} lines, over the hard edge of"
+                f" {SIZE_REFUSAL_LINES} (twice R8's per-commit budget of"
+                f" {SIZE_WARNING_LINES}) - a reviewer session over a diff that"
+                " size answers in prose, or ends before answering at all;"
+                " split the commit into one-idea commits within the budget,"
+                " push, then re-run `make review`"
+            )
+        if changed_lines > SIZE_WARNING_LINES:
+            print(
+                f"Warning: commit {commit_sha[:SHORT_SHA_LENGTH]}"
+                f" ({subject}) changes {changed_lines} lines, over R8's"
+                f" per-commit budget of {SIZE_WARNING_LINES} - declare a"
+                " `Size-Exception: <reason>` trailer if the idea is genuinely"
+                " indivisible, or split it; the reviewer session judges the"
+                " declared exception's honesty."
+            )
+    return None
 
 
 def load_pr_goal(*, pull_request: dict[str, object]) -> str:
@@ -506,9 +573,6 @@ def commit_subject(*, commit_sha: str) -> str:
 def commit_message(*, commit_sha: str) -> str:
     """Return the commit's full message: the claim the reviewer judges."""
     return run_git(arguments=["show", "-s", "--format=%B", commit_sha]).strip()
-
-
-TEST_PATH_EXCLUDE = ":(exclude)**/tests/**"
 
 
 def commit_diff(*, commit_sha: str) -> str:
@@ -2275,17 +2339,19 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         ),
         base_ref=base_ref,
     )
-    if refusal_reason is not None:
-        print(f"Review refused: {refusal_reason}.", file=sys.stderr)
-        return EXIT_CODE_PRECONDITIONS_UNMET
-    commit_shas = list_commit_shas(base_ref=base_ref)
-    if not commit_shas:
+    commit_shas = list_commit_shas(base_ref=base_ref) if refusal_reason is None else []
+    if not commit_shas and refusal_reason is None:
         print(
             "Review refused: the branch has no commits over its base - the"
             " pull request is empty (rebase it, or close it).",
             file=sys.stderr,
         )
         return EXIT_CODE_CRITERIA_UNMET
+    size_refusal = commit_size_refusal(commit_shas=commit_shas) if commit_shas else None
+    refusal = refusal_reason if refusal_reason is not None else size_refusal
+    if refusal is not None:
+        print(f"Review refused: {refusal}.", file=sys.stderr)
+        return EXIT_CODE_PRECONDITIONS_UNMET
     walk_base_sha = run_git(arguments=["rev-parse", f"origin/{base_ref}"]).strip()
     goal_text = load_pr_goal(pull_request=pull_request)
     write_pr_goal(goal_text=goal_text, review_directory=REVIEW_DIRECTORY)
@@ -2445,6 +2511,10 @@ def run_birth_review(*, arguments: argparse.Namespace) -> int:
             " (exit 3, preconditions unmet).",
             file=sys.stderr,
         )
+        return EXIT_CODE_PRECONDITIONS_UNMET
+    size_refusal = commit_size_refusal(commit_shas=[local_head])
+    if size_refusal is not None:
+        print(f"Birth review refused: {size_refusal}.", file=sys.stderr)
         return EXIT_CODE_PRECONDITIONS_UNMET
     goal_text = load_pr_goal(pull_request=pull_request)
     write_pr_goal(goal_text=goal_text, review_directory=REVIEW_DIRECTORY)

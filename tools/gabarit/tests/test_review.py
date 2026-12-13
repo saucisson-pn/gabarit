@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from gabarit import review, session
+from gabarit import probe, review, session
 from gabarit._shared import EXIT_CODE_CRITERIA_UNMET, EXIT_CODE_SUCCESS, ModelProfile
 
 if TYPE_CHECKING:
@@ -809,6 +809,7 @@ def _patch_birth_edges(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[
         }.get(tuple(arguments), ""),
     )
     monkeypatch.setattr(review, "commit_subject", lambda *, commit_sha: "feat: one idea")
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 0)
     monkeypatch.setattr(
         review,
         "commit_message",
@@ -1023,3 +1024,91 @@ def test_the_reviewer_session_command_trusts_the_project(
     assert captured, "the reviewer session never spawned"
     assert session.SESSION_TRUST_FLAG == "--trust"
     assert session.SESSION_TRUST_FLAG in captured[0]
+
+
+def _refusal_for_check_runs(*, check_runs: list[dict[str, object]]) -> str | None:
+    """Preconditions with everything satisfied except the CI checks."""
+    return review.review_preconditions_refusal(
+        head_sha="abc123",
+        local_head="abc123",
+        pending_changes="",
+        check_runs=check_runs,
+        base_ref="daily",
+    )
+
+
+def test_preconditions_allow_ci_still_running() -> None:
+    """queued/pending/in_progress check runs do not refuse the review:
+    the walk runs in parallel with CI; the merge gate stays hard."""
+    for status in ("queued", "pending", "in_progress"):
+        check_runs: list[dict[str, object]] = [
+            {"name": "quality gate", "status": status, "conclusion": None},
+        ]
+        reason = _refusal_for_check_runs(check_runs=check_runs)
+        assert reason is None, f"status {status} must not refuse the review"
+
+
+def test_preconditions_allow_green_ci() -> None:
+    """Completed-with-success check runs let the review start."""
+    check_runs: list[dict[str, object]] = [
+        {"name": "quality gate", "status": "completed", "conclusion": "success"},
+    ]
+    assert _refusal_for_check_runs(check_runs=check_runs) is None
+
+
+def test_preconditions_refuse_a_failed_ci_check() -> None:
+    """A completed check run without success still refuses (exit 3)."""
+    check_runs: list[dict[str, object]] = [
+        {"name": "quality gate", "status": "completed", "conclusion": "failure"},
+    ]
+    reason = _refusal_for_check_runs(check_runs=check_runs)
+    assert reason is not None
+    assert "did not succeed" in reason
+
+
+def test_preconditions_refuse_a_completed_check_without_conclusion() -> None:
+    """A completed run with no conclusion is not a success: refused."""
+    check_runs: list[dict[str, object]] = [
+        {"name": "quality gate", "status": "completed", "conclusion": None},
+    ]
+    reason = _refusal_for_check_runs(check_runs=check_runs)
+    assert reason is not None
+    assert "did not succeed" in reason
+
+
+def test_preconditions_refuse_when_no_check_runs_exist() -> None:
+    """No check runs at all on the head is still a refusal."""
+    reason = _refusal_for_check_runs(check_runs=[])
+    assert reason is not None
+    assert "no CI check runs" in reason
+
+
+def test_commit_size_refusal_allows_a_commit_within_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A commit inside R8's budget neither warns nor refuses."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 500)
+    monkeypatch.setattr(review, "commit_subject", lambda *, commit_sha: "one idea")
+    assert review.commit_size_refusal(commit_shas=["a" * 40]) is None
+
+
+def test_commit_size_refusal_warns_over_the_budget(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Over R8's budget the walk proceeds, the warning on the record."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 700)
+    monkeypatch.setattr(review, "commit_subject", lambda *, commit_sha: "one idea")
+    assert review.commit_size_refusal(commit_shas=["a" * 40]) is None
+    assert "Size-Exception" in capsys.readouterr().out
+
+
+def test_commit_size_refusal_refuses_over_twice_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over twice R8's budget the review is refused before any session."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 1001)
+    monkeypatch.setattr(review, "commit_subject", lambda *, commit_sha: "one idea")
+    reason = review.commit_size_refusal(commit_shas=["a" * 40])
+    assert reason is not None
+    assert "split the commit" in reason
+    assert str(review.SIZE_REFUSAL_LINES) in reason
