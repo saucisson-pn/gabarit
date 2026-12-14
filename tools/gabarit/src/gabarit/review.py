@@ -108,6 +108,13 @@ reviewer session over a multi-thousand-line diff is the dominant
 source of non-JSON answers (it pages the bundle and runs out of
 turns before writing one).
 
+The same door measures the whole walk against R8's pull-request
+size budget - the probe's own count summed over the walk, tests
+excluded: over the budget the walk warns, over twice the budget the
+review is refused outright, and the auditable escape either way is
+the body's declared split, a `## PR-level size` section (the
+checklist's "split proposed in the body", made mechanical).
+
 Every count is recomputed locally (never trusted from a session);
 the aggregated report (one section per commit, the composition pass,
 and totals) is what
@@ -131,8 +138,9 @@ is printed, posted, and recorded in the report and the review context.
 Exit codes: 0 zero findings, 1 at least one finding, 2 protocol
 failure, 3 preconditions unmet (the head was not pushed, CI had not
 concluded on it, a commit is over twice R8's per-commit size budget,
-or the clean-reviewed prefix of the last report was rewritten - not
-a verdict, not an attempt).
+the walk is over twice R8's pull-request size budget, or the
+clean-reviewed prefix of the last report was rewritten - not a
+verdict, not an attempt).
 
 Stdlib only, even for the GitHub transport: ``gh`` is called over
 subprocess, never an HTTP client (ADR-0001).
@@ -228,6 +236,15 @@ REPORT_FINDINGS_LINE_RE = re.compile(r"^-\s*\*\*Findings\*\*:\s*(\d+)")
 # commit.
 SIZE_WARNING_LINES = probe.SIZE_BUDGET_LINES
 SIZE_REFUSAL_LINES = 2 * probe.SIZE_BUDGET_LINES
+# The walk-level size edge (R8): the pull-request budget the
+# checklist carries - the probe's own count summed over the walk,
+# tests excluded - gates the whole walk at the same door. The
+# auditable escape is the body's declared split: a `## PR-level
+# size` section (the checklist's "split proposed in the body", made
+# mechanical).
+PR_SIZE_SECTION_MARKER = "## PR-level size"
+PR_SIZE_WARNING_LINES = probe.SIZE_BUDGET_LINES
+PR_SIZE_REFUSAL_LINES = 2 * probe.SIZE_BUDGET_LINES
 
 
 @dataclass(frozen=True)
@@ -473,6 +490,52 @@ def commit_size_refusal(*, commit_shas: Sequence[str]) -> str | None:
                 " indivisible, or split it; the reviewer session judges the"
                 " declared exception's honesty."
             )
+    return None
+
+
+def walk_size_refusal(
+    *,
+    commit_shas: Sequence[str],
+    pull_request_body: object,
+) -> str | None:
+    """Measure the whole walk against R8's pull-request budget; warn, then refuse.
+
+    R8 carries a pull-request-level size rule the per-commit edge
+    cannot see: a walk of many in-budget commits can still total a
+    diff no composition pass reads well, and the rule only ever
+    surfaced as a late composition finding. The count is the probe's
+    own, summed over the walk (additions plus deletions, tests
+    excluded): over the budget the walk proceeds with a warning,
+    over twice the budget the review is refused before any reviewer
+    session is paid. The remedy either way is the checklist's own
+    escape made mechanical: split the pull request, or declare the
+    split in the body with a `## PR-level size` section, which the
+    door reads as the declared split and the reviewer sessions judge
+    for honesty.
+    """
+    body_text = pull_request_body.strip() if isinstance(pull_request_body, str) else ""
+    if any(line.strip().startswith(PR_SIZE_SECTION_MARKER) for line in body_text.splitlines()):
+        return None
+    changed_lines = sum(probe.commit_changed_lines(commit=commit_sha) for commit_sha in commit_shas)
+    if changed_lines > PR_SIZE_REFUSAL_LINES:
+        return (
+            f"the walk changes {changed_lines} lines over {len(commit_shas)}"
+            " commit(s), over the hard edge of"
+            f" {PR_SIZE_REFUSAL_LINES} (twice R8's pull-request budget"
+            f" of {PR_SIZE_WARNING_LINES}) - split the pull request, or"
+            " declare the split in the body with a"
+            f" `{PR_SIZE_SECTION_MARKER}` section, push, then re-run"
+            " `make review`"
+        )
+    if changed_lines > PR_SIZE_WARNING_LINES:
+        print(
+            f"Warning: the walk changes {changed_lines} lines over"
+            f" {len(commit_shas)} commit(s), over R8's pull-request"
+            f" budget of {PR_SIZE_WARNING_LINES} - split the pull"
+            " request, or declare the split in the body with a"
+            f" `{PR_SIZE_SECTION_MARKER}` section; the reviewer"
+            " sessions judge the declared split's honesty."
+        )
     return None
 
 
@@ -2503,13 +2566,14 @@ def collect_door_refusals(
     precondition_refusal: str | None,
     repository_slug: str,
     pull_request_number: int,
+    pull_request_body: object,
     walk_base_sha: str,
 ) -> tuple[list[dict[str, object]] | None, str | None]:
-    """Gather the door refusals; the first one wins.
+    """Gather the registry and size-door refusals; the first one wins.
 
     Returns the registry comments (the walk reuses them for the birth
     verdicts) and the first refusal found, if any, in door order:
-    preconditions, registry rewrite, commit size.
+    preconditions, registry rewrite, pull-request size, commit size.
     """
     if not commit_shas:
         return None, precondition_refusal
@@ -2523,7 +2587,11 @@ def collect_door_refusals(
         commit_shas=commit_shas,
         pull_request_number=pull_request_number,
     )
-    for refusal in (precondition_refusal, rewrite_refusal, size_refusal):
+    walk_size_text = walk_size_refusal(
+        commit_shas=commit_shas,
+        pull_request_body=pull_request_body,
+    )
+    for refusal in (precondition_refusal, rewrite_refusal, walk_size_text, size_refusal):
         if refusal is not None:
             return registry_comments, refusal
     return registry_comments, None
@@ -2568,6 +2636,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         precondition_refusal=refusal_reason,
         repository_slug=repository_slug,
         pull_request_number=arguments.pr_number,
+        pull_request_body=pull_request.get("body"),
         walk_base_sha=walk_base_sha,
     )
     if refusal is not None:

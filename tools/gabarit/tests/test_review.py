@@ -1345,3 +1345,43 @@ def test_registry_guard_refuses_a_shortened_clean_prefix(
     )
     assert reason is not None
     assert "222222222222" in reason
+
+
+def test_walk_size_refusal_allows_a_walk_within_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A walk inside R8's pull-request budget neither warns nor refuses."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 250)
+    assert (
+        review.walk_size_refusal(commit_shas=["a" * 40, "b" * 40], pull_request_body=None) is None
+    )
+
+
+def test_walk_size_refusal_warns_over_the_budget(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Over R8's pull-request budget the walk warns and proceeds."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 300)
+    assert review.walk_size_refusal(commit_shas=["a" * 40, "b" * 40], pull_request_body="") is None
+    assert review.PR_SIZE_SECTION_MARKER in capsys.readouterr().out
+
+
+def test_walk_size_refusal_refuses_over_twice_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over twice R8's pull-request budget the review is refused before any session."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 600)
+    reason = review.walk_size_refusal(commit_shas=["a" * 40, "b" * 40], pull_request_body=None)
+    assert reason is not None
+    assert review.PR_SIZE_SECTION_MARKER in reason
+    assert str(review.PR_SIZE_REFUSAL_LINES) in reason
+
+
+def test_walk_size_refusal_honors_the_declared_split(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A declared split section in the body is the auditable escape: the door steps aside."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 600)
+    body = "## Summary\n\nThe goal.\n\n## PR-level size (R8)\n\nThe split plan.\n"
+    assert review.walk_size_refusal(commit_shas=["a" * 40], pull_request_body=body) is None
+    assert capsys.readouterr().out == ""
