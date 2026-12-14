@@ -1112,3 +1112,276 @@ def test_commit_size_refusal_refuses_over_twice_the_budget(
     assert reason is not None
     assert "split the commit" in reason
     assert str(review.SIZE_REFUSAL_LINES) in reason
+
+
+def _report_comment(
+    *,
+    walk_base_sha: str,
+    commit_reviews: list[review.CommitReview],
+    composition_findings: list[session.ReviewFinding] | None = None,
+) -> str:
+    """One aggregated report comment as the driver posts it."""
+    return review.render_review_comment(
+        report=review.ReviewReportContext(
+            commit_reviews=commit_reviews,
+            goal_findings=[],
+            composition_findings=composition_findings or [],
+            refused_findings=[],
+            reviewer_model="large",
+            profile_note="core",
+            pull_request_number=50,
+            head_sha=commit_reviews[-1].sha,
+            walk_base_sha=walk_base_sha,
+        ),
+    )
+
+
+def _registry(*bodies: str) -> list[dict[str, object]]:
+    """One comment registry, chronological: one comment per body."""
+    registry: list[dict[str, object]] = []
+    for body in bodies:
+        registry.append({"body": body})
+    return registry
+
+
+def _registry_guard(
+    *,
+    registry_comments: list[dict[str, object]],
+    walk_base_sha: str,
+    commit_shas: list[str],
+) -> str | None:
+    """The registry prefix guard with the reset flag off, as the default walk runs it."""
+    return review.registry_rewrite_refusal(
+        registry_comments=registry_comments,
+        walk_base_sha=walk_base_sha,
+        commit_shas=commit_shas,
+        pull_request_number=50,
+    )
+
+
+def test_parse_report_walk_reads_the_binding_and_the_clean_slots() -> None:
+    """The guard reads the last report: the walk base and, per commit, clean or faulted."""
+    base_sha = "a" * 40
+    clean = _commit_review(sha="1" * 40, subject="feat: one", findings=[])
+    faulted = _commit_review(
+        sha="2" * 40,
+        subject="fix: two",
+        findings=[_finding(rule="D5", evidence="An oversized commit.")],
+    )
+    comment = _report_comment(walk_base_sha=base_sha, commit_reviews=[clean, faulted])
+    parsed = review.parse_report_walk(comment_body=comment)
+    assert parsed is not None
+    parsed_base, commit_slots = parsed
+    assert parsed_base == base_sha
+    assert commit_slots == [("111111111111", True), ("222222222222", False)]
+
+
+def test_parse_report_walk_keeps_composition_findings_off_the_commit_slots() -> None:
+    """A composition section is not a commit: its findings dirty no slot."""
+    base_sha = "a" * 40
+    clean = _commit_review(sha="1" * 40, subject="feat: one", findings=[])
+    composition = session.ReviewFinding(
+        file="docs/rules.md",
+        line=5,
+        rule="R8",
+        evidence="No split proposal in the goal.",
+    )
+    comment = _report_comment(
+        walk_base_sha=base_sha,
+        commit_reviews=[clean],
+        composition_findings=[composition],
+    )
+    parsed = review.parse_report_walk(comment_body=comment)
+    assert parsed is not None
+    assert parsed[1] == [("111111111111", True)]
+
+
+def test_parse_report_walk_refuses_to_guess_outside_reports() -> None:
+    """A non-report comment parses to nothing, never a guess."""
+    assert review.parse_report_walk(comment_body="## Review driver reset\n\nVoided.") is None
+
+
+def test_registry_guard_passes_without_a_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A first review has no record to defend yet."""
+    monkeypatch.setattr(review, "review_reset_enabled", lambda: False)
+    assert (
+        _registry_guard(
+            registry_comments=[],
+            walk_base_sha="a" * 40,
+            commit_shas=["1" * 40],
+        )
+        is None
+    )
+
+
+def test_registry_guard_passes_an_extended_clean_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The walk appends commits to the reviewed prefix: nothing was rewritten."""
+    monkeypatch.setattr(review, "review_reset_enabled", lambda: False)
+    base_sha = "a" * 40
+    clean = _commit_review(sha="1" * 40, subject="feat: one", findings=[])
+    report = _report_comment(walk_base_sha=base_sha, commit_reviews=[clean])
+    assert (
+        _registry_guard(
+            registry_comments=_registry(report),
+            walk_base_sha=base_sha,
+            commit_shas=["1" * 40, "2" * 40],
+        )
+        is None
+    )
+
+
+def test_registry_guard_refuses_a_rewritten_clean_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A clean-reviewed commit keeps its SHA; the standing cure is the Review-Fix commit."""
+    monkeypatch.setattr(review, "review_reset_enabled", lambda: False)
+    base_sha = "a" * 40
+    clean = _commit_review(sha="1" * 40, subject="feat: one", findings=[])
+    report = _report_comment(walk_base_sha=base_sha, commit_reviews=[clean])
+    reason = _registry_guard(
+        registry_comments=_registry(report),
+        walk_base_sha=base_sha,
+        commit_shas=["9" * 40],
+    )
+    assert reason is not None
+    assert "111111111111" in reason
+    assert "Review-Fix" in reason
+    assert review.REVIEW_RESET_VARIABLE in reason
+
+
+def test_registry_guard_leaves_rework_territory_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Commits at or after the first faulted slot are rework territory."""
+    monkeypatch.setattr(review, "review_reset_enabled", lambda: False)
+    base_sha = "a" * 40
+    clean = _commit_review(sha="1" * 40, subject="feat: one", findings=[])
+    faulted = _commit_review(
+        sha="2" * 40,
+        subject="fix: two",
+        findings=[_finding(rule="D5", evidence="An oversized commit.")],
+    )
+    report = _report_comment(walk_base_sha=base_sha, commit_reviews=[clean, faulted])
+    assert (
+        _registry_guard(
+            registry_comments=_registry(report),
+            walk_base_sha=base_sha,
+            commit_shas=["1" * 40, "3" * 40],
+        )
+        is None
+    )
+
+
+def test_registry_guard_passes_a_moved_walk_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A moved walk base is a rebase (ADR-0022), never a rewrite."""
+    monkeypatch.setattr(review, "review_reset_enabled", lambda: False)
+    base_sha = "a" * 40
+    clean = _commit_review(sha="1" * 40, subject="feat: one", findings=[])
+    report = _report_comment(walk_base_sha=base_sha, commit_reviews=[clean])
+    assert (
+        _registry_guard(
+            registry_comments=_registry(report),
+            walk_base_sha="b" * 40,
+            commit_shas=["9" * 40],
+        )
+        is None
+    )
+
+
+def test_registry_guard_honors_the_reset_standing_after_the_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reset comment standing after the last report voids the guard on the record."""
+    monkeypatch.setattr(review, "review_reset_enabled", lambda: False)
+    base_sha = "a" * 40
+    clean = _commit_review(sha="1" * 40, subject="feat: one", findings=[])
+    report = _report_comment(walk_base_sha=base_sha, commit_reviews=[clean])
+    reset = f"{review.REVIEW_RESET_COMMENT_HEADER}\n\nVoided by the owner."
+    assert (
+        _registry_guard(
+            registry_comments=_registry(report, reset),
+            walk_base_sha=base_sha,
+            commit_shas=["9" * 40],
+        )
+        is None
+    )
+
+
+def test_registry_guard_reset_flag_posts_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GABARIT_REVIEW_RESET voids the guard and posts the reset comment, never silent."""
+    posted: list[str] = []
+    monkeypatch.setattr(review, "review_reset_enabled", lambda: True)
+    monkeypatch.setattr(
+        review,
+        "post_comment_body",
+        lambda *, pull_request_number, comment_text: posted.append(comment_text),
+    )
+    base_sha = "a" * 40
+    clean = _commit_review(sha="1" * 40, subject="feat: one", findings=[])
+    report = _report_comment(walk_base_sha=base_sha, commit_reviews=[clean])
+    assert (
+        _registry_guard(
+            registry_comments=_registry(report),
+            walk_base_sha=base_sha,
+            commit_shas=["9" * 40],
+        )
+        is None
+    )
+    assert len(posted) == 1
+    assert posted[0].startswith(review.REVIEW_RESET_COMMENT_HEADER)
+
+
+def test_registry_guard_refuses_a_shortened_clean_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dropping a clean-reviewed commit is a rewrite of the prefix."""
+    monkeypatch.setattr(review, "review_reset_enabled", lambda: False)
+    base_sha = "a" * 40
+    first = _commit_review(sha="1" * 40, subject="feat: one", findings=[])
+    second = _commit_review(sha="2" * 40, subject="feat: two", findings=[])
+    report = _report_comment(walk_base_sha=base_sha, commit_reviews=[first, second])
+    reason = _registry_guard(
+        registry_comments=_registry(report),
+        walk_base_sha=base_sha,
+        commit_shas=["1" * 40],
+    )
+    assert reason is not None
+    assert "222222222222" in reason
+
+
+def test_walk_size_refusal_allows_a_walk_within_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A walk inside R8's pull-request budget neither warns nor refuses."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 250)
+    assert (
+        review.walk_size_refusal(commit_shas=["a" * 40, "b" * 40], pull_request_body=None) is None
+    )
+
+
+def test_walk_size_refusal_warns_over_the_budget(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Over R8's pull-request budget the walk warns and proceeds."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 300)
+    assert review.walk_size_refusal(commit_shas=["a" * 40, "b" * 40], pull_request_body="") is None
+    assert review.PR_SIZE_SECTION_MARKER in capsys.readouterr().out
+
+
+def test_walk_size_refusal_refuses_over_twice_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over twice R8's pull-request budget the review is refused before any session."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 600)
+    reason = review.walk_size_refusal(commit_shas=["a" * 40, "b" * 40], pull_request_body=None)
+    assert reason is not None
+    assert review.PR_SIZE_SECTION_MARKER in reason
+    assert str(review.PR_SIZE_REFUSAL_LINES) in reason
+
+
+def test_walk_size_refusal_honors_the_declared_split(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A declared split section in the body is the auditable escape: the door steps aside."""
+    monkeypatch.setattr(probe, "commit_changed_lines", lambda *, commit: 600)
+    body = "## Summary\n\nThe goal.\n\n## PR-level size (R8)\n\nThe split plan.\n"
+    assert review.walk_size_refusal(commit_shas=["a" * 40], pull_request_body=body) is None
+    assert capsys.readouterr().out == ""
