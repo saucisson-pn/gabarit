@@ -86,6 +86,19 @@ unmet) - the merge lands only a fast-forward of the reviewed head
 (ADR-0016), so a stale base wastes the whole walk, and the rebase
 that follows voids every SHA of the coverage record.
 
+The default walk holds the same prefix contract through the registry
+(Decision 1, extended): before any session is paid, the driver reads
+the pull request's last aggregated report - the record, not a local
+store - and refuses (exit 3) when a commit that report judged clean
+is not the same commit at the same position of the current walk. A
+clean-reviewed commit has no legitimate rewrite: a standing cure
+belongs to the single ``Review-Fix:`` trailer commit, which amends
+at the head without touching the prefix; commits at or after the
+first faulted slot are rework territory, a moved walk base is a
+rebase (ADR-0022), and the explicit reset
+(``GABARIT_REVIEW_RESET=1``, Decision 3) voids the guard and posts
+the reset comment on the record.
+
 Before any reviewer session is paid, the walk measures every commit
 against R8's per-commit size budget (the probe's own count:
 additions plus deletions, tests excluded): over the budget the walk
@@ -117,8 +130,9 @@ profile, and ``REVIEWER_MODEL`` keeps the last word; the chosen model
 is printed, posted, and recorded in the report and the review context.
 Exit codes: 0 zero findings, 1 at least one finding, 2 protocol
 failure, 3 preconditions unmet (the head was not pushed, CI had not
-concluded on it, or a commit is over twice R8's per-commit size
-budget - not a verdict, not an attempt).
+concluded on it, a commit is over twice R8's per-commit size budget,
+or the clean-reviewed prefix of the last report was rewritten - not
+a verdict, not an attempt).
 
 Stdlib only, even for the GitHub transport: ``gh`` is called over
 subprocess, never an HTTP client (ADR-0001).
@@ -191,6 +205,16 @@ COMMENT_REGISTRY_PAGE_SIZE = 100  # one page of stop comments is a long fix hist
 MEMORY_SECTION_TITLE = "PREVIOUS REVIEWS OF THIS SLOT (FROZEN BY THE DRIVER)"
 BIRTH_VERDICT_HEADER = "## Reviewer agent birth verdict (one commit, ADR-0026)"
 FINDING_TABLE_CELL_COUNT = 3  # a verdict table row is location | rule | evidence
+# The registry prefix contract (Decision 1, extended to every walk):
+# the last aggregated report names the commits the sessions already
+# judged clean, and the registry is the record - a rewrite of that
+# clean prefix is refused before any session is re-paid.
+REPORT_COMMENT_HEADER = "## Reviewer agent report"
+REPORT_WALK_LINE_RE = re.compile(
+    r"^Reviewed walk: `([0-9a-f]{7,40})\.\.\.([0-9a-f]{7,40})` \(\d+ commit\(s\)\)\.$"
+)
+REPORT_COMMIT_SECTION_RE = re.compile(r"^### Commit ([0-9a-f]{7,40}):")
+REPORT_FINDINGS_LINE_RE = re.compile(r"^-\s*\*\*Findings\*\*:\s*(\d+)")
 # The per-commit size edge gates the review at the door (R8): a
 # commit over R8's budget is the dominant cause of a reviewer
 # session that ends without a JSON answer - the session pages the
@@ -1105,6 +1129,162 @@ def drop_stale_checkpoint_store(*, path: Path, reason: str) -> None:
         " removing it, the walk starts over."
     )
     path.unlink(missing_ok=True)
+
+
+def parse_report_walk(*, comment_body: str) -> tuple[str, list[tuple[str, bool]]] | None:
+    """Parse one aggregated report comment into its walk base and its commit slots.
+
+    The registry is the record: the prefix guard reads the last
+    posted report and needs its walk base and, per commit section,
+    whether the report judged the slot clean (zero findings). A
+    composition or goal section never dirties a commit slot. None
+    when the comment is not an aggregated report or its binding
+    lines are unreadable - never a guess.
+    """
+    if not comment_body.startswith(REPORT_COMMENT_HEADER):
+        return None
+    walk_base_sha: str | None = None
+    commit_slots: list[tuple[str, bool]] = []
+    in_commit_section = False
+    for raw_line in comment_body.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("### "):
+            in_commit_section = False
+        walk_match = REPORT_WALK_LINE_RE.match(stripped)
+        if walk_match is not None:
+            walk_base_sha = walk_match.group(1)
+            continue
+        commit_match = REPORT_COMMIT_SECTION_RE.match(stripped)
+        if commit_match is not None:
+            commit_slots.append((commit_match.group(1), True))
+            in_commit_section = True
+            continue
+        if not in_commit_section:
+            continue
+        findings_match = REPORT_FINDINGS_LINE_RE.match(stripped)
+        if findings_match is not None and int(findings_match.group(1)) > 0:
+            commit_slots[-1] = (commit_slots[-1][0], False)
+    if walk_base_sha is None or not commit_slots:
+        return None
+    return walk_base_sha, commit_slots
+
+
+def extract_last_report_body(
+    *,
+    registry_comments: Sequence[Mapping[str, object]],
+) -> tuple[str, bool] | None:
+    """The last aggregated report body, and whether a reset stands after it.
+
+    None when no aggregated report is on the record. The registry is
+    chronological: the last report is the record the guard defends,
+    and a reset comment standing after it voids the guard.
+    """
+    last_report_body: str | None = None
+    last_report_position = -1
+    last_reset_position = -1
+    for position, comment in enumerate(registry_comments):
+        body = comment.get("body")
+        body_text = body.strip() if isinstance(body, str) else ""
+        if not body_text:
+            continue
+        if body_text.startswith(REPORT_COMMENT_HEADER):
+            last_report_body = body_text
+            last_report_position = position
+        elif body_text.startswith(REVIEW_RESET_COMMENT_HEADER):
+            last_reset_position = position
+    if last_report_body is None:
+        return None
+    return last_report_body, last_reset_position > last_report_position
+
+
+def clean_report_prefix(*, commit_slots: Sequence[tuple[str, bool]]) -> list[str]:
+    """The SHAs of the report's leading clean slots, in walk order."""
+    clean_prefix: list[str] = []
+    for slot_sha, clean in commit_slots:
+        if not clean:
+            break
+        clean_prefix.append(slot_sha)
+    return clean_prefix
+
+
+def prefix_divergence_reason(
+    *,
+    clean_prefix: Sequence[str],
+    commit_shas: Sequence[str],
+) -> str | None:
+    """The refusal naming the first clean-reviewed commit the walk rewrote."""
+    for position, slot_sha in enumerate(clean_prefix):
+        if position >= len(commit_shas) or not commit_shas[position].startswith(slot_sha):
+            return (
+                f"commit {slot_sha[:SHORT_SHA_LENGTH]}, judged clean by the"
+                " last report of this pull request, is not commit"
+                f" {position + 1} of the current walk - the clean-reviewed"
+                " prefix was rewritten. Restore the prefix (reset the branch"
+                " to the state before the rewrite and redo the fix without"
+                " touching the prefix), or cure the finding in the single"
+                " Review-Fix trailer commit (Decision 2), or run the"
+                f" explicit review reset ({REVIEW_RESET_VARIABLE}=1)."
+            )
+    return None
+
+
+def registry_rewrite_refusal(
+    *,
+    registry_comments: Sequence[Mapping[str, object]],
+    walk_base_sha: str,
+    commit_shas: Sequence[str],
+    pull_request_number: int,
+) -> str | None:
+    """Refuse a rewrite of the clean-reviewed prefix of the last report.
+
+    The incremental walk holds its prefix contract in the checkpoint
+    store (issue #139, Decision 1); the default walk held none - the
+    last aggregated report named commits the sessions had already
+    judged clean, a rewrite re-paid every one of them without a
+    whisper, and the rework loop could churn the branch for free.
+    The registry is the record (ADR-0005): this guard extends the
+    same contract to every walk. A commit the last report judged
+    clean may never be rewritten - a standing cure belongs to the
+    single ``Review-Fix:`` trailer commit (Decision 2), which
+    amends at the head without touching the prefix. Commits at or
+    after the first faulted slot are rework territory, a moved walk
+    base is a rebase (ADR-0022), never a refusal, and the explicit
+    reset (Decision 3) voids the guard and posts the reset comment -
+    never silent.
+    """
+    report = extract_last_report_body(registry_comments=registry_comments)
+    if report is None or report[1]:
+        # No report on the record, or an explicit reset (Decision 3)
+        # stands after it: no guard.
+        return None
+    report_body = report[0]
+    parsed = parse_report_walk(comment_body=report_body)
+    if parsed is None:
+        # A damaged report never refuses: fail open on parse, the
+        # sessions still produce a fresh record.
+        return None
+    report_base_sha, commit_slots = parsed
+    if report_base_sha != walk_base_sha:
+        # The base moved: a rebase (ADR-0022), never a rewrite.
+        return None
+    clean_prefix = clean_report_prefix(commit_slots=commit_slots)
+    reason = prefix_divergence_reason(clean_prefix=clean_prefix, commit_shas=commit_shas)
+    if reason is None:
+        return None
+    if review_reset_enabled():
+        post_comment_body(
+            pull_request_number=pull_request_number,
+            comment_text=(
+                f"{REVIEW_RESET_COMMENT_HEADER}\n\n"
+                f"Pull request #{pull_request_number}: the registry rewrite"
+                f" guard was voided by {REVIEW_RESET_VARIABLE}=1 (explicit"
+                " reset request). The walk starts over in full. This comment"
+                " is registry memory: later slot reviews read it."
+            ),
+        )
+        print("Review reset: the registry rewrite guard was voided - full walk.")
+        return None
+    return reason
 
 
 def inspect_checkpoint_payload(
@@ -2316,6 +2496,39 @@ def rebase_onto_base(*, base_ref: str) -> None:
     run_git(arguments=["rebase", f"origin/{base_ref}"])
 
 
+def collect_door_refusals(
+    *,
+    commit_shas: list[str],
+    size_refusal: str | None,
+    precondition_refusal: str | None,
+    repository_slug: str,
+    pull_request_number: int,
+    walk_base_sha: str,
+) -> tuple[list[dict[str, object]] | None, str | None]:
+    """Gather the door refusals; the first one wins.
+
+    Returns the registry comments (the walk reuses them for the birth
+    verdicts) and the first refusal found, if any, in door order:
+    preconditions, registry rewrite, commit size.
+    """
+    if not commit_shas:
+        return None, precondition_refusal
+    registry_comments = fetch_registry_comments(
+        repository_slug=repository_slug,
+        pull_request_number=pull_request_number,
+    )
+    rewrite_refusal = registry_rewrite_refusal(
+        registry_comments=registry_comments,
+        walk_base_sha=walk_base_sha,
+        commit_shas=commit_shas,
+        pull_request_number=pull_request_number,
+    )
+    for refusal in (precondition_refusal, rewrite_refusal, size_refusal):
+        if refusal is not None:
+            return registry_comments, refusal
+    return registry_comments, None
+
+
 def run_review(*, arguments: argparse.Namespace) -> int:
     """Entry point: pull request number in, aggregated verdict out."""
     repository_slug = resolve_repository_slug()
@@ -2347,12 +2560,19 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_CODE_CRITERIA_UNMET
+    walk_base_sha = run_git(arguments=["rev-parse", f"origin/{base_ref}"]).strip()
     size_refusal = commit_size_refusal(commit_shas=commit_shas) if commit_shas else None
-    refusal = refusal_reason if refusal_reason is not None else size_refusal
+    registry_comments, refusal = collect_door_refusals(
+        commit_shas=commit_shas,
+        size_refusal=size_refusal,
+        precondition_refusal=refusal_reason,
+        repository_slug=repository_slug,
+        pull_request_number=arguments.pr_number,
+        walk_base_sha=walk_base_sha,
+    )
     if refusal is not None:
         print(f"Review refused: {refusal}.", file=sys.stderr)
         return EXIT_CODE_PRECONDITIONS_UNMET
-    walk_base_sha = run_git(arguments=["rev-parse", f"origin/{base_ref}"]).strip()
     goal_text = load_pr_goal(pull_request=pull_request)
     write_pr_goal(goal_text=goal_text, review_directory=REVIEW_DIRECTORY)
     reviewer_model, profile_note = resolve_reviewer_model(
@@ -2373,14 +2593,8 @@ def run_review(*, arguments: argparse.Namespace) -> int:
         )
     assembly = assembly_review_enabled()
     incremental = incremental_review_enabled() or assembly
-    registry_comments = (
-        fetch_registry_comments(
-            repository_slug=repository_slug,
-            pull_request_number=arguments.pr_number,
-        )
-        if incremental
-        else None
-    )
+    if not incremental:
+        registry_comments = None
     birth_verdicts = (
         extract_birth_verdicts(comments=registry_comments)
         if assembly and registry_comments is not None
