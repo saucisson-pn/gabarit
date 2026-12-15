@@ -2240,6 +2240,54 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     subparser.set_defaults(runner=run_birth_review)
 
 
+def review_commit_with_session(
+    *,
+    goal_text: str,
+    commit_sha: str,
+    commit_index: int,
+    commit_message_text: str,
+    decisions: Sequence[tuple[str, str]],
+    slot_records: Sequence[SlotReviewRecord],
+    reviewer_model: str,
+    sessions_root: Path,
+) -> tuple[list[session.ReviewFinding], list[str]]:
+    """Pay one reviewer session for one commit and close its findings.
+
+    Builds the commit's bundle (with its slot memory and gate record),
+    runs the isolated session, and enforces the checklist closure
+    (ADR-0026) against the commit's own diff. Returns the accepted
+    findings and the closure refusals.
+    """
+    bundle_text = build_commit_bundle(
+        goal_text=goal_text,
+        commit_sha=commit_sha,
+        commit_message_text=commit_message_text,
+        commit_diff_text=commit_diff(commit_sha=commit_sha),
+        decisions=decisions,
+        slot_memory_text=render_slot_memory(slot_records=slot_records),
+        gate_record_text=read_gate_record_for_head(head_sha=commit_sha),
+    )
+    bundle_path = REVIEW_DIRECTORY / f"commit-{commit_index:02d}.md"
+    REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    bundle_path.write_text(bundle_text, encoding="utf-8")
+    answer_text = session.run_reviewer_session(
+        model_name=reviewer_model,
+        bundle_path=bundle_path,
+        session_directory=sessions_root / f"commit-{commit_index:02d}",
+    )
+    try:
+        findings = session.evaluate_answer(answer_text=answer_text)
+    except session.ReviewProtocolError as protocol_error:
+        raise session.ReviewProtocolError(
+            f"the reviewer answer for commit {commit_sha} violated the contract: {protocol_error}"
+        ) from protocol_error
+    accepted_findings, commit_refused = enforce_finding_closure(
+        findings=findings,
+        diff_paths=commit_touched_paths(commit_sha=commit_sha),
+    )
+    return accepted_findings, commit_refused
+
+
 def run_commit_walk(
     *,
     goal_text: str,
@@ -2279,6 +2327,15 @@ def run_commit_walk(
     verdict with findings stops the walk with those findings, and
     a commit without a matching verdict is reviewed as usual.
     """
+    if review_batch_enabled():
+        return run_batched_commit_walk(
+            goal_text=goal_text,
+            commit_shas=commit_shas,
+            decisions=decisions,
+            reviewer_model=reviewer_model,
+            sessions_root=sessions_root,
+            walk_inputs=walk_inputs,
+        )
     inputs = walk_inputs if walk_inputs is not None else WalkInputs()
     incremental, incremental_state, registry_comments, birth_verdicts = (
         inputs.incremental,
@@ -2334,33 +2391,15 @@ def run_commit_walk(
                 if registry_comments is not None
                 else []
             )
-            bundle_text = build_commit_bundle(
+            accepted_findings, commit_refused = review_commit_with_session(
                 goal_text=goal_text,
                 commit_sha=commit_sha,
+                commit_index=commit_index,
                 commit_message_text=commit_message_text,
-                commit_diff_text=commit_diff(commit_sha=commit_sha),
                 decisions=decisions,
-                slot_memory_text=render_slot_memory(slot_records=slot_records),
-                gate_record_text=read_gate_record_for_head(head_sha=commit_sha),
-            )
-            bundle_path = REVIEW_DIRECTORY / f"commit-{commit_index:02d}.md"
-            REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
-            bundle_path.write_text(bundle_text, encoding="utf-8")
-            answer_text = session.run_reviewer_session(
-                model_name=reviewer_model,
-                bundle_path=bundle_path,
-                session_directory=sessions_root / f"commit-{commit_index:02d}",
-            )
-            try:
-                findings = session.evaluate_answer(answer_text=answer_text)
-            except session.ReviewProtocolError as protocol_error:
-                raise session.ReviewProtocolError(
-                    f"the reviewer answer for commit {commit_sha}"
-                    f" violated the contract: {protocol_error}"
-                ) from protocol_error
-            accepted_findings, commit_refused = enforce_finding_closure(
-                findings=findings,
-                diff_paths=commit_touched_paths(commit_sha=commit_sha),
+                slot_records=slot_records,
+                reviewer_model=reviewer_model,
+                sessions_root=sessions_root,
             )
             refused_walk_findings.extend(commit_refused)
             for refusal in commit_refused:
