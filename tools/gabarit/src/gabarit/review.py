@@ -86,6 +86,20 @@ unmet) - the merge lands only a fast-forward of the reviewed head
 (ADR-0016), so a stale base wastes the whole walk, and the rebase
 that follows voids every SHA of the coverage record.
 
+Setting ``GABARIT_REVIEW_BATCH`` (default off, ADR-0021 draft
+amendment, owner directive of 2026-12-15, chat; engineering-rules
+N1) batches the walk's reviewer sessions: consecutive commits that
+each need a session share ONE session while their summed probe
+count (additions plus deletions, tests excluded) stays within
+``GABARIT_REVIEW_BATCH_MAX_LINES`` (default 350) - the measured
+session cost is fixed per session, not per line, so the cap buys
+the flat zone whole. Every finding names its commit by full SHA,
+the checklist closure runs per member against that member's diff
+(ADR-0026), and the stop is the batch's: the first faulty member
+stops the walk, every faulty member's findings are on the stop
+comment's record, and the members before it are checkpointed
+clean. Flag off, the walk is byte-for-byte the previous behavior.
+
 The default walk holds the same prefix contract through the registry
 (Decision 1, extended): before any session is paid, the driver reads
 the pull request's last aggregated report - the record, not a local
@@ -148,6 +162,7 @@ subprocess, never an HTTP client (ADR-0001).
 
 import fnmatch
 import json
+import os
 import re
 import shutil
 import sys
@@ -201,6 +216,14 @@ EXIT_CODE_PRECONDITIONS_UNMET = 3  # the review never started: not a verdict, no
 INCREMENTAL_REVIEW_VARIABLE = "GABARIT_INCREMENTAL_REVIEW"
 ASSEMBLY_REVIEW_VARIABLE = "GABARIT_ASSEMBLY_REVIEW"
 REVIEW_RESET_VARIABLE = "GABARIT_REVIEW_RESET"
+# The batched walk (ADR-0021 draft amendment, owner directive of
+# 2026-12-15, chat): consecutive commits share one reviewer session
+# while their summed diff stays under the cap - the session cost is
+# fixed per session, not per line, so the cap spends it where the
+# measured flat zone ends. Default off (engineering-rules N1).
+REVIEW_BATCH_VARIABLE = "GABARIT_REVIEW_BATCH"
+REVIEW_BATCH_MAX_LINES_VARIABLE = "GABARIT_REVIEW_BATCH_MAX_LINES"
+DEFAULT_REVIEW_BATCH_MAX_LINES = 350  # the owner's cap: one lot, at most 350 changed lines
 REVIEW_RESET_COMMENT_HEADER = "## Review driver reset"
 REVIEW_FIX_TRAILER = "Review-Fix:"
 CHECKPOINT_DIRECTORY_NAME = "checkpoints"
@@ -279,7 +302,10 @@ class CommitWalkOutcome:
     a stop, not a checkpoint - the fixed replacement is reviewed
     fresh under its own SHA (issue #139). ``refused_findings`` names
     the findings the checklist closure refused (ADR-0026): they
-    never gate and never checkpoint.
+    never gate and never checkpoint. ``stopped_batch`` carries every
+    faulty member of the stopping batch, in walk order (a one-commit
+    stop carries one): the batched walk never drops a finding a
+    session saw - the registry is the memory (ADR-0026).
     """
 
     commit_reviews: list[CommitReview]
@@ -287,6 +313,7 @@ class CommitWalkOutcome:
     stopped_index: int | None
     stopped_review: CommitReview | None
     refused_findings: list[str]
+    stopped_batch: tuple[CommitReview, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -815,6 +842,46 @@ def build_commit_bundle(
     )
 
 
+def build_batch_bundle(
+    *,
+    goal_text: str,
+    commit_shas: Sequence[str],
+    commit_messages: Sequence[str],
+    commit_diffs: Sequence[str],
+    decisions: Sequence[tuple[str, str]],
+    slot_memory_texts: Sequence[str | None],
+    gate_record_text: str | None = None,
+) -> str:
+    """Build one batch bundle: every member's message, memory, and diff.
+
+    One session reviews the whole batch, so the bundle carries one
+    section per member - its full SHA, its message, its frozen slot
+    memory - and one diff section per member headed by the same SHA
+    the session's findings must name (the batched walk, ADR-0021
+    draft amendment): attribution is data, never guesswork.
+    """
+    commit_sections: list[str] = []
+    for member_sha, member_message, member_memory in zip(
+        commit_shas, commit_messages, slot_memory_texts, strict=True
+    ):
+        member_block = f"### Commit {member_sha}\n\n{member_message}"
+        if member_memory is not None:
+            member_block = f"{member_block}\n\n{member_memory}"
+        commit_sections.append(member_block)
+    diff_sections: list[str] = []
+    for member_sha, member_diff in zip(commit_shas, commit_diffs, strict=True):
+        diff_sections.append(f"### Diff of commit {member_sha}\n\n{member_diff}")
+    return render_bundle(
+        diff_text="\n\n".join(diff_sections),
+        description_text=goal_text,
+        decisions=decisions,
+        commit_section="\n\n".join(commit_sections),
+        commit_section_title="COMMITS UNDER REVIEW (ONE SESSION, WALK ORDER)",
+        memory_section=None,
+        gate_record_text=gate_record_text,
+    )
+
+
 def _load_gate_record(*, head_sha: str) -> dict[str, object] | None:
     """The parsed run record when it is readable and attests this head."""
     try:
@@ -1027,6 +1094,34 @@ def incremental_review_enabled() -> bool:
     (engineering-rules N1, issue #139).
     """
     return read_flag_setting(variable_name=INCREMENTAL_REVIEW_VARIABLE)
+
+
+def review_batch_enabled() -> bool:
+    """Read ``GABARIT_REVIEW_BATCH``: the batched walk (ADR-0021 draft).
+
+    Fail-closed like every flag (sessions.read_flag_setting): absent or
+    unrecognized is OFF - the walk never batches on its own
+    (engineering-rules N1).
+    """
+    return read_flag_setting(variable_name=REVIEW_BATCH_VARIABLE)
+
+
+def review_batch_max_lines() -> int:
+    """Read ``GABARIT_REVIEW_BATCH_MAX_LINES``: the batch cap, default 350.
+
+    The count is the probe's own (additions plus deletions, tests
+    excluded) - the same lines R8 budgets, so a batch under the cap is a
+    diff one reviewer session actually reads. An invalid value fails
+    closed (exit 2, the shared reader contract): a typo never silently
+    changes the review protocol. A value below 1 is invalid the same
+    way - the owner's cap is a size, not a switch.
+    """
+    raw_value = os.environ.get(REVIEW_BATCH_MAX_LINES_VARIABLE, "").strip()
+    if not raw_value:
+        return DEFAULT_REVIEW_BATCH_MAX_LINES
+    if not (raw_value.isascii() and raw_value.isdigit()) or int(raw_value) < 1:
+        raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE)
+    return int(raw_value)
 
 
 def resolve_checkpoint_path(*, pull_request_number: int) -> Path:
@@ -1564,58 +1659,76 @@ def single_commit_evidence_refusals(
 def render_progress_comment(
     *,
     pull_request_number: int,
-    commit_review: CommitReview,
-    commit_position: int,
+    commit_reviews: Sequence[CommitReview],
+    first_position: int,
     total_commits: int,
     fix_cycle: int,
 ) -> str:
     """The fail-fast stop comment: the findings now, never a merge ticket.
 
-    The header is deliberately not the aggregated report's, and no
-    ``reviewed head:`` or ``Reviewed walk:`` line appears here: the
-    merge driver and the sync gate parse those lines back, and a
-    partial walk must never read as a verdict (issues #41, #50).
+    One findings block per faulty commit of the stopping batch (a
+    one-commit stop posts exactly one, as ever): the registry is the
+    reviewer's memory (ADR-0026), so a finding a session saw is never
+    dropped, batched or not. The header is deliberately not the
+    aggregated report's, and no ``reviewed head:`` or ``Reviewed
+    walk:`` line appears here: the merge driver and the sync gate
+    parse those lines back, and a partial walk must never read as a
+    verdict (issues #41, #50).
     """
-    return (
-        "\n".join(
-            [
-                PROGRESS_COMMENT_HEADER,
-                "",
-                f"Pull request #{pull_request_number}: the incremental review"
-                f" stopped at commit {commit_position + 1} of {total_commits}"
-                f" (`{commit_review.sha[:SHORT_SHA_LENGTH]}`: {commit_review.subject}).",
-                "",
-                "This is not a review report: no verdict, no merge ticket. The"
-                " merge driver still requires the aggregated report of a"
-                " completed walk over the current head.",
-                "",
-                session.render_commit_section(
-                    commit_label=(
-                        f"Findings of commit {commit_review.sha[:SHORT_SHA_LENGTH]}"
-                        f" ({commit_review.subject})"
-                    ),
-                    findings=commit_review.findings,
-                ),
-                "",
-                f"Progress: the first {commit_position} commit(s) of the walk"
-                " are reviewed clean and checkpointed by SHA - a re-run pays"
-                " only the suffix, never the prefix.",
-                "",
-                f"Fix cycle {fix_cycle} for this commit slot. Fix the"
-                " commit itself (amend it, rebase the rest of the branch"
-                " on it), push (force-with-lease), wait for CI, then"
-                " re-run `make review PR=...`. Rewriting"
-                " this feature branch before its merge is the incremental"
-                " contract (ADR-0021); `daily` and `main` stay unwritable"
-                " as ever. The validated commits below this faulty slot are"
-                " FROZEN: fix this slot and anything above it only - a run"
-                " whose head no longer carries the validated prefix is"
-                " refused (exit 3, preconditions unmet), never silently"
-                " re-walked (Decision 1).",
-            ]
+    first_review = commit_reviews[0]
+    lines: list[str] = [
+        PROGRESS_COMMENT_HEADER,
+        "",
+        f"Pull request #{pull_request_number}: the incremental review"
+        f" stopped at commit {first_position + 1} of {total_commits}"
+        f" (`{first_review.sha[:SHORT_SHA_LENGTH]}`: {first_review.subject}).",
+        "",
+    ]
+    if len(commit_reviews) > 1:
+        lines.append(
+            f"The stopping batch carries findings on {len(commit_reviews)}"
+            " commit(s) - every finding is on the record below. The"
+            " rework fixes each faulty commit itself (amend, rebase the"
+            " rest of the branch on it), and every rewritten slot is"
+            " re-reviewed against this record."
         )
-        + "\n"
+        lines.append("")
+    lines.append(
+        "This is not a review report: no verdict, no merge ticket. The"
+        " merge driver still requires the aggregated report of a"
+        " completed walk over the current head."
     )
+    lines.append("")
+    for entry in commit_reviews:
+        lines.append(
+            session.render_commit_section(
+                commit_label=(
+                    f"Findings of commit {entry.sha[:SHORT_SHA_LENGTH]} ({entry.subject})"
+                ),
+                findings=entry.findings,
+            )
+        )
+        lines.append("")
+    lines.append(
+        f"Progress: the first {first_position} commit(s) of the walk"
+        " are reviewed clean and checkpointed by SHA - a re-run pays"
+        " only the suffix, never the prefix."
+    )
+    lines.append("")
+    lines.append(
+        f"Fix cycle {fix_cycle} for this commit slot. Fix the"
+        " commit itself (amend it, rebase the rest of the branch"
+        " on it), push (force-with-lease), wait for CI, then"
+        " re-run `make review PR=...`. Rewriting"
+        " this feature branch before its merge is the incremental"
+        " contract (ADR-0021); `daily` and `main` stay unwritable"
+        " as ever. The validated commits below this faulty slot are"
+        " FROZEN: fix this slot and anything above it only - a run"
+        " whose head no longer carries the validated prefix is"
+        " refused (exit 3, preconditions unmet), never silently"
+        " re-walked (Decision 1)."
+    )
+    return "\n".join(lines) + "\n"
 
 
 def post_comment_body(*, pull_request_number: int, comment_text: str) -> None:
@@ -2478,8 +2591,8 @@ def handle_stopped_walk(
         pull_request_number=pull_request_number,
         comment_text=render_progress_comment(
             pull_request_number=pull_request_number,
-            commit_review=outcome.stopped_review,
-            commit_position=outcome.stopped_index,
+            commit_reviews=(outcome.stopped_review,),
+            first_position=outcome.stopped_index,
             total_commits=total_commits,
             fix_cycle=fix_cycle,
         ),
