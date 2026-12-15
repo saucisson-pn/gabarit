@@ -192,7 +192,7 @@ from gabarit.sessions import read_flag_setting
 
 if TYPE_CHECKING:
     import argparse
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
 
 REVIEW_DIRECTORY = REPOSITORY_ROOT / ".review"
@@ -2414,6 +2414,382 @@ def run_commit_walk(
     )
 
 
+def next_batch_positions(
+    *,
+    commit_shas: Sequence[str],
+    start_position: int,
+    resume_reviews: Sequence[CommitReview],
+    birth_verdicts: Mapping[str, list[session.ReviewFinding]] | None,
+    max_lines: int,
+) -> list[int]:
+    """The consecutive positions sharing one batch session from a start.
+
+    A member joins only when it would pay a session of its own (not a
+    checkpointed resume, not a registry birth verdict) and only while
+    the summed probe count stays within the cap. The starting commit
+    always forms a batch, over the cap or not: admission is the size
+    door's job (R8), never this cap's.
+    """
+    positions = [start_position]
+    total_lines = probe.commit_changed_lines(commit=commit_shas[start_position])
+    while positions[-1] + 1 < len(commit_shas):
+        next_position = positions[-1] + 1
+        if (
+            next_position < len(resume_reviews)
+            and resume_reviews[next_position].sha == commit_shas[next_position]
+        ):
+            break
+        if birth_verdicts is not None and commit_shas[next_position] in birth_verdicts:
+            break
+        next_lines = probe.commit_changed_lines(commit=commit_shas[next_position])
+        if total_lines + next_lines > max_lines:
+            break
+        positions.append(next_position)
+        total_lines += next_lines
+    return positions
+
+
+def batched_sessionless_review(
+    *,
+    commit_shas: Sequence[str],
+    position: int,
+    resume_reviews: Sequence[CommitReview],
+    birth_verdicts: Mapping[str, list[session.ReviewFinding]] | None,
+) -> tuple[CommitReview, bool] | None:
+    """The review consumed without a session, and whether it may stop the walk.
+
+    None: this position pays a session (a stale cache, or no registry
+    verdict). The bool says the review came from the registry's birth
+    verdict: its findings stop the incremental walk (ADR-0021 draft).
+    A checkpointed resume never stops - its review is settled data.
+    """
+    commit_sha = commit_shas[position]
+    if position < len(resume_reviews):
+        resumed_review = resume_reviews[position]
+        if resumed_review.sha != commit_sha:
+            print(
+                f"Warning: the checkpointed review at position {position + 1}"
+                f" names {resumed_review.sha[:SHORT_SHA_LENGTH]} but the walk carries"
+                f" {commit_sha[:SHORT_SHA_LENGTH]} - the cache is stale for this slot,"
+                " the session is re-paid (issue #159)."
+            )
+        else:
+            print(
+                f"Commit {commit_sha[:SHORT_SHA_LENGTH]}:"
+                " re-used from the checkpoint - no session re-paid."
+            )
+            return resumed_review, False
+    birth_findings = birth_verdicts.get(commit_sha) if birth_verdicts is not None else None
+    if birth_findings is None:
+        return None
+    if birth_findings:
+        print(
+            f"Commit {commit_sha[:SHORT_SHA_LENGTH]}: the birth verdict"
+            f" on the registry carries {len(birth_findings)} finding(s)"
+            " - the walk stops here (ADR-0021 draft)."
+        )
+    else:
+        print(
+            f"Commit {commit_sha[:SHORT_SHA_LENGTH]}: clean birth verdict"
+            " on the registry - no session re-paid."
+        )
+    return (
+        CommitReview(
+            sha=commit_sha,
+            subject=commit_subject(commit_sha=commit_sha),
+            findings=list(birth_findings),
+        ),
+        True,
+    )
+
+
+def run_batch_session(
+    *,
+    goal_text: str,
+    commit_shas: Sequence[str],
+    batch_positions: Sequence[int],
+    registry_comments: Sequence[Mapping[str, object]] | None,
+    decisions: Sequence[tuple[str, str]],
+    reviewer_model: str,
+    sessions_root: Path,
+) -> tuple[dict[int, list[session.ReviewFinding]], list[str]]:
+    """One batch's session: the bundle, the answer, the per-member closure.
+
+    Returns every member's accepted findings keyed by position, and
+    the closure's refusals (named, never counted, ADR-0026). An answer
+    that names a commit outside the batch is a protocol violation:
+    fail closed, never guess.
+    """
+    batch_label = f"batch-{batch_positions[0] + 1:02d}-{batch_positions[-1] + 1:02d}"
+    slot_memory_texts: list[str | None] = []
+    for batch_position in batch_positions:
+        slot_records = (
+            extract_slot_reviews(
+                comments=registry_comments,
+                slot_position=batch_position,
+            )
+            if registry_comments is not None
+            else []
+        )
+        slot_memory_texts.append(render_slot_memory(slot_records=slot_records))
+    bundle_text = build_batch_bundle(
+        goal_text=goal_text,
+        commit_shas=[commit_shas[batch_position] for batch_position in batch_positions],
+        commit_messages=[
+            commit_message(commit_sha=commit_shas[batch_position])
+            for batch_position in batch_positions
+        ],
+        commit_diffs=[
+            commit_diff(commit_sha=commit_shas[batch_position])
+            for batch_position in batch_positions
+        ],
+        decisions=decisions,
+        slot_memory_texts=slot_memory_texts,
+        gate_record_text=read_gate_record_for_head(head_sha=commit_shas[batch_positions[-1]]),
+    )
+    REVIEW_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    bundle_path = REVIEW_DIRECTORY / f"{batch_label}.md"
+    bundle_path.write_text(bundle_text, encoding="utf-8")
+    answer_text = session.run_reviewer_batch_session(
+        model_name=reviewer_model,
+        bundle_path=bundle_path,
+        session_directory=sessions_root / batch_label,
+    )
+    try:
+        attributed_findings = session.parse_batch_report(answer_text=answer_text)
+    except session.ReviewProtocolError as protocol_error:
+        raise session.ReviewProtocolError(
+            f"the reviewer answer for {batch_label} violated the contract: {protocol_error}"
+        ) from protocol_error
+    position_by_sha = {
+        commit_shas[batch_position]: batch_position for batch_position in batch_positions
+    }
+    findings_by_position: dict[int, list[session.ReviewFinding]] = {
+        batch_position: [] for batch_position in batch_positions
+    }
+    refused_findings: list[str] = []
+    for finding_sha, finding in attributed_findings:
+        finding_position = position_by_sha.get(finding_sha)
+        if finding_position is None:
+            raise session.ReviewProtocolError(
+                f"the batch answer attributes a finding to"
+                f" {finding_sha[:SHORT_SHA_LENGTH]}, a commit outside the"
+                f" batch under review ({batch_label})"
+            )
+        accepted_findings, member_refused = enforce_finding_closure(
+            findings=[finding],
+            diff_paths=commit_touched_paths(commit_sha=commit_shas[finding_position]),
+        )
+        refused_findings.extend(member_refused)
+        findings_by_position[finding_position].extend(accepted_findings)
+    return findings_by_position, refused_findings
+
+
+def batched_stop_outcome(
+    *,
+    commit_shas: Sequence[str],
+    walk: list[CommitWalkEntry],
+    batch_positions: Sequence[int],
+    findings_by_position: Mapping[int, list[session.ReviewFinding]],
+    commit_reviews: list[CommitReview],
+    refused_walk_findings: list[str],
+    checkpoint_prefix: Callable[[], None],
+) -> CommitWalkOutcome:
+    """The stop record when a batch carries findings in incremental mode.
+
+    The first member carrying findings stops the walk; every member
+    before it is checkpointed clean, and every faulty member of the
+    batch is on the stopped batch's record - the registry is the
+    memory, no finding a session saw is dropped.
+    """
+    faulty_positions = [
+        batch_position for batch_position in batch_positions if findings_by_position[batch_position]
+    ]
+    first_faulty = faulty_positions[0]
+    for batch_position in batch_positions:
+        if batch_position >= first_faulty:
+            break
+        commit_reviews.append(
+            CommitReview(
+                sha=commit_shas[batch_position],
+                subject=walk[batch_position].subject,
+                findings=[],
+            )
+        )
+        checkpoint_prefix()
+    stopped_batch = tuple(
+        CommitReview(
+            sha=commit_shas[batch_position],
+            subject=walk[batch_position].subject,
+            findings=findings_by_position[batch_position],
+        )
+        for batch_position in faulty_positions
+    )
+    return CommitWalkOutcome(
+        commit_reviews=commit_reviews,
+        walk=walk,
+        stopped_index=first_faulty,
+        stopped_review=stopped_batch[0],
+        refused_findings=refused_walk_findings,
+        stopped_batch=stopped_batch,
+    )
+
+
+def run_batched_commit_walk(
+    *,
+    goal_text: str,
+    commit_shas: Sequence[str],
+    decisions: Sequence[tuple[str, str]],
+    reviewer_model: str,
+    sessions_root: Path,
+    walk_inputs: WalkInputs | None = None,
+) -> CommitWalkOutcome:
+    """Run one isolated reviewer session per batch of consecutive commits.
+
+    The batched walk (ADR-0021 draft amendment, owner directive of
+    2026-12-15): consecutive commits that each need a session share
+    ONE reviewer session while their summed probe count (additions
+    plus deletions, tests excluded) stays within the cap - the
+    measured session cost is fixed per session, not per line.
+
+    Every finding names the commit it flags by full SHA; the
+    checklist closure runs per member against that member's own diff
+    (ADR-0026). The stop is the batch's: the first member carrying
+    findings stops the walk, the members before it are checkpointed
+    clean, and EVERY faulty member of the batch is on the stop
+    comment's record - the registry is the memory, no finding a
+    session saw is ever dropped.
+
+    Everything else is the incremental walk's own contract
+    (ADR-0021 draft): the checkpointed prefix is never re-paid, a
+    birth verdict is consumed by SHA without a session, and the
+    walk, not the verdicts, stays the only gate record.
+    """
+    inputs = walk_inputs if walk_inputs is not None else WalkInputs()
+    incremental = inputs.incremental
+    registry_comments = inputs.registry_comments
+    birth_verdicts = inputs.birth_verdicts
+    state = inputs.incremental_state or IncrementalWalkState(
+        checkpoint_path=None,
+        pull_request_number=0,
+        walk_base_sha="",
+        fix_cycles={},
+    )
+    max_lines = review_batch_max_lines()
+    resume_reviews = list(state.resume_reviews)
+    commit_reviews: list[CommitReview] = []
+    walk: list[CommitWalkEntry] = []
+    refused_walk_findings: list[str] = []
+
+    def checkpoint_prefix() -> None:
+        if incremental and state.checkpoint_path is not None:
+            save_checkpoint_store(
+                path=state.checkpoint_path,
+                pull_request_number=state.pull_request_number,
+                walk_base_sha=state.walk_base_sha,
+                commit_reviews=commit_reviews,
+                fix_cycles=state.fix_cycles,
+            )
+
+    index = 0
+    while index < len(commit_shas):
+        position = index
+        commit_sha = commit_shas[position]
+        walk.append(
+            CommitWalkEntry(
+                sha=commit_sha,
+                subject=commit_subject(commit_sha=commit_sha),
+                message=commit_message(commit_sha=commit_sha),
+            )
+        )
+        consumed = batched_sessionless_review(
+            commit_shas=commit_shas,
+            position=position,
+            resume_reviews=resume_reviews,
+            birth_verdicts=birth_verdicts,
+        )
+        if consumed is not None:
+            member_review, from_registry = consumed
+            if incremental and from_registry and member_review.findings:
+                return CommitWalkOutcome(
+                    commit_reviews=commit_reviews,
+                    walk=walk,
+                    stopped_index=position,
+                    stopped_review=member_review,
+                    refused_findings=refused_walk_findings,
+                    stopped_batch=(member_review,),
+                )
+            commit_reviews.append(member_review)
+            checkpoint_prefix()
+            index += 1
+            continue
+        batch_positions = next_batch_positions(
+            commit_shas=commit_shas,
+            start_position=position,
+            resume_reviews=resume_reviews,
+            birth_verdicts=birth_verdicts,
+            max_lines=max_lines,
+        )
+        for batch_position in batch_positions[1:]:
+            batch_sha = commit_shas[batch_position]
+            walk.append(
+                CommitWalkEntry(
+                    sha=batch_sha,
+                    subject=commit_subject(commit_sha=batch_sha),
+                    message=commit_message(commit_sha=batch_sha),
+                )
+            )
+        findings_by_position, batch_refused = run_batch_session(
+            goal_text=goal_text,
+            commit_shas=commit_shas,
+            batch_positions=batch_positions,
+            registry_comments=registry_comments,
+            decisions=decisions,
+            reviewer_model=reviewer_model,
+            sessions_root=sessions_root,
+        )
+        refused_walk_findings.extend(batch_refused)
+        for refusal in batch_refused:
+            print(f"Warning: {refusal}.")
+        batch_label = f"batch-{batch_positions[0] + 1:02d}-{batch_positions[-1] + 1:02d}"
+        faulty_positions = [
+            batch_position
+            for batch_position in batch_positions
+            if findings_by_position[batch_position]
+        ]
+        if faulty_positions and incremental:
+            return batched_stop_outcome(
+                commit_shas=commit_shas,
+                walk=walk,
+                batch_positions=batch_positions,
+                findings_by_position=findings_by_position,
+                commit_reviews=commit_reviews,
+                refused_walk_findings=refused_walk_findings,
+                checkpoint_prefix=checkpoint_prefix,
+            )
+        for batch_position in batch_positions:
+            member_review = CommitReview(
+                sha=commit_shas[batch_position],
+                subject=walk[batch_position].subject,
+                findings=findings_by_position[batch_position],
+            )
+            commit_reviews.append(member_review)
+            checkpoint_prefix()
+            print(
+                f"Commit {member_review.sha[:SHORT_SHA_LENGTH]}:"
+                f" {len(member_review.findings)} finding(s)"
+                f" [reviewed in {batch_label}]."
+            )
+        index = batch_positions[-1] + 1
+    return CommitWalkOutcome(
+        commit_reviews=commit_reviews,
+        walk=walk,
+        stopped_index=None,
+        stopped_review=None,
+        refused_findings=refused_walk_findings,
+    )
+
+
 def run_composition_pass(
     *,
     goal_text: str,
@@ -2591,7 +2967,7 @@ def handle_stopped_walk(
         pull_request_number=pull_request_number,
         comment_text=render_progress_comment(
             pull_request_number=pull_request_number,
-            commit_reviews=(outcome.stopped_review,),
+            commit_reviews=outcome.stopped_batch or (outcome.stopped_review,),
             first_position=outcome.stopped_index,
             total_commits=total_commits,
             fix_cycle=fix_cycle,
