@@ -104,6 +104,30 @@ commits whose fate a first finding already decided.
   verdicts, stays the only gate record: birth verdicts carry
   none of the gate's lines, and the aggregated report of a
   completed walk still gates the merge.
+- Amendment (owner directive of 2026-12-15, chat): the walk's
+  reviewer sessions batch. Behind `GABARIT_REVIEW_BATCH` (default
+  off, engineering-rules N1), consecutive commits that each need a
+  session share ONE reviewer session while their summed probe count
+  (additions plus deletions, tests excluded) stays within
+  `GABARIT_REVIEW_BATCH_MAX_LINES` (default 350, fail-closed on any
+  invalid value): the measured session cost is fixed per session,
+  not per line - one to three minutes across an 11-to-401-line range
+  on the layered-data rebuild queue - so the cap buys the flat zone
+  whole. The batch's answer contract adds the commit's full SHA to
+  every finding, the checklist closure runs per member against that
+  member's own diff (ADR-0026), and an answer naming a commit
+  outside the batch is a protocol violation, never a guess. The stop
+  is the batch's: the first member carrying findings stops the
+  walk, the members before it are checkpointed clean, and every
+  faulty member of the batch is on the stop comment's record - the
+  registry is the memory, no finding a session saw is dropped. The
+  fail-fast order is amended at the batch grain: within a batch,
+  descendants are reviewed before their ancestors are known clean -
+  the price is a fraction of one session, accepted on the same
+  measurement, because the members after a faulty one are
+  invalidated by its amend anyway, batch or not. A single commit
+  over the cap still forms its own batch: admission stays the size
+  door's job (R8), never this cap's.
 - The goal-evidence check stops the walk before any session runs:
   driver-verified findings cost no session.
 - The composition pass (engineering rule H5), the aggregated
@@ -154,5 +178,11 @@ proposed)
   demands each commit green and self-contained (probe-merge, one
   idea per commit), so a per-commit finding is a defect of that
   commit, not a state the head outgrows.
+- Negative, batched mode only: within a batch the fail-fast order
+  is spent - descendants are reviewed before their ancestors are
+  known clean, and a finding parks the whole batch. Accepted by the
+  owner on the measured flat session cost: the loss is a fraction of
+  one session, and a faulted commit's amend invalidates the
+  descendants' verdicts regardless of batching.
 - Negative: one more flag on the loop; with it off (the default)
   nothing changes and ADR-0006's walk stands.
