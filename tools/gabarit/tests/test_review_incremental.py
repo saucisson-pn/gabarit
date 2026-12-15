@@ -301,8 +301,8 @@ def test_render_progress_comment_posts_findings_without_gating_lines() -> None:
     """The stop comment carries the findings and none of the gate's lines."""
     comment = review.render_progress_comment(
         pull_request_number=PULL_REQUEST_NUMBER,
-        commit_review=_faulty_review("2" * 40),
-        commit_position=2,
+        commit_reviews=[_faulty_review("2" * 40)],
+        first_position=2,
         total_commits=5,
         fix_cycle=1,
     )
@@ -569,8 +569,8 @@ def test_the_registry_round_trips_the_progress_comments() -> None:
         {
             "body": review.render_progress_comment(
                 pull_request_number=PULL_REQUEST_NUMBER,
-                commit_review=faulty,
-                commit_position=2,
+                commit_reviews=[faulty],
+                first_position=2,
                 total_commits=5,
                 fix_cycle=1,
             )
@@ -606,8 +606,8 @@ def test_the_registry_unescapes_pipe_cells() -> None:
     comment = {
         "body": review.render_progress_comment(
             pull_request_number=PULL_REQUEST_NUMBER,
-            commit_review=commit_review,
-            commit_position=0,
+            commit_reviews=[commit_review],
+            first_position=0,
             total_commits=1,
             fix_cycle=1,
         )
@@ -623,8 +623,8 @@ def test_render_slot_memory_freezes_the_records_verbatim() -> None:
     record = review.parse_slot_stop_comment(
         comment_body=review.render_progress_comment(
             pull_request_number=PULL_REQUEST_NUMBER,
-            commit_review=faulty,
-            commit_position=0,
+            commit_reviews=[faulty],
+            first_position=0,
             total_commits=1,
             fix_cycle=1,
         ),
@@ -655,8 +655,8 @@ def test_the_walk_feeds_the_slot_memory_into_the_bundle(
     stop_comment = {
         "body": review.render_progress_comment(
             pull_request_number=PULL_REQUEST_NUMBER,
-            commit_review=_faulty_review("9" * 40),
-            commit_position=0,
+            commit_reviews=[_faulty_review("9" * 40)],
+            first_position=0,
             total_commits=1,
             fix_cycle=1,
         )

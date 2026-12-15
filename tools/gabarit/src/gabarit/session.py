@@ -279,6 +279,66 @@ written produces no review at all, and nothing it found along the way \
 is kept."""
 
 
+BATCH_SYSTEM_PROMPT_TEXT = """You are the reviewer agent of this project. You judge \
+ONLY the material given to you in this bundle: the pull request goal, \
+the commit message of EVERY commit under review, and each commit's own \
+diff, measured against the role contract, the architecture rules, the \
+review checklist and the decisions (ADRs) included below. This session \
+reviews SEVERAL consecutive commits of one pull request, in order. \
+Each commit's own message states what it does: judge each diff against \
+its own stated intent, seeking what the message promises but the diff \
+does not deliver, and what the diff does that the message does not \
+own. You do not guess what the author meant; you seek counterexamples. \
+Every finding must carry the commit it flags (the full SHA named in \
+that commit's section), file, line, the violated rule, and concrete \
+evidence (a counterexample, a quote, a missing assertion). A checklist \
+item you cannot verify from the bundle is a finding, not a benefit of \
+the doubt.
+
+Answer with a single JSON object, nothing else, in exactly this shape:
+
+{
+  "findings": [
+    {
+      "commit": "the full SHA of the commit this finding flags",
+      "file": "path from that commit's diff",
+      "line": 42,
+      "rule": "the violated rule, in a few words",
+      "evidence": "the counterexample or evidence, one or two sentences"
+    }
+  ],
+  "recommendation": "merge" | "iterate"
+}
+
+Finding contract: a finding is an error - one level, no severities \
+(ADR-0026). Every finding must cite a rule of the review checklist \
+and live on the diff of the commit it names: a problem you cannot \
+attach to a checklist rule, to a commit of this batch, or to a line of \
+that commit's diff is not a finding. Zero findings is a valid answer. \
+You never merge, never modify code, and never soften a violation."""
+
+
+REVIEWER_BATCH_PROMPT_TEXT = f"""You are reviewing several consecutive \
+commits of a pull request in one session. The file `bundle.md` in this \
+directory is your ENTIRE context: the role contract, the architecture \
+rules, the review checklist, the decisions (ADRs), the pull request \
+goal, every commit's message, and every commit's diff - one section \
+per commit, in walk order, each headed by its full SHA. There is \
+nothing else in this directory, and nothing else exists for you.
+
+Read `bundle.md`, judge EACH commit's diff against its own message and \
+the pull request's goal, seeking counterexamples, then answer with a \
+single JSON object, nothing else, in exactly the shape the role contract \
+in the bundle defines (findings each naming the commit it flags by the \
+full SHA of that commit's section, with file, line, rule, evidence, \
+then recommendation). Zero findings is a valid answer.
+Budget your session: it ends after at most {MAXIMUM_SESSION_TURNS} \
+turns, whatever you have found by then. Reserve your final turn for \
+the answer itself - a session that ends before its JSON answer is \
+written produces no review at all, and nothing it found along the way \
+is kept."""
+
+
 def load_model_name() -> str:
     """The reviewing model; empty means the CLI's active model (ADR-0006).
 
@@ -301,6 +361,25 @@ def run_reviewer_session(*, model_name: str, bundle_path: Path, session_director
         bundle_path=bundle_path,
         system_prompt_text=SYSTEM_PROMPT_TEXT,
         prompt_text=REVIEWER_PROMPT_TEXT,
+        session_directory=session_directory,
+    )
+
+
+def run_reviewer_batch_session(
+    *, model_name: str, bundle_path: Path, session_directory: Path
+) -> str:
+    """Run the headless batch reviewer session; return its final answer text.
+
+    Same isolation, same budget, same fail-closed contract as one
+    per-commit session: only the role contract differs - the session
+    judges several consecutive commits, and every finding names the
+    commit it flags by the full SHA (the batched walk, ADR-0021 draft).
+    """
+    return run_headless_session(
+        model_name=model_name,
+        bundle_path=bundle_path,
+        system_prompt_text=BATCH_SYSTEM_PROMPT_TEXT,
+        prompt_text=REVIEWER_BATCH_PROMPT_TEXT,
         session_directory=session_directory,
     )
 
@@ -501,6 +580,34 @@ def parse_report(*, answer_text: str) -> list[ReviewFinding]:
     if not isinstance(findings_container, list):
         raise ReviewProtocolError("the report has no findings list")
     return [parse_finding(finding_container=entry) for entry in findings_container]
+
+
+def parse_batch_report(*, answer_text: str) -> list[tuple[str, ReviewFinding]]:
+    """Parse one batch session's JSON answer into commit-attributed findings.
+
+    Same fail-closed contract as ``parse_report``, plus the batch's own:
+    every finding must name the commit it flags (a string, non-empty) -
+    a finding with no commit is a protocol violation, never a guess.
+    The caller verifies the SHA belongs to the batch.
+    """
+    try:
+        report_container: object = json.loads(answer_text)
+    except json.JSONDecodeError as json_error:
+        raise non_json_answer_error(f"the answer is not valid JSON: {json_error}") from json_error
+    if not isinstance(report_container, dict):
+        raise ReviewProtocolError("the report is not an object")
+    findings_container: object = report_container.get("findings")
+    if not isinstance(findings_container, list):
+        raise ReviewProtocolError("the report has no findings list")
+    attributed: list[tuple[str, ReviewFinding]] = []
+    for entry in findings_container:
+        if not isinstance(entry, dict):
+            raise ReviewProtocolError("a finding is not an object")
+        commit_container: object = entry.get("commit")
+        if not isinstance(commit_container, str) or not commit_container.strip():
+            raise ReviewProtocolError("a batch finding names no commit")
+        attributed.append((commit_container.strip(), parse_finding(finding_container=entry)))
+    return attributed
 
 
 def parse_supersession(*, supersession_container: object) -> Supersession:
