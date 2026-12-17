@@ -56,7 +56,73 @@ EXIT_CODE_PROTOCOL_FAILURE = 2
 # Test trees never reach the reviewer (R8): the review covers code and
 # documents only, so every size count and every diff shown to a session
 # excludes them with this pathspec.
-TEST_PATH_EXCLUDE = ":(exclude)**/tests/**"
+EXCLUDE_PATHSPEC_PREFIX = ":(exclude)"
+TEST_PATH_EXCLUDE = f"{EXCLUDE_PATHSPEC_PREFIX}**/tests/**"
+
+# A repository can exclude further paths from the review bundle (measurement
+# deposits, generated files) through a config file at its root. The flag
+# is off by default: with no config and no environment override the
+# exclusion list is exactly the test trees, and the behavior is unchanged.
+REVIEW_EXCLUDE_CONFIG_PATH = REPOSITORY_ROOT / ".gabarit-review.toml"
+REVIEW_EXCLUDE_ENVIRONMENT = "GABARIT_REVIEW_EXCLUDE"
+REVIEW_CONFIG_TABLE_NAME = "review"
+REVIEW_CONFIG_EXCLUDE_KEY = "exclude"
+
+
+class ReviewExcludeConfigError(ValueError):
+    """The repository's ``.gabarit-review.toml`` is unreadable or not the documented schema."""
+
+
+def _read_exclude_config_globs() -> list[str]:
+    """The ``[review] exclude`` globs of the config file; typed error when malformed.
+
+    Parse don't validate (C3): an unreadable file, invalid TOML, a
+    non-table ``[review]`` section or a non-string-list ``exclude`` key
+    all raise ``ReviewExcludeConfigError`` with the cause preserved -
+    a wrong-shaped config must never silently lose exclusions.
+    """
+    try:
+        table = tomllib.loads(REVIEW_EXCLUDE_CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ReviewExcludeConfigError(
+            f"cannot read {REVIEW_EXCLUDE_CONFIG_PATH}: {error}"
+        ) from error
+    review_table = table.get(REVIEW_CONFIG_TABLE_NAME, {})
+    if not isinstance(review_table, dict):
+        raise ReviewExcludeConfigError(
+            f"{REVIEW_EXCLUDE_CONFIG_PATH}: [{REVIEW_CONFIG_TABLE_NAME}] must be a table"
+        )
+    declared = review_table.get(REVIEW_CONFIG_EXCLUDE_KEY, [])
+    if not isinstance(declared, list) or any(not isinstance(glob, str) for glob in declared):
+        raise ReviewExcludeConfigError(
+            f"{REVIEW_EXCLUDE_CONFIG_PATH}: [{REVIEW_CONFIG_TABLE_NAME}]"
+            f" {REVIEW_CONFIG_EXCLUDE_KEY} must be a list of strings"
+        )
+    return [glob.strip() for glob in declared if glob.strip()]
+
+
+def review_path_excludes() -> list[str]:
+    """Pathspecs excluded from review bundles and from the size counts.
+
+    Always the test trees (R8), plus the repository-configured globs:
+    ``.gabarit-review.toml`` with ``[review] exclude = ["bench/traces/**"]``.
+    The environment variable ``GABARIT_REVIEW_EXCLUDE`` (comma-separated
+    globs) wins over the config file, for CI: when it declares at least
+    one glob, the config file is not read. Each glob becomes one
+    ``:(exclude)`` pathspec. A malformed config file is a protocol
+    failure, never a criteria verdict: the driver fails closed.
+    """
+    excludes = [TEST_PATH_EXCLUDE]
+    raw_environment = os.environ.get(REVIEW_EXCLUDE_ENVIRONMENT, "")
+    globs = [part.strip() for part in raw_environment.split(",") if part.strip()]
+    if not globs and REVIEW_EXCLUDE_CONFIG_PATH.is_file():
+        try:
+            globs = _read_exclude_config_globs()
+        except ReviewExcludeConfigError as config_error:
+            print(f"Error: {config_error}", file=sys.stderr)
+            raise SystemExit(EXIT_CODE_PROTOCOL_FAILURE) from config_error
+    excludes.extend(f"{EXCLUDE_PATHSPEC_PREFIX}{glob}" for glob in globs)
+    return excludes
 
 
 def load_environment_file() -> None:

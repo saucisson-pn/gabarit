@@ -40,7 +40,7 @@ from gabarit._shared import (
     EXIT_CODE_CRITERIA_UNMET,
     EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
-    TEST_PATH_EXCLUDE,
+    review_path_excludes,
     run_git,
     try_git,
 )
@@ -157,7 +157,7 @@ def commit_changed_lines(*, commit: str) -> int:
             commit,
             "--",
             ".",
-            TEST_PATH_EXCLUDE,
+            *review_path_excludes(),
         ]
     )
     changed_lines = 0

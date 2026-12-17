@@ -175,7 +175,6 @@ from gabarit._shared import (
     EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
     REPOSITORY_ROOT,
-    TEST_PATH_EXCLUDE,
     ModelProfile,
     extract_head_sha,
     fetch_check_runs,
@@ -184,6 +183,7 @@ from gabarit._shared import (
     load_routing_table,
     parse_model_profiles,
     resolve_repository_slug,
+    review_path_excludes,
     run_git,
     section_string_list,
     try_gh,
@@ -696,7 +696,15 @@ def commit_diff(*, commit_sha: str) -> str:
     (ADR-0026 amendment, R8): test files stay out of the bundle.
     """
     return run_git(
-        arguments=["show", "--no-color", "--format=", commit_sha, "--", ".", TEST_PATH_EXCLUDE]
+        arguments=[
+            "show",
+            "--no-color",
+            "--format=",
+            commit_sha,
+            "--",
+            ".",
+            *review_path_excludes(),
+        ]
     )
 
 
@@ -720,7 +728,7 @@ def commit_touched_paths(*, commit_sha: str) -> list[str]:
             commit_sha,
             "--",
             ".",
-            TEST_PATH_EXCLUDE,
+            *review_path_excludes(),
         ]
     )
     return [line.strip() for line in raw_output.splitlines() if line.strip()]
