@@ -22,7 +22,7 @@ needs both prices (to be meaningful) and aliases (to be portable).
 
 - **Effort-bound model presets, aliases as the shared vocabulary.**
   `.vibe/config.toml` declares `[[models]]` presets, one per thinking
-  effort: `large-high`, `large-medium`, `large-low` (Mistral Large 4 at
+  effort: `large-high`, `large-medium`, `large-low` (Mistral 5 Flash at
   thinking high/medium/low) and `small-high`, `small-none` (Mistral
   Small 4 at high/off), each with `input_price`, `cached_input_price`
   (when the model has one) and `output_price` in USD per million tokens.
