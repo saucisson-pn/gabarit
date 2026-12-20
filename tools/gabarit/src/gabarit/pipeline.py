@@ -46,9 +46,12 @@ from gabarit._shared import (
     EXIT_CODE_PROTOCOL_FAILURE,
     EXIT_CODE_SUCCESS,
     REPOSITORY_ROOT,
+    ModelProfile,
     bot_pull_request_reason,
     fetch_pull_request,
+    load_routing_table,
     parse_backing_issue_number,
+    parse_model_profiles,
     resolve_repository_slug,
     run_git,
     try_gh,
@@ -215,6 +218,29 @@ def build_rework_prompt(
     )
 
 
+def resolve_rework_route() -> ModelProfile | None:
+    """Resolve the optional rework profile; absence means unrouted.
+
+    Rework is a driver, not a third protocol role. Its named route keeps
+    history rewriting on the developer-family preset without changing
+    older instance tables that have no ``[rework]`` section.
+    """
+    routing_table = load_routing_table()
+    if routing_table is None:
+        return None
+    rework_section = routing_table.get("rework")
+    if not isinstance(rework_section, dict):
+        return None
+    profile_name = rework_section.get("profile")
+    if not isinstance(profile_name, str) or not profile_name.strip():
+        print("Warning: the [rework] section has no profile - rework runs unrouted.")
+        return None
+    profile = parse_model_profiles(routing_table=routing_table).get(profile_name.strip())
+    if profile is None:
+        print(f"Warning: the routing table has no profile {profile_name} - rework runs unrouted.")
+    return profile
+
+
 def spawn_rework_session(
     *,
     pull_request: dict[str, object],
@@ -251,6 +277,7 @@ def spawn_rework_session(
         session_label=f"pull request {pr_number} rework cycle {cycle_index}",
         journal=journal,
         heartbeat_seconds=heartbeat_seconds,
+        route=resolve_rework_route(),
     )
     return exit_code
 

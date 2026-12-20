@@ -3,22 +3,48 @@
 # Profiles refer to the [[models]] aliases of .vibe/config.toml; the
 # label lists are the instance's vocabulary: an instance adapts these
 # lists (and may add profiles) in its instance adaptation ADR.
+# Profile and alias names describe the work, not a model size or effort.
 
-[profiles.core]
-model = "large-high"
+[profiles.architect]
+model = "architect"
+thinking = "max"
 
-[profiles.balanced]
-model = "large-medium"
+[profiles.developer]
+model = "developer"
+thinking = "high"
+
+# Portable preset for instance adaptations; the template has no research driver.
+[profiles.researcher]
+model = "researcher"
+thinking = "max"
+
+[profiles.rework]
+model = "rework"
+thinking = "high"
+
+[profiles.reviewer-commit]
+model = "reviewer-commit"
+thinking = "medium"
+
+[profiles.reviewer-pr]
+model = "reviewer-pr"
+thinking = "high"
+
+# Used directly by .vibe/agents/reviewer.toml, not by the scripted walk.
+[profiles.reviewer-interactive]
+model = "reviewer-interactive"
+thinking = "medium"
 
 [profiles.mechanical]
-model = "small-none"
+model = "mechanical"
+thinking = "off"
 
-# "off" (alias small-none), not "low": mistral-small-latest accepts no
+# "off" (alias mechanical), not "low": mistral-small-latest accepts no
 # reasoning effort between off and high - "low" crashes the session.
 
 [session]
 # Hard labels force the hard profile: a one-way floor, never downgraded.
-hard_profile = "core"
+hard_profile = "architect"
 hard_labels = [
     "area:kernel",
     "area:auth",
@@ -30,17 +56,23 @@ hard_labels = [
 # Mechanical labels select the mechanical profile when no hard label is present.
 mechanical_profile = "mechanical"
 mechanical_labels = ["area:devops", "area:content", "type:harness"]
-# Everything else routes balanced.
-default_profile = "balanced"
+# Everything else routes to the developer profile.
+default_profile = "developer"
+
+[rework]
+# Optional developer-family route; absence preserves unrouted behavior.
+profile = "rework"
 
 [review]
 # The review is the merge gate: hard labels or hard paths force the review
 # profile, and only a pull request whose EVERY touched path matches the
 # mechanical patterns reviews on the cheap profile - doubt stays on the
-# review profile. The review profile is balanced (large-medium): the
-# 2026-12 benchmark on a full review commit found large-medium reports the
-# same findings as large-high in about a third of the wall time.
-core_profile = "balanced"
+# review profile. Commit/batch/birth use reviewer-commit; composition uses
+# reviewer-pr. Large 4 preserves A8 family diversity; legacy core_profile
+# remains valid. Commit medium keeps the 2026-12 benchmark; composition
+# high sees the whole walk.
+commit_profile = "reviewer-commit"
+composition_profile = "reviewer-pr"
 mechanical_profile = "mechanical"
 hard_labels = [
     "area:kernel",
