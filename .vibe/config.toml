@@ -32,37 +32,78 @@ denylist = [
 ]
 
 # ---------------------------------------------------------------------------
-# Model presets (ADR-0014). One preset binds one provider model to one
-# thinking effort, so a profile can no longer name an effort its model
-# rejects (issues #111, #112): the invalid pairing is unrepresentable.
-# Aliases are data: routing.toml and the session cost exports refer to
-# presets, never to provider model IDs.
+# Role-bound model presets (ADR-0014): aliases name work, not size/effort.
+# Each binds one provider model and thinking value; routing, agents and cost
+# exports use aliases, never provider IDs (issues #111, #112).
 #
-# Effort vocabulary per provider docs (retrieved 2026-12-10):
-#   mistral-large-latest  accepts low, medium, high (omitted = high)
-#   mistral-small-latest  accepts none, high ("low" crashes the session)
+#   architect            Flash max      hard design and ADR work
+#   developer            Flash high     default implementation
+#   researcher           Flash max      portable; no template driver yet
+#   rework               Flash high     history re-carving
+#   reviewer-commit      Large 4 medium commit/batch/birth reviews
+#   reviewer-pr          Large 4 high   whole-PR composition
+#   reviewer-interactive Large 4 medium human-run read-only reviews
+#   mechanical           Small 4 off    label/path-routed chores
 #
-# Prices are USD per million tokens, mirrored from
-# https://docs.mistral.ai/inference/pricing (retrieved 2026-12-01 - refresh
-# duty, not law). Effort changes token counts, not these rates; Small 4
-# publishes no cached rate.
+# Reviewers stay on Large 4 for A8 family diversity; the all-mechanical
+# exception routes both scripted roles to mechanical. REVIEWER_MODEL overrides
+# both and must preserve A8 for consequential changes. Commit medium keeps the
+# existing benchmark; composition high is a quality judgement (Large 4 has no
+# max). Flash max suits open-ended multi-step work and can use more tokens.
+#
+# Efforts verified against the live model list on 2026-12-20: Flash
+# low/high/max; Large 4 low/medium/high; Small 4 none/high (CLI off).
+# Prices are USD/M tokens from https://docs.mistral.ai/inference/pricing
+# (retrieved 2026-12-20; refresh duty). Small 4 has no published cached rate.
+# Nano awaits mechanical overhead measurements. Preview IDs and CLI spellings
+# require the ADR-0014 /model pre-run check.
 # ---------------------------------------------------------------------------
 
 [[models]]
-name = "mistral-large-4-0"
+name = "mistral-5-flash"
 provider = "mistral"
-alias = "large-high"
-display_name = "Mistral Large 4 (thinking high)"
+alias = "architect"
+display_name = "Mistral 5 Flash (architect, thinking max)"
+thinking = "max"
+input_price = 0.21
+cached_input_price = 0.025
+output_price = 0.6
+
+[[models]]
+name = "mistral-5-flash"
+provider = "mistral"
+alias = "developer"
+display_name = "Mistral 5 Flash (developer, thinking high)"
 thinking = "high"
-input_price = 0.7
-cached_input_price = 0.07
-output_price = 2.1
+input_price = 0.21
+cached_input_price = 0.025
+output_price = 0.6
+
+[[models]]
+name = "mistral-5-flash"
+provider = "mistral"
+alias = "researcher"
+display_name = "Mistral 5 Flash (researcher, thinking max)"
+thinking = "max"
+input_price = 0.21
+cached_input_price = 0.025
+output_price = 0.6
+
+[[models]]
+name = "mistral-5-flash"
+provider = "mistral"
+alias = "rework"
+display_name = "Mistral 5 Flash (rework, thinking high)"
+thinking = "high"
+input_price = 0.21
+cached_input_price = 0.025
+output_price = 0.6
 
 [[models]]
 name = "mistral-large-4-0"
 provider = "mistral"
-alias = "large-medium"
-display_name = "Mistral Large 4 (thinking medium)"
+alias = "reviewer-commit"
+display_name = "Mistral Large 4 (commit reviewer, thinking medium)"
 thinking = "medium"
 input_price = 0.7
 cached_input_price = 0.07
@@ -71,9 +112,19 @@ output_price = 2.1
 [[models]]
 name = "mistral-large-4-0"
 provider = "mistral"
-alias = "large-low"
-display_name = "Mistral Large 4 (thinking low)"
-thinking = "low"
+alias = "reviewer-pr"
+display_name = "Mistral Large 4 (PR reviewer, thinking high)"
+thinking = "high"
+input_price = 0.7
+cached_input_price = 0.07
+output_price = 2.1
+
+[[models]]
+name = "mistral-large-4-0"
+provider = "mistral"
+alias = "reviewer-interactive"
+display_name = "Mistral Large 4 (interactive reviewer, thinking medium)"
+thinking = "medium"
 input_price = 0.7
 cached_input_price = 0.07
 output_price = 2.1
@@ -81,17 +132,8 @@ output_price = 2.1
 [[models]]
 name = "mistral-small-latest"
 provider = "mistral"
-alias = "small-high"
-display_name = "Mistral Small 4 (thinking high)"
-thinking = "high"
-input_price = 0.15
-output_price = 0.6
-
-[[models]]
-name = "mistral-small-latest"
-provider = "mistral"
-alias = "small-none"
-display_name = "Mistral Small 4 (thinking none)"
+alias = "mechanical"
+display_name = "Mistral Small 4 (mechanical, thinking off)"
 thinking = "off"
 input_price = 0.15
 output_price = 0.6

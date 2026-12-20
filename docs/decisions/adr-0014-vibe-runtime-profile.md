@@ -1,9 +1,9 @@
 # ADR-0014: The Vibe runtime profile as template data
 
 - Status: proposed (draft window per ADR-0011; opened 2026-12-01)
-- Reversal cost: low - the presets and the agent file are additive data;
-  removing them restores the current state; instances that documented the
-  profile as inert in their adaptation ADR must strike that line.
+- Reversal cost: low - restoring the previous presets and routing data
+  reverses the model choice; instances that documented the profile as
+  inert in their adaptation ADR must strike that line.
 
 ## Context
 
@@ -20,14 +20,17 @@ needs both prices (to be meaningful) and aliases (to be portable).
 
 ## Decision
 
-- **Effort-bound model presets, aliases as the shared vocabulary.**
-  `.vibe/config.toml` declares `[[models]]` presets, one per thinking
-  effort: `large-high`, `large-medium`, `large-low` (Mistral Large 4 at
-  thinking high/medium/low) and `small-high`, `small-none` (Mistral
-  Small 4 at high/off), each with `input_price`, `cached_input_price`
-  (when the model has one) and `output_price` in USD per million tokens.
-  Scripts, routing tables and agents refer to the aliases, never to
-  provider model IDs.
+- **Role-bound model presets, aliases as the shared vocabulary.**
+  `.vibe/config.toml` declares `[[models]]` presets named for the work:
+  `architect`, `developer`, `researcher`, `rework`, `reviewer-commit`,
+  `reviewer-pr`, `reviewer-interactive` and `mechanical`. Each binds one
+  model and thinking value and carries input, cached-input (when published)
+  and output prices in USD per million tokens. Scripts, routing tables and
+  agents use aliases, never provider IDs. Flash serves architect, developer,
+  researcher and rework; Small 4 serves mechanical; Large 4 reviewers preserve
+  A8 family diversity. Thinking is architect/researcher `max`, developer/rework
+  `high`, reviewer-commit/interactive `medium`, reviewer-pr `high` (Large 4 has
+  no `max`). Researcher is portable; this template has no research driver.
 - **Prices are data with a refresh duty.** They are mirrored from
   https://docs.mistral.ai/inference/pricing with the retrieval date in a
   comment beside them. A price change at the source is a routine commit
@@ -51,6 +54,19 @@ needs both prices (to be meaningful) and aliases (to be portable).
   the organization's budget is consumed by the loop's sessions, not
   only "every night"; and the price refresh duty belongs to the
   end-of-day audit - the audit's name follows the protocol's step 4.
+- Amendment (2026-12-20, PR #225): routes are `architect` for hard items,
+  `developer` by default and `mechanical` for chores. The optional
+  `[rework] profile = "rework"` routes history re-carving; an absent table
+  leaves it unrouted.
+  Review routing separates `commit_profile = "reviewer-commit"` from
+  `composition_profile = "reviewer-pr"`, with `core_profile` fallback.
+  Batch/birth reviews use commit; `REVIEWER_MODEL` overrides both roles;
+  all-mechanical surfaces share `mechanical`. The report, posted comment and
+  review context record both models. Commit `medium` keeps the existing
+  benchmark; composition `high` is a quality judgement. Flash list rates
+  ($0.21/$0.025/$0.60) undercut Large 4 ($0.70/$0.07/$2.10) per million
+  input/cached-input/output tokens (retrieved 2026-12-20); reasoning tokens
+  are unbenchmarked, so no invoice saving is claimed.
 
 ## Consequences
 
