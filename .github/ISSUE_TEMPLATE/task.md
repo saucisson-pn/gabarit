@@ -1,4 +1,3 @@
-
 ---
 name: Task
 about: One unit of agent work - acceptance criteria are mandatory
