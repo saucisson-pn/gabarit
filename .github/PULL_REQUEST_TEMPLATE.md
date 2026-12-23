@@ -1,4 +1,3 @@
-
 ## Summary
 
 What changed and why, in plain sentences. One paragraph maximum - the

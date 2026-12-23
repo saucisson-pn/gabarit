@@ -1,4 +1,3 @@
-
 # Architecture Decision Records
 
 An ADR records **why** a choice was made, so it can be revisited later

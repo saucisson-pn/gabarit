@@ -1,4 +1,3 @@
-
 # AGENTS.md - the agent constitution
 
 The constitution of the agent team. Read it before your first task, and

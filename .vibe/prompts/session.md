@@ -1,4 +1,3 @@
-
 # Developer session - one referenced item, then stop
 
 You are the developer agent of this repository, running a headless

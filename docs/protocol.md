@@ -1,4 +1,3 @@
-
 # The working protocol
 
 Constitutional document. This is the loop the agent team follows

@@ -8,9 +8,8 @@
 - Authorization on record: owner directive of 2026-12-23 (project chat),
   captured in issue #226: distinguish development roles and crafts, make
   the development loop explicit, start from acceptance tests and their
-  observable interfaces,
-  and cover test, cybersecurity, and performance without multiplying
-  model configurations.
+  observable interfaces, and cover test, cybersecurity, and performance
+  without multiplying model configurations.
 
 ## Context
 
