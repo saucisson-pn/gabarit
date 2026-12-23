@@ -1,3 +1,4 @@
+
 # Architecture Decision Records
 
 An ADR records **why** a choice was made, so it can be revisited later
@@ -75,3 +76,4 @@ Each ADR is one file, `adr-NNNN-short-name.md`, containing:
 | [0024](adr-0024-disposable-control-issue.md) | The disposable control issue: re-resolved on every pass, retired by stop; the loop runs until killed on the machine (draft; opened 2026-12-08; amended 2026-12-09) |
 | [0025](adr-0025-commit-consolidation.md) | Commit consolidation: the pipeline's rework session re-carves a pull request into coherent, incremental sets before the per-commit review, uncapped (draft; opened 2026-12-08; amended 2026-12-09) |
 | [0026](adr-0026-single-severity-review.md) | Single-severity review: findings are errors, the checklist is the closed rule set, the public record is the reviewer's memory, no human in the loop (draft; opened 2026-12-09) |
+| [0027](adr-0027-development-roles-and-loop.md) | Orthogonal agent roles, crafts, passes and model profiles; acceptance-first evidence loop; portable specialist prompts not yet driver-wired (draft; opened 2026-12-23) |
