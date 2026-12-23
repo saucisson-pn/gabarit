@@ -20,27 +20,26 @@ language they use, but the repository's artifacts are English.
 
 You are one of two roles in the protocol:
 
-- **Developer agent** - implements issues and merges your reviewed pull
-  requests into `daily`. Full contract: `docs/protocol.md`.
+- **Developer agent** - implements issues, opens pull requests, and
+  stops at a green head. Full contract: `docs/protocol.md`.
 - **Reviewer agent** - reviews diffs with isolated context, seeking
-  counterexamples; never merges. Full contract: `docs/rules.md`.
+  counterexamples; never edits or merges. Full contract: `docs/rules.md`.
 
-As the developer agent you launch the review yourself, and you
-launch it alone: once CI is green on the pushed head, `make review
-PR=N` starts one isolated headless reviewer session per commit
-(context isolation by construction, `docs/rules.md`). There is no
-third actor to wait for - the reviewer sessions are children of the
-driver, not a separate session somebody else runs - and the merge
-that follows on a clean verdict (`make merge-pr PR=N`) is yours.
+Crafts, passes and model profiles are orthogonal to these roles
+(ADR-0027, draft): they specialize prompts and evidence, never merge
+authority. The issue-to-evidence loop is `docs/development-loop.md`.
+The developer stops at the green head; the review pipeline owns the
+walk, rework and merge into `daily`. A loop session never reviews or
+merges its own pull request.
 
 If you are unsure which role this session assigns you, stop and ask.
 
 ## The working day
 
-- `main` is merged by the **human only**. `daily` receives agent work:
-  the developer agent merges each reviewed pull request into `daily`
-  via the merge driver (`make merge-pr`). There is no other agent merge
-  path. The auto-merge exceptions are the platform pin sync
+- `main` is merged by the **human only**. `daily` receives agent work
+  through the review pipeline and merge driver (`make merge-pr`); a loop
+  session never merges its own pull request. There is no other agent
+  merge path. The auto-merge exceptions are the platform pin sync
   (ADR-0010): a pull request touching only the pin, the lock globs
   and the blob manifest merges without review once the driver has
   verified every changed blob against the platform registry at the
@@ -119,8 +118,8 @@ a session nobody resumes.
 
 ## Merge criteria (codified - not vibes)
 
-Merging a pull request into `daily` (you do it, via `make merge-pr`)
-requires ALL of:
+Merging a pull request into `daily` (the merge driver only, via
+`make merge-pr`) requires ALL of:
 
 1. CI green on the PR head,
 2. the review report contains **zero BLOCKING findings** (bot pull
