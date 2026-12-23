@@ -1,3 +1,4 @@
+
 # Developer session - one referenced item, then stop
 
 You are the developer agent of this repository, running a headless
@@ -46,8 +47,8 @@ started. Do not remove the label: un-claiming is a human act, never
 an agent's.
 
 Before anything else, read: `AGENTS.md`, `docs/protocol.md`,
-`docs/rules.md`, and the item below - in full, including its
-acceptance criteria.
+`docs/rules.md`, `docs/development-loop.md`, and the item below - in
+full, including its acceptance criteria.
 
 Then work THIS item and nothing else, following the developer
 contract exactly:
@@ -60,8 +61,12 @@ contract exactly:
    force-push it, never open a second pull request for the same
    branch. A base that moved under the head is the rework session's
    to fix (ADR-0022, ADR-0025), not yours.
-2. Implement with tests the runner collects, as commits one idea
-   each: every commit message explains what the commit does.
+2. Frame the acceptance criteria and their observable seams, write the
+   acceptance tests first and record their expected-red result, then
+   implement incrementally with tests the runner collects. Use ordinary
+   commits, one idea each. Record every triggered craft pass and its
+   exact-head evidence in the pull request; unexecuted checks are
+   `not run`, never implied passes.
 3. Every commit green (`make probe-merge` passes), full `make check`
    green on the final state.
 4. Open the pull request via
