@@ -68,9 +68,12 @@ profile = "rework"
 # profile, and only a pull request whose EVERY touched path matches the
 # mechanical patterns reviews on the cheap profile - doubt stays on the
 # review profile. Commit/batch/birth use reviewer-commit; composition uses
-# reviewer-pr. Large 4 preserves A8 family diversity; legacy core_profile
-# remains valid. Commit medium keeps the 2026-12 benchmark; composition
-# high sees the whole walk.
+# reviewer-pr. Owner directive of 2027-01-01 (draft ADR-0028): both reviewer
+# profiles now ride Mistral 5 Flash, so A8 family diversity is suspended;
+# REVIEWER_MODEL still overrides and may restore a different family for
+# consequential changes. Commit low is the Flash cheap tier (Flash has no
+# medium); composition high sees the whole walk. Legacy core_profile
+# remains valid.
 commit_profile = "reviewer-commit"
 composition_profile = "reviewer-pr"
 mechanical_profile = "mechanical"
