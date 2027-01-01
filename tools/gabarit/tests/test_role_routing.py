@@ -10,7 +10,6 @@ from gabarit import pipeline, review
 from gabarit._shared import ModelProfile
 from gabarit.sessions import SessionJournal
 
-
 ROLE_ROUTING_TABLE: dict[str, object] = {
     "profiles": {
         "reviewer-commit": {"model": "commit-model", "thinking": "medium"},
@@ -113,7 +112,7 @@ class RoleRoutingTests(unittest.TestCase):
         with (
             patch.object(review, "load_routing_table", return_value=ROLE_ROUTING_TABLE),
             patch.object(review, "touched_paths", return_value=["src/application/service.py"]),
-            patch.object(review.session, "load_model_name", return_value="human-override"),
+            patch("gabarit.session.load_model_name", return_value="human-override"),
         ):
             for role in roles:
                 with self.subTest(role=role):
@@ -195,7 +194,7 @@ class RoleRoutingTests(unittest.TestCase):
             with (
                 patch.object(pipeline, "REPOSITORY_ROOT", root),
                 patch.object(pipeline, "resolve_rework_route", return_value=route),
-                patch.object(pipeline.sessions, "run_developer_session", fake_session),
+                patch("gabarit.sessions.run_developer_session", fake_session),
             ):
                 exit_code = pipeline.spawn_rework_session(
                     pull_request={
