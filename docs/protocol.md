@@ -20,6 +20,13 @@ they spend the sessions, sequence the work, and write the record. The
 drivers live in the `gabarit` package (ADR-0018); a session's contract
 is the prompt it runs under (`.vibe/prompts/`).
 
+Crafts, passes and model profiles are orthogonal to these two roles
+(ADR-0027, draft). They specialize prompts and evidence; they never
+grant merge authority or require a new model preset by themselves. The
+issue-to-evidence loop, craft catalog and pass record live in
+`docs/development-loop.md`. Developer-run validation is not independent
+review.
+
 ## Branches
 
 | Branch             | Purpose                             | Who merges                                    |

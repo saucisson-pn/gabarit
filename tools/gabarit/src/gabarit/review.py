@@ -144,11 +144,13 @@ A comment with one block per commit and one for the composition pass
 is posted on the pull request -
 a posting failure warns and never masks the verdict, but a merge
 with no posted report covering the current head is refused.
-The reviewer's model is routed per
-pull request (ADR-0014): hard labels or hard paths force the core
-profile, only an all-mechanical change surface reviews on the cheap
-profile, and ``REVIEWER_MODEL`` keeps the last word; the chosen model
-is printed, posted, and recorded in the report and the review context.
+The reviewer's models are routed per
+pull request and role (ADR-0014): commit, batch and birth reviews use
+``commit_profile``, the composition pass uses ``composition_profile``,
+and legacy ``core_profile`` tables remain valid. Only an all-mechanical
+change surface reviews on the cheap profile; ``REVIEWER_MODEL`` keeps
+the last word for both roles. Both chosen models are printed, posted,
+and recorded in the report and the review context.
 Exit codes: 0 zero findings, 1 at least one finding, 2 protocol
 failure, 3 preconditions unmet (the head was not pushed, CI had not
 concluded on it, a commit is over twice R8's per-commit size budget,
@@ -167,7 +169,7 @@ import re
 import shutil
 import sys
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from gabarit import probe, rebase_first, session
 from gabarit._shared import (
@@ -211,6 +213,7 @@ COMPOSITION_BUNDLE_FILE_NAME = "composition-bundle.md"
 COMPOSITION_SECTION_TITLE = "COMMIT WALK AND PER-COMMIT FINDINGS"
 COMPOSITION_SECTION_LABEL = "Composition pass over the commit walk (H5)"
 SHORT_SHA_LENGTH = 12
+ReviewerRole = Literal["commit", "pr"]
 EXIT_CODE_FAILURE = EXIT_CODE_CRITERIA_UNMET  # local alias: a bundle component is missing
 EXIT_CODE_PRECONDITIONS_UNMET = 3  # the review never started: not a verdict, not an attempt
 INCREMENTAL_REVIEW_VARIABLE = "GABARIT_INCREMENTAL_REVIEW"
@@ -370,6 +373,8 @@ class ReviewReportContext:
     pull_request_number: int
     head_sha: str
     walk_base_sha: str
+    composition_reviewer_model: str = ""
+    composition_profile_note: str = ""
 
 
 def read_text_file(*, path: Path) -> str:
@@ -771,20 +776,35 @@ def matches_any_pattern(*, path: str, patterns: Sequence[str]) -> bool:
     return any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
 
 
+def _reviewer_role_profile_name(
+    *,
+    review_section: dict[str, object],
+    role: ReviewerRole,
+) -> str | None:
+    """Return the role's profile name, with the legacy core fallback."""
+    profile_key = "commit_profile" if role == "commit" else "composition_profile"
+    role_profile_name = review_section.get(profile_key)
+    if isinstance(role_profile_name, str):
+        return role_profile_name
+    legacy_profile_name = review_section.get("core_profile")
+    return legacy_profile_name if isinstance(legacy_profile_name, str) else None
+
+
 def resolve_reviewer_profile(
     *,
     label_names: set[str],
     paths: Sequence[str],
     routing_table: dict[str, object] | None,
+    role: ReviewerRole = "commit",
 ) -> ModelProfile | None:
-    """Resolve the reviewer profile for one pull request; None means: unrouted.
+    """Resolve one reviewer role's profile; None means: unrouted.
 
-    Conservative by construction: a hard label or a hard path forces the
-    core profile, and only a pull request whose EVERY touched path
-    matches the mechanical patterns reviews on the cheap profile -
-    anything mixed, empty or unknown stays core, because the review is
-    the merge gate and a weak reviewer on a hard surface is a false
-    economy.
+    ``commit`` covers per-commit, batch and birth reviews; ``pr`` covers
+    the composition pass. New tables name ``commit_profile`` and
+    ``composition_profile``; a legacy ``core_profile`` is the fallback for
+    both. A hard label or path keeps the selected role profile, and only an
+    all-mechanical surface selects the cheap profile. Mixed, empty or
+    unknown surfaces therefore never silently downgrade the merge gate.
     """
     if routing_table is None:
         return None
@@ -792,9 +812,9 @@ def resolve_reviewer_profile(
     if not isinstance(review_section, dict):
         print("Warning: the routing table has no [review] section - the reviewer runs unrouted.")
         return None
-    core_profile_name = review_section.get("core_profile")
+    role_profile_name = _reviewer_role_profile_name(review_section=review_section, role=role)
     mechanical_profile_name = review_section.get("mechanical_profile")
-    if not isinstance(core_profile_name, str) or not isinstance(mechanical_profile_name, str):
+    if role_profile_name is None or not isinstance(mechanical_profile_name, str):
         print("Warning: the [review] section is incomplete - the reviewer runs unrouted.")
         return None
     hard_labels = set(section_string_list(section=review_section, key="hard_labels"))
@@ -809,7 +829,7 @@ def resolve_reviewer_profile(
     mechanical_only = bool(paths) and all(
         matches_any_pattern(path=path, patterns=mechanical_patterns) for path in paths
     )
-    profile_name = core_profile_name
+    profile_name = role_profile_name
     if not hard_label_present and not hard_path_present and mechanical_only:
         profile_name = mechanical_profile_name
     profile = parse_model_profiles(routing_table=routing_table).get(profile_name)
@@ -2015,6 +2035,7 @@ def render_report_payload(
     reviewer_model: str,
     pull_request_number: int,
     head_sha: str,
+    composition_reviewer_model: str = "",
 ) -> dict[str, object]:
     """Aggregate the per-commit reports; the merge driver gates on the totals.
 
@@ -2050,6 +2071,7 @@ def render_report_payload(
         ],
         "refused_findings": list(refused_findings),
         "reviewer_model": reviewer_model,
+        "composition_reviewer_model": composition_reviewer_model or reviewer_model,
         "pr_number": pull_request_number,
         "head_sha": head_sha,
         "superseded_count": superseded_count,
@@ -2086,6 +2108,8 @@ def render_review_comment(*, report: ReviewReportContext) -> str:
     refused_findings = report.refused_findings
     reviewer_model = report.reviewer_model
     profile_note = report.profile_note
+    composition_reviewer_model = report.composition_reviewer_model or reviewer_model
+    composition_profile_note = report.composition_profile_note or profile_note
     pull_request_number = report.pull_request_number
     head_sha = report.head_sha
     walk_base_sha = report.walk_base_sha
@@ -2113,6 +2137,11 @@ def render_review_comment(*, report: ReviewReportContext) -> str:
     comment_parts.append("")
     comment_parts.append(
         f"Reviewer model: `{reviewer_model or 'the CLI default'}` (profile: {profile_note})."
+    )
+    comment_parts.append(
+        "Composition reviewer model:"
+        f" `{composition_reviewer_model or 'the CLI default'}`"
+        f" (profile: {composition_profile_note})."
     )
     comment_parts.append("")
     comment_parts.append(
@@ -2167,6 +2196,7 @@ def write_review_context(
     head_sha: str,
     reviewer_model: str,
     review_directory: Path,
+    composition_reviewer_model: str = "",
 ) -> None:
     """Write the review context the merge driver will verify (ADR-0005).
 
@@ -2186,6 +2216,7 @@ def write_review_context(
                 "pr_number": pull_request_number,
                 "head_sha": head_sha,
                 "reviewer_model": reviewer_model,
+                "composition_reviewer_model": composition_reviewer_model or reviewer_model,
             }
         ),
         encoding="utf-8",
@@ -2906,12 +2937,19 @@ def resolve_reviewer_model(
     *,
     pull_request: dict[str, object],
     base_ref: str,
+    role: ReviewerRole = "commit",
 ) -> tuple[str, str]:
-    """The reviewer model and its routing note: override, profile or default."""
+    """Resolve one role's model and note: override, profile or default.
+
+    The default remains the commit role for callers of the original API;
+    the composition caller explicitly selects ``pr``. The environment
+    override intentionally wins for both roles.
+    """
     reviewer_profile = resolve_reviewer_profile(
         label_names=item_label_names(item=pull_request),
         paths=touched_paths(base_ref=base_ref),
         routing_table=load_routing_table(),
+        role=role,
     )
     reviewer_model = session.load_model_name()
     if reviewer_model:
@@ -3042,6 +3080,7 @@ def write_review_artifacts(*, report: ReviewReportContext) -> None:
                 reviewer_model=reviewer_model,
                 pull_request_number=pull_request_number,
                 head_sha=head_sha,
+                composition_reviewer_model=report.composition_reviewer_model,
             ),
             indent=2,
         ),
@@ -3183,12 +3222,19 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     reviewer_model, profile_note = resolve_reviewer_model(
         pull_request=pull_request,
         base_ref=base_ref,
+        role="commit",
+    )
+    composition_reviewer_model, composition_profile_note = resolve_reviewer_model(
+        pull_request=pull_request,
+        base_ref=base_ref,
+        role="pr",
     )
     write_review_context(
         pull_request_number=arguments.pr_number,
         head_sha=head_sha,
         reviewer_model=reviewer_model,
         review_directory=REVIEW_DIRECTORY,
+        composition_reviewer_model=composition_reviewer_model,
     )
     goal_findings = verify_goal_evidence(goal_text=goal_text, repository_slug=repository_slug)
     if goal_findings:
@@ -3222,7 +3268,9 @@ def run_review(*, arguments: argparse.Namespace) -> int:
     print(
         f"Reviewing PR #{arguments.pr_number} against {base_ref}:"
         f" {len(commit_shas)} commit(s), one reviewer session each"
-        f" (model `{reviewer_model or 'the CLI default'}`, profile {profile_note})."
+        f" (commit model `{reviewer_model or 'the CLI default'}`, profile {profile_note};"
+        f" composition model `{composition_reviewer_model or 'the CLI default'}`,"
+        f" profile {composition_profile_note})."
     )
     sessions_root = REVIEW_DIRECTORY / f"pr-{arguments.pr_number}"
     if sessions_root.exists():
@@ -3263,7 +3311,7 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             commit_reviews=walk_outcome.commit_reviews,
             decisions=decisions,
             base_ref=base_ref,
-            reviewer_model=reviewer_model,
+            reviewer_model=composition_reviewer_model,
             sessions_root=sessions_root,
         )
         # Decision 2: the Review-Fix class is checked mechanically, and
@@ -3290,6 +3338,8 @@ def run_review(*, arguments: argparse.Namespace) -> int:
             pull_request_number=arguments.pr_number,
             head_sha=head_sha,
             walk_base_sha=walk_base_sha,
+            composition_reviewer_model=composition_reviewer_model,
+            composition_profile_note=composition_profile_note,
         )
     )
     return verdict_exit_code(
