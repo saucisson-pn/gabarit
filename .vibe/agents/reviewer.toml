@@ -11,8 +11,10 @@ agent_type = "agent"
 display_name = "Reviewer"
 description = "Read-only reviewer: seeks counterexamples, never edits code, never merges."
 # An alias of .vibe/config.toml (ADR-0014), never a provider model ID.
-# Large 4 medium preserves the old interactive review behavior and keeps
-# this reviewer on a different family from the Flash developer (rule A8).
+# Owner directive of 2027-01-01 (draft ADR-0028): this alias now rides
+# Mistral 5 Flash (thinking low; Flash has no medium), so the interactive
+# reviewer shares the developer's model family - A8 is suspended, and
+# REVIEWER_MODEL can restore a different family for consequential reviews.
 active_model = "reviewer-interactive"
 disabled_tools = ["edit", "write_file"]
 
